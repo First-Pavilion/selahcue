@@ -2105,14 +2105,15 @@ EXPECTED_MIN_CHECKS = 3087
 # FOCUSED trigger opens the menu and leaves focus off it, then →, Space and Enter each close it
 # and act once (3 x 2). N2: keyboard-open, focus Logo, a deck slide goes live -> focus moves to
 # Text and the menu stays open (+ setup, 2).
-# 3095 -> 3117 (86ak0qn2u, FR-031): measured, 0 FAIL. +22. Console Scriptures history +
-# favourites (19: explicit empty states for both tabs, refresh on a Live change, newest-first with
-# translation chip, unavailable entry disabled and never staged, stage in the entry's own
-# translation without going live, focus leaves the row, save from history and from the browser,
+# 3095 -> 3120 (86ak0qn2u, FR-031): measured, 0 new FAIL. +25. Console Scriptures history +
+# favourites (22: explicit empty states for both tabs, refresh on a Live change, newest-first with
+# translation chip, unavailable entry disabled and never staged, the entry staged as its own pair
+# at once, no "Enter sends it live" and no focus move until the host confirms, then both, no go-live
+# and no second stage, an unconfirmed stage reported, save from history and from the browser,
 # reorder, remove, tab keyboard, refused edit reported, two-click clear keeps favourites) and
 # Settings/Scripture (+4 counts / arm / clear / disabled-when-empty, -1 the retired
 # #sc-history-len disabled check).
-EXPECTED_MIN_CHECKS = 3117
+EXPECTED_MIN_CHECKS = 3120
 
 
 def find_chrome():
@@ -3081,6 +3082,20 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
     // Scripture history + favourites (FR-031; 86ak0qn2u). window.__recall mirrors the host's two
     // lists; every command answers with a fresh copy, the way the host replies ScriptureRecall.
     // __recallRejectOnce exercises a refusal (the panel shows the reason, the list is unchanged).
+    // Opt-in (the recall checks only): stage_scripture echoes its reference into
+    // V.staged_scripture like the real host. __stageDeferOnce holds ONE reply open so a check can
+    // prove nothing claims "staged" before the host answers.
+    if (cmd === "stage_scripture" && window.__stageEcho) {
+      var _seResp = function () {
+        V.staged_scripture = args.reference;
+        return JSON.parse(JSON.stringify(V));
+      };
+      if (window.__stageDeferOnce) {
+        window.__stageDeferOnce = false;
+        return new Promise(function (res) { window.__stageDeferredResolve = function () { res(_seResp()); }; });
+      }
+      return Promise.resolve(_seResp());
+    }
     if (cmd === "list_scripture_recall" || cmd === "add_scripture_favourite" ||
         cmd === "remove_scripture_favourite" || cmd === "move_scripture_favourite" ||
         cmd === "clear_scripture_history") {
@@ -17410,23 +17425,39 @@ DRIVER = r"""
         ok(!window.__calls.slice(rcBefore).some(function (c) { return c.cmd === "stage_scripture" || c.cmd === "follow_scripture"; }),
            "Scriptures/recall: an unavailable entry never stages anything (no blank slide reaches Preview)");
 
-        // Action 1: selecting an entry stages it IN ITS OWN translation (not the picker's).
+        // Action 1: selecting an entry stages it IN ITS OWN translation (not the picker's), through
+        // its own awaited call — and says "Enter sends it live" only once the host confirms it.
         el("translation").value = "KJV";
         el("translation").dispatchEvent(new Event("change"));
         await sleep(160);
+        window.__stageEcho = true;
+        window.__stageDeferOnce = true;
         rcBefore = window.__calls.length;
         rows[0].focus();
         rows[0].click();
-        await waitFor(function () {
-          return window.__calls.slice(rcBefore).some(function (c) { return c.cmd === "stage_scripture"; });
-        }, 60);
+        await sleep(30);
         var rcStage = window.__calls.slice(rcBefore).filter(function (c) { return c.cmd === "stage_scripture"; });
-        ok(rcStage.length === 1 && rcStage[0].args.translation === "WEB" && rcStage[0].args.reference.indexOf("John 3") === 0,
-           "Scriptures/recall: selecting a history entry stages it in the translation it was shown in (WEB), one action");
-        ok(!window.__calls.slice(rcBefore).some(function (c) { return c.cmd === "go_live"; }),
-           "Scriptures/recall: selecting an entry never goes live by itself (Preview only, FR-012)");
+        ok(rcStage.length === 1 && rcStage[0].args.translation === "WEB" && rcStage[0].args.reference === "John 3:16",
+           "Scriptures/recall: selecting a history entry stages exactly that pair (John 3:16, WEB) at once, one action");
+        ok(!/Enter sends it live/.test(el("scrip-status").textContent) && document.activeElement === rows[0],
+           "Scriptures/recall: while the host has not confirmed the stage, nothing says 'Enter sends it live' and focus stays put");
+        window.__stageDeferredResolve();
+        await waitFor(function () { return /Enter sends it live/.test(el("scrip-status").textContent); }, 60);
+        ok(/John 3:16 \(WEB\) staged/.test(el("scrip-status").textContent),
+           "Scriptures/recall: once the host confirms, the status says it is staged and Enter sends it live");
         ok(document.activeElement !== rows[0],
            "Scriptures/recall: focus leaves the row so the next Enter is Go Live (action 2), not a re-stage");
+        await sleep(140); // past the browser's 120 ms stage timer: a read-only load must not arm it
+        ok(!window.__calls.slice(rcBefore).some(function (c) { return c.cmd === "go_live" || c.cmd === "follow_scripture"; }) &&
+           window.__calls.slice(rcBefore).filter(function (c) { return c.cmd === "stage_scripture"; }).length === 1,
+           "Scriptures/recall: staging an entry never goes live and the chapter it opens is read-only (no second stage)");
+        // A host that does not confirm: no 'staged' claim.
+        window.__stageEcho = false;
+        rows = rl.querySelectorAll(".recall-row .recall-go");
+        rows[1].click();
+        await waitFor(function () { return /Could not stage/.test(el("scrip-status").textContent); }, 60);
+        ok(/Could not stage Romans 8:28/.test(el("scrip-status").textContent),
+           "Scriptures/recall: if the host's Preview does not show the entry, the panel says so instead of 'staged'");
 
         // Save from history (☆) and from the browser's highlighted verse; reorder and remove.
         var star = rl.querySelectorAll(".recall-row")[1].querySelector(".recall-mini");

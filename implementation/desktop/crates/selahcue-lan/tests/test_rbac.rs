@@ -278,19 +278,27 @@ fn list_autosave_slots_is_monitor_tier() {
     );
 }
 
-/// Scripture history + favourites (FR-031; 86ak0qn2u) are scripture-panel actions: the
-/// SearchScripture tier, so an Assistant may use them and a Viewer may not. None can change Live.
+/// Scripture history + favourites (FR-031; 86ak0qn2u): listing and adding are scripture-panel
+/// actions (SearchScripture, so an Assistant may and a Viewer may not); removing, reordering and
+/// clearing destroy saved data and are Operator-only (EditPlan). None can change Live.
 #[test]
-fn scripture_recall_commands_are_search_scripture_tier() {
+fn scripture_recall_commands_are_tiered_by_what_they_can_destroy() {
+    for cmd in [
+        Command::RemoveScriptureFavourite { id: 1 },
+        Command::MoveScriptureFavourite { id: 1, to_index: 0 },
+        Command::ClearScriptureHistory,
+    ] {
+        assert_eq!(required_permission(&cmd), Permission::EditPlan, "{cmd:?}");
+        assert!(authorize(Role::Operator, &cmd), "operator {cmd:?}");
+        assert!(!authorize(Role::Producer, &cmd), "producer {cmd:?}");
+        assert!(!authorize(Role::Assistant, &cmd), "assistant {cmd:?}");
+    }
     let cmds = [
         Command::ListScriptureRecall,
         Command::AddScriptureFavourite {
             reference: "John 3:16".into(),
             translation: "KJV".into(),
         },
-        Command::RemoveScriptureFavourite { id: 1 },
-        Command::MoveScriptureFavourite { id: 1, to_index: 0 },
-        Command::ClearScriptureHistory,
     ];
     for cmd in cmds {
         assert_eq!(

@@ -1208,11 +1208,18 @@ impl LiveController {
     /// logged and never undoes or refuses the Go Live itself: the history is a convenience,
     /// the live output is not.
     fn record_live_scripture(&mut self) {
-        let Some(reference) = self.live_scripture.clone() else {
+        let Some(reference) = self.live_scripture.as_deref() else {
             return;
         };
+        // Stored in its canonical spelling, so "jn 3:16" and "John 3:16" are one entry (the
+        // same rule as favourites). A reference that does not parse is not a passage and is
+        // not recorded.
+        let Ok(parsed) = scripture::parse_one(reference) else {
+            return;
+        };
+        let canonical = parsed.to_string();
         let code = self.staged_scripture_translation.code();
-        if let Err(e) = self.scripture_recall.record_presented(&reference, code) {
+        if let Err(e) = self.scripture_recall.record_presented(&canonical, code) {
             eprintln!("scripture history: could not record a presented passage: {e}");
         }
     }

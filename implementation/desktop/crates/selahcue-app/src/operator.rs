@@ -166,14 +166,6 @@ fn console_view(mut view: OperatorView) -> OperatorView {
     view
 }
 
-/// An ergonomic, UI-facing wrapper over the shared [`LiveController`]. Each action
-/// applies the corresponding control command and returns the fresh [`OperatorView`]
-/// so the UI can re-render from a single round trip.
-///
-/// Cloning yields another handle to the *same* controller (it is an `Arc`), so once an
-/// output window is given a clone it and the operator shell would drive one live state.
-/// (In this batch the Tauri shell drives its own in-process controller; wiring it to the
-/// on-screen output window is a later slice.)
 /// Scripture history (newest first) and favourites (operator order), as the host listed them
 /// (FR-031; 86ak0qn2u).
 pub type RecallLists = (
@@ -186,6 +178,14 @@ pub type RecallLists = (
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecallRefused;
 
+/// An ergonomic, UI-facing wrapper over the shared [`LiveController`]. Each action
+/// applies the corresponding control command and returns the fresh [`OperatorView`]
+/// so the UI can re-render from a single round trip.
+///
+/// Cloning yields another handle to the *same* controller (it is an `Arc`), so once an
+/// output window is given a clone it and the operator shell would drive one live state.
+/// (In this batch the Tauri shell drives its own in-process controller; wiring it to the
+/// on-screen output window is a later slice.)
 #[derive(Clone)]
 pub struct OperatorShell {
     controller: Arc<Mutex<LiveController>>,

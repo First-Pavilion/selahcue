@@ -844,9 +844,7 @@ impl selahcue_app::ScriptureRecallStore for RealScriptureRecallStore {
         match scripture_recall_repo::add_favourite(&self.db, reference, translation) {
             Ok(AddFavourite::Added(_)) => Ok(selahcue_app::FavouriteAdded::Added),
             Ok(AddFavourite::AlreadyPresent(_)) => Ok(selahcue_app::FavouriteAdded::AlreadyPresent),
-            // The repo refuses a full list as a policy refusal; the controller turns `Full`
-            // into a denial, so the operator is told rather than seeing a storage error.
-            Err(selahcue_data::DataError::Refused(_)) => Ok(selahcue_app::FavouriteAdded::Full),
+            Ok(AddFavourite::Full) => Ok(selahcue_app::FavouriteAdded::Full),
             Err(e) => Err(e.to_string()),
         }
     }
@@ -5993,15 +5991,6 @@ mod transcript_durability_tests {
     }
 }
 
-/// `resolve_autosave_slot`/`SessionStore::load_autosave_slot` (FR-005/FR-079; 86ajy0hxg) —
-/// closes a gap Sana's PR #102 security review found (S-1): every `RestoreAutosave` test
-/// elsewhere in this ticket goes through `FakeAutosaveStore`
-/// (`selahcue-app/tests/test_service_plan_resilience.rs`), which never runs a real
-/// `PRAGMA integrity_check` — its `fail_integrity` flag just returns a hardcoded string.
-/// Deleting the real `integrity_check()` call, or reordering it after the row read, left every
-/// test in this ticket green. These tests exercise the REAL `selahcue-data`-backed path,
-/// against a real on-disk SQLite store, including a genuinely corrupted one AND the
-/// plan-content fingerprint guard (Cody, PR #102 code review — Blocking-1).
 /// The durable scripture history + favourites adapter (FR-031; 86ak0qn2u) end to end: a real
 /// controller over a real SQLite store, through the LAN commands the operator sends.
 #[cfg(test)]
@@ -6093,6 +6082,15 @@ mod scripture_recall_store_tests {
     }
 }
 
+/// `resolve_autosave_slot`/`SessionStore::load_autosave_slot` (FR-005/FR-079; 86ajy0hxg) —
+/// closes a gap Sana's PR #102 security review found (S-1): every `RestoreAutosave` test
+/// elsewhere in this ticket goes through `FakeAutosaveStore`
+/// (`selahcue-app/tests/test_service_plan_resilience.rs`), which never runs a real
+/// `PRAGMA integrity_check` — its `fail_integrity` flag just returns a hardcoded string.
+/// Deleting the real `integrity_check()` call, or reordering it after the row read, left every
+/// test in this ticket green. These tests exercise the REAL `selahcue-data`-backed path,
+/// against a real on-disk SQLite store, including a genuinely corrupted one AND the
+/// plan-content fingerprint guard (Cody, PR #102 code review — Blocking-1).
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod autosave_restore_tests {

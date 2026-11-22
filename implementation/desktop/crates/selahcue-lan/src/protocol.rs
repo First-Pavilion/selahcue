@@ -586,7 +586,8 @@ pub enum Command {
         translation: String,
     },
     /// Remove a favourite permanently (`id` from [`ScriptureRecallView::id`]). Replies
-    /// [`ServerMessage::ScriptureRecall`]; an unknown id is denied.
+    /// [`ServerMessage::ScriptureRecall`]; an unknown id is denied. Operator-only, like the
+    /// reorder and clear below: they destroy saved data.
     RemoveScriptureFavourite { id: i64 },
     /// Move a favourite to `to_index` (0-based; past the end means last). Replies
     /// [`ServerMessage::ScriptureRecall`]; an unknown id is denied.

@@ -58,6 +58,8 @@ pub enum AddFavourite {
     Added(i64),
     /// The pair was already a favourite (this id); nothing changed.
     AlreadyPresent(i64),
+    /// The list already holds [`MAX_FAVOURITES`]; nothing changed.
+    Full,
 }
 
 fn validate(reference: &str, translation: &str) -> Result<()> {
@@ -159,7 +161,7 @@ pub fn favourites(db: &Database) -> Result<Vec<Favourite>> {
 /// Save a pair as a favourite at the end of the list.
 ///
 /// An existing favourite is left where it is ([`AddFavourite::AlreadyPresent`]). A full list
-/// ([`MAX_FAVOURITES`]) refuses with [`DataError::Refused`] and changes nothing.
+/// ([`MAX_FAVOURITES`]) answers [`AddFavourite::Full`] and changes nothing.
 pub fn add_favourite(db: &Database, reference: &str, translation: &str) -> Result<AddFavourite> {
     validate(reference, translation)?;
     let tx = db.conn().unchecked_transaction()?;
@@ -179,9 +181,7 @@ pub fn add_favourite(db: &Database, reference: &str, translation: &str) -> Resul
     }
     let count: i64 = tx.query_row("SELECT COUNT(*) FROM scripture_favourite", [], |r| r.get(0))?;
     if count >= MAX_FAVOURITES as i64 {
-        return Err(DataError::Refused(format!(
-            "favourites are full (max {MAX_FAVOURITES})"
-        )));
+        return Ok(AddFavourite::Full);
     }
     let next: i64 = tx.query_row(
         "SELECT COALESCE(MAX(position) + 1, 0) FROM scripture_favourite",

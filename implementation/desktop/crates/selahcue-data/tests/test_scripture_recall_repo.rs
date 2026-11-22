@@ -199,8 +199,10 @@ fn a_full_favourites_list_refuses_a_new_pair_and_changes_nothing() {
     for i in 0..MAX_FAVOURITES {
         repo::add_favourite(&db, &format!("Psalm {}:1", i + 1), "KJV").unwrap();
     }
-    let err = repo::add_favourite(&db, "Jude 1:24", "KJV").unwrap_err();
-    assert!(matches!(err, DataError::Refused(_)), "got {err:?}");
+    assert_eq!(
+        repo::add_favourite(&db, "Jude 1:24", "KJV").unwrap(),
+        AddFavourite::Full
+    );
     let on_disk: i64 = db
         .conn()
         .query_row("SELECT COUNT(*) FROM scripture_favourite", [], |r| r.get(0))

@@ -254,7 +254,11 @@
     clearTimeout(clearArmedTimer);
     clearArmedTimer = null;
     btn.textContent = "Clear history";
-    invoke("clear_scripture_history").then(showRecallCounts).catch(loadRecall);
+    invoke("clear_scripture_history").then(function (lists) {
+      showRecallCounts(lists);
+      // The console's Scriptures panel lists the same history: let it re-read.
+      if (window.__recallRefresh) window.__recallRefresh();
+    }).catch(loadRecall);
   }
 
   window.settingsScriptureActivate = function () {

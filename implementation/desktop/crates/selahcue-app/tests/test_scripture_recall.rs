@@ -105,7 +105,7 @@ fn following_records_only_when_it_moves_live() {
     });
     assert_eq!(
         history_pairs(&mut c),
-        vec![pair("Psalm 23:2", "ASV"), pair("Psalm 23:1", "ASV")]
+        vec![pair("Psalms 23:2", "ASV"), pair("Psalms 23:1", "ASV")]
     );
 }
 
@@ -353,4 +353,14 @@ fn the_in_memory_favourites_refuse_past_the_cap() {
         }),
         ControllerReply::Deny(DenyReason::BadRequest)
     );
+}
+
+#[test]
+fn history_is_recorded_in_canonical_spelling_so_spellings_do_not_duplicate() {
+    let mut c = controller();
+    stage(&mut c, "jn 3:16", None);
+    c.apply(&Command::GoLive);
+    stage(&mut c, "John 3:16", None);
+    c.apply(&Command::GoLive);
+    assert_eq!(history_pairs(&mut c), vec![pair("John 3:16", "KJV")]);
 }

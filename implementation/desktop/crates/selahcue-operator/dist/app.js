@@ -4238,6 +4238,11 @@
         let recall = { history: [], favourites: [] };
         let showing = "recent";
         let lastLive = undefined; // the live_scripture the list was last read for
+        let lastRead = 0;         // when the list was last read (ms)
+        // The view does not carry the live translation, and a paired phone can re-present the same
+        // reference: while a scripture is live, re-read at most this often even if the reference
+        // string did not change (a local call over at most 200 rows).
+        const RECALL_STALE_MS = 5000;
         let busy = false;
         let refreshQueued = false; // a list re-read asked for while another call was in flight
 
@@ -4254,9 +4259,11 @@
         async function call(cmd, args) {
           if (busy) {
             if (cmd === "list_scripture_recall") refreshQueued = true;
+            else setStatus("Still updating the list — try that again");
             return;
           }
           busy = true;
+          lastRead = Date.now();
           try {
             apply(await invoke(cmd, args || {}));
           } catch (e) {
@@ -4269,18 +4276,43 @@
             }
           }
         }
-        function stageEntry(entry) {
+        // Action 1. Stages through its OWN awaited stage_scripture with the entry's reference and
+        // translation captured here, never through the browser's debounced cursor timer (review of
+        // PR #439): "Enter sends it live" is only said once the host confirms THIS passage is in
+        // Preview, so a quick Enter can never send whatever was staged before. A newer click wins:
+        // an older click's late reply changes nothing.
+        let stageGen = 0;
+        async function stageEntry(entry) {
           if (entry.unavailable) return; // never stage what the host says it cannot show
-          if (entry.translation !== currentTranslation) {
-            currentTranslation = entry.translation;
-            translationSel.value = entry.translation;
+          const gen = ++stageGen;
+          const reference = entry.reference;
+          const translation = entry.translation;
+          clearTimeout(stageTimer); // a browser stage still pending must not land after this one
+          setStatus("");
+          let view;
+          try {
+            view = await invoke("stage_scripture", { reference, translation });
+          } catch (e) {
+            if (gen === stageGen) setStatus("Could not stage " + reference + ": " + String(e));
+            return;
           }
-          document.getElementById("scripture-q").value = entry.reference;
+          if (gen !== stageGen) return;
+          if (view) render(view);
+          if (!view || view.staged_scripture !== reference) {
+            setStatus("Could not stage " + reference + " — nothing changed on Live");
+            return;
+          }
           // Focus leaves the row so the next Enter is Go Live (a focused button keeps Enter).
           if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-          loadChapter(entry.reference, null).then((ok) => {
-            if (ok) setStatus(entry.reference + " (" + entry.translation + ") staged · Enter sends it live");
-          });
+          // Open the chapter for follow-on reading, READ-ONLY (stage=false): it must not re-stage.
+          if (translation !== currentTranslation) {
+            currentTranslation = translation;
+            translationSel.value = translation;
+          }
+          document.getElementById("scripture-q").value = reference;
+          await loadChapter(reference, null, false);
+          // After the load: loadChapter resets the status line when it renders.
+          if (gen === stageGen) setStatus(reference + " (" + translation + ") staged · Enter sends it live");
         }
         function mini(label, aria, onClick, disabled) {
           const b = document.createElement("button");
@@ -4404,10 +4436,12 @@
         });
         window.__recallOnView = (view) => {
           const live = view.live_scripture || null;
-          if (live === lastLive) return;
+          const changed = live !== lastLive;
           lastLive = live;
-          if (live) call("list_scripture_recall");
+          if (live && (changed || Date.now() - lastRead > RECALL_STALE_MS)) call("list_scripture_recall");
         };
+        // Settings › Scripture clears the history through the same host; it asks for a re-read.
+        window.__recallRefresh = () => call("list_scripture_recall");
         renderRecall();
         call("list_scripture_recall");
       })();
