@@ -278,6 +278,31 @@ fn list_autosave_slots_is_monitor_tier() {
     );
 }
 
+/// Scripture history + favourites (FR-031; 86ak0qn2u) are scripture-panel actions: the
+/// SearchScripture tier, so an Assistant may use them and a Viewer may not. None can change Live.
+#[test]
+fn scripture_recall_commands_are_search_scripture_tier() {
+    let cmds = [
+        Command::ListScriptureRecall,
+        Command::AddScriptureFavourite {
+            reference: "John 3:16".into(),
+            translation: "KJV".into(),
+        },
+        Command::RemoveScriptureFavourite { id: 1 },
+        Command::MoveScriptureFavourite { id: 1, to_index: 0 },
+        Command::ClearScriptureHistory,
+    ];
+    for cmd in cmds {
+        assert_eq!(
+            required_permission(&cmd),
+            Permission::SearchScripture,
+            "{cmd:?}"
+        );
+        assert!(authorize(Role::Assistant, &cmd), "assistant {cmd:?}");
+        assert!(!authorize(Role::Viewer, &cmd), "viewer {cmd:?}");
+    }
+}
+
 #[test]
 fn viewer_can_only_monitor() {
     assert!(authorize(Role::Viewer, &Command::GetState));

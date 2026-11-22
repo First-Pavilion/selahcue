@@ -145,6 +145,15 @@ pub fn required_permission(cmd: &Command) -> Permission {
         Command::ScriptureSearch { .. }
         | Command::StageScripture { .. }
         | Command::GetChapter { .. } => SearchScripture,
+        // Scripture history + favourites (FR-031; 86ak0qn2u) belong to the same scripture
+        // panel as search and staging, and none of them can change Preview or Live: the SAME
+        // tier as searching. Listing reveals only references that were already on the audience
+        // output; editing the favourites changes a shortcut list, not the service.
+        Command::ListScriptureRecall
+        | Command::AddScriptureFavourite { .. }
+        | Command::RemoveScriptureFavourite { .. }
+        | Command::MoveScriptureFavourite { .. }
+        | Command::ClearScriptureHistory => SearchScripture,
         // Approving / dismissing a detection merely stages or drops a scripture
         // candidate — the same privilege as staging scripture, not going live.
         Command::ApproveDetection { .. } | Command::DismissDetection { .. } => SearchScripture,

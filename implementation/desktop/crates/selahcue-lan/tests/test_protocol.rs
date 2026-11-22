@@ -464,6 +464,15 @@ fn every_command_round_trips() {
         Command::RestoreAutosave { slot: 7 },
         Command::Resume,
         Command::StartClean,
+        // 86ak0qn2u: scripture history + favourites (FR-031).
+        Command::ListScriptureRecall,
+        Command::AddScriptureFavourite {
+            reference: "Romans 8:28".into(),
+            translation: "WEB".into(),
+        },
+        Command::RemoveScriptureFavourite { id: 3 },
+        Command::MoveScriptureFavourite { id: 3, to_index: 0 },
+        Command::ClearScriptureHistory,
     ];
     for c in cmds {
         let json = to_json(&c).unwrap();
@@ -2206,6 +2215,70 @@ fn service_plan_resilience_commands_have_a_pinned_wire_shape() {
 }
 
 #[test]
+fn scripture_recall_commands_have_a_pinned_wire_shape() {
+    // 86ak0qn2u (FR-031): additive commands no existing client sends, pinned from the day they
+    // ship so a rename cannot go unnoticed.
+    use selahcue_lan::protocol::{to_json, ScriptureRecallView};
+
+    assert_eq!(
+        to_json(&Command::ListScriptureRecall).unwrap(),
+        r#"{"cmd":"list_scripture_recall"}"#
+    );
+    assert_eq!(
+        to_json(&Command::AddScriptureFavourite {
+            reference: "Romans 8:28".into(),
+            translation: "KJV".into()
+        })
+        .unwrap(),
+        r#"{"cmd":"add_scripture_favourite","reference":"Romans 8:28","translation":"KJV"}"#
+    );
+    assert_eq!(
+        to_json(&Command::RemoveScriptureFavourite { id: 3 }).unwrap(),
+        r#"{"cmd":"remove_scripture_favourite","id":3}"#
+    );
+    assert_eq!(
+        to_json(&Command::MoveScriptureFavourite { id: 3, to_index: 1 }).unwrap(),
+        r#"{"cmd":"move_scripture_favourite","id":3,"to_index":1}"#
+    );
+    assert_eq!(
+        to_json(&Command::ClearScriptureHistory).unwrap(),
+        r#"{"cmd":"clear_scripture_history"}"#
+    );
+    // A favourite that re-stages normally carries neither optional field.
+    let fav = ScriptureRecallView {
+        id: 2,
+        reference: "Psalm 23:1".into(),
+        translation: "KJV".into(),
+        presented_at_ms: None,
+        unavailable: None,
+    };
+    assert_eq!(
+        to_json(&fav).unwrap(),
+        r#"{"id":2,"reference":"Psalm 23:1","translation":"KJV"}"#
+    );
+    let hist = ScriptureRecallView {
+        id: 9,
+        reference: "John 3:16".into(),
+        translation: "ASV".into(),
+        presented_at_ms: Some(1_700_000_000_000),
+        unavailable: Some("ASV is not installed".into()),
+    };
+    assert_eq!(
+        to_json(&ServerMessage::ScriptureRecall {
+            history: vec![hist],
+            favourites: vec![fav],
+        })
+        .unwrap(),
+        concat!(
+            r#"{"event":"scripture_recall","history":[{"id":9,"reference":"John 3:16","#,
+            r#""translation":"ASV","presented_at_ms":1700000000000,"#,
+            r#""unavailable":"ASV is not installed"}],"#,
+            r#""favourites":[{"id":2,"reference":"Psalm 23:1","translation":"KJV"}]}"#
+        )
+    );
+}
+
+#[test]
 fn the_publish_viewer_and_template_view_fields_have_a_pinned_wire_shape() {
     // The fixture in `wire_fixtures_are_stable_for_cross_language_clients` is the proof that
     // these fields are ADDITIVE: it still produces byte-identical JSON with all three absent.
@@ -2277,7 +2350,7 @@ fn the_publish_viewer_and_template_view_fields_have_a_pinned_wire_shape() {
 /// `match` in [`variant_index`]: adding a variant stops this file compiling until it has an arm;
 /// bump this with it, and [`every_server_message_with_marker`] then refuses to build until its
 /// sample list has an entry for the new variant too.
-const VARIANT_COUNT: usize = 15;
+const VARIANT_COUNT: usize = 16;
 
 fn variant_index(m: &ServerMessage) -> usize {
     match m {
@@ -2296,6 +2369,7 @@ fn variant_index(m: &ServerMessage) -> usize {
         ServerMessage::SermonNoteRegenerationState { .. } => 12,
         ServerMessage::AutosaveSlots { .. } => 13,
         ServerMessage::Error { .. } => 14,
+        ServerMessage::ScriptureRecall { .. } => 15,
     }
 }
 
@@ -2303,7 +2377,8 @@ fn variant_index(m: &ServerMessage) -> usize {
 /// free-text field it has. Panics unless the list holds exactly one sample per variant.
 fn every_server_message_with_marker(marker: &str) -> Vec<ServerMessage> {
     use selahcue_lan::protocol::{
-        AutosaveSlotView, ScriptureHitView, SermonNoteDraftView, ServerMessage as M,
+        AutosaveSlotView, ScriptureHitView, ScriptureRecallView, SermonNoteDraftView,
+        ServerMessage as M,
     };
     let draft = SermonNoteDraftView {
         title: format!("{marker}-title"),
@@ -2399,6 +2474,22 @@ fn every_server_message_with_marker(marker: &str) -> Vec<ServerMessage> {
         },
         M::Error {
             message: format!("{marker}-error"),
+        },
+        M::ScriptureRecall {
+            history: vec![ScriptureRecallView {
+                id: 1,
+                reference: format!("{marker}-history-ref"),
+                translation: format!("{marker}-history-tr"),
+                presented_at_ms: Some(1),
+                unavailable: Some(format!("{marker}-history-why")),
+            }],
+            favourites: vec![ScriptureRecallView {
+                id: 2,
+                reference: format!("{marker}-fav-ref"),
+                translation: format!("{marker}-fav-tr"),
+                presented_at_ms: None,
+                unavailable: Some(format!("{marker}-fav-why")),
+            }],
         },
     ];
     let mut seen = [0usize; VARIANT_COUNT];

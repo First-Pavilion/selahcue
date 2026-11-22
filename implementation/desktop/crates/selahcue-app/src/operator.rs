@@ -174,6 +174,18 @@ fn console_view(mut view: OperatorView) -> OperatorView {
 /// output window is given a clone it and the operator shell would drive one live state.
 /// (In this batch the Tauri shell drives its own in-process controller; wiring it to the
 /// on-screen output window is a later slice.)
+/// Scripture history (newest first) and favourites (operator order), as the host listed them
+/// (FR-031; 86ak0qn2u).
+pub type RecallLists = (
+    Vec<selahcue_lan::protocol::ScriptureRecallView>,
+    Vec<selahcue_lan::protocol::ScriptureRecallView>,
+);
+
+/// The controller refused a scripture history/favourites request: an invalid or full favourite,
+/// an unknown id, or a store it could not read. Carries nothing the operator typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecallRefused;
+
 #[derive(Clone)]
 pub struct OperatorShell {
     controller: Arc<Mutex<LiveController>>,
@@ -431,6 +443,21 @@ impl OperatorShell {
     /// rule ("offer Restore only when a slot exists") never surfaces a control this would fail.
     pub fn restore_autosave(&self, slot: i64) -> OperatorView {
         self.act(&Command::RestoreAutosave { slot })
+    }
+
+    /// Scripture history + favourites (FR-031; 86ak0qn2u): send one recall command and return
+    /// the lists, or [`RecallRefused`] when the controller refused it. Never touches Preview or
+    /// Live. `command` must be one of the recall commands.
+    pub fn scripture_recall(&self, command: &Command) -> Result<RecallLists, RecallRefused> {
+        self.with(|c| match c.apply(command) {
+            crate::ControllerReply::Message(
+                selahcue_lan::protocol::ServerMessage::ScriptureRecall {
+                    history,
+                    favourites,
+                },
+            ) => Ok((history, favourites)),
+            _ => Err(RecallRefused),
+        })
     }
 
     /// Stage a scripture reference in Preview (its verse text composes from the
@@ -1303,6 +1330,19 @@ impl RemoteOperator {
         slot: i64,
     ) -> Result<OperatorView, selahcue_lan::TransportError> {
         self.act(Command::RestoreAutosave { slot }).await
+    }
+
+    /// Scripture history + favourites on the host (FR-031; 86ak0qn2u): send one recall
+    /// command and return the lists. `Ok(Err(RecallRefused))` when the host refused it (an
+    /// invalid or full favourite, an unknown id); `Err` only for a transport fault.
+    pub async fn scripture_recall(
+        &mut self,
+        command: Command,
+    ) -> Result<Result<RecallLists, RecallRefused>, selahcue_lan::TransportError> {
+        Ok(
+            reply::expect_scripture_recall_or_denied(self.client.command(command).await?)?
+                .ok_or(RecallRefused),
+        )
     }
 
     /// Stage a scripture reference on the host (verse text from its bundle;

@@ -18,6 +18,7 @@
 //! - [`autosave_repo`] — bounded autosave-SLOT history (FR-005 "last-3" restore
 //!   points; ticket 86ajy0hxg), a sibling of [`session_repo`]'s continuously
 //!   refreshed singleton crash-recovery row.
+//! - [`scripture_recall_repo`] — bounded scripture history + favourites (FR-031; 86ak0qn2u).
 //!
 //! At-rest encryption (FR-154) is behind the `encryption` feature: it compiles
 //! SQLCipher and exposes [`EncryptionKey`] plus [`Database::open_encrypted`].
@@ -39,6 +40,7 @@ pub mod saved_theme_repo;
 pub mod screen_config_repo;
 pub mod screen_repo;
 pub mod screen_theme_repo;
+pub mod scripture_recall_repo;
 pub mod sermon_note_repo;
 pub mod session_repo;
 pub mod transcript_repo;

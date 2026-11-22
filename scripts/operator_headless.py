@@ -2105,7 +2105,14 @@ EXPECTED_MIN_CHECKS = 3087
 # FOCUSED trigger opens the menu and leaves focus off it, then →, Space and Enter each close it
 # and act once (3 x 2). N2: keyboard-open, focus Logo, a deck slide goes live -> focus moves to
 # Text and the menu stays open (+ setup, 2).
-EXPECTED_MIN_CHECKS = 3095
+# 3095 -> 3117 (86ak0qn2u, FR-031): measured, 0 FAIL. +22. Console Scriptures history +
+# favourites (19: explicit empty states for both tabs, refresh on a Live change, newest-first with
+# translation chip, unavailable entry disabled and never staged, stage in the entry's own
+# translation without going live, focus leaves the row, save from history and from the browser,
+# reorder, remove, tab keyboard, refused edit reported, two-click clear keeps favourites) and
+# Settings/Scripture (+4 counts / arm / clear / disabled-when-empty, -1 the retired
+# #sc-history-len disabled check).
+EXPECTED_MIN_CHECKS = 3117
 
 
 def find_chrome():
@@ -3071,6 +3078,33 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
     // restore. __restoreAutosaveRejectOnce exercises the failure path (button re-enables, an
     // alert names the reason) the same way __planRejectOnce does for the lifecycle commands.
     if (cmd === "list_autosave_slots") return Promise.resolve((window.__autosaveSlots || []).slice());
+    // Scripture history + favourites (FR-031; 86ak0qn2u). window.__recall mirrors the host's two
+    // lists; every command answers with a fresh copy, the way the host replies ScriptureRecall.
+    // __recallRejectOnce exercises a refusal (the panel shows the reason, the list is unchanged).
+    if (cmd === "list_scripture_recall" || cmd === "add_scripture_favourite" ||
+        cmd === "remove_scripture_favourite" || cmd === "move_scripture_favourite" ||
+        cmd === "clear_scripture_history") {
+      var rc = window.__recall = window.__recall || { history: [], favourites: [], nextId: 100 };
+      if (window.__recallRejectOnce && cmd !== "list_scripture_recall") {
+        window.__recallRejectOnce = false;
+        return Promise.reject("That change was not made: the favourite may be invalid, already gone, or the list is full.");
+      }
+      if (cmd === "add_scripture_favourite") {
+        if (!rc.favourites.some(function (f) { return f.reference === args.reference && f.translation === args.translation; }))
+          rc.favourites.push({ id: ++rc.nextId, reference: args.reference, translation: args.translation });
+      } else if (cmd === "remove_scripture_favourite") {
+        rc.favourites = rc.favourites.filter(function (f) { return f.id !== args.id; });
+      } else if (cmd === "move_scripture_favourite") {
+        var mi = rc.favourites.findIndex(function (f) { return f.id === args.id; });
+        if (mi >= 0) {
+          var mv = rc.favourites.splice(mi, 1)[0];
+          rc.favourites.splice(Math.max(0, Math.min(args.toIndex, rc.favourites.length)), 0, mv);
+        }
+      } else if (cmd === "clear_scripture_history") {
+        rc.history = [];
+      }
+      return Promise.resolve(JSON.parse(JSON.stringify({ history: rc.history, favourites: rc.favourites })));
+    }
     if (cmd === "restore_autosave") {
       if (window.__restoreAutosaveRejectOnce) { window.__restoreAutosaveRejectOnce = false; return Promise.reject(new Error("simulated host rejection")); }
       window.__lastRestoredSlot = args && args.slot;
@@ -17340,6 +17374,112 @@ DRIVER = r"""
         });
       }
 
+      // === Console › Scriptures: history + favourites (FR-031; 86ak0qn2u) ===
+      {
+        document.querySelector('.nav-item[data-surface="console"]').click();
+        await sleep(20);
+        var rl = el("recall-list");
+        // Empty states are explicit, never a blank panel.
+        window.__recall = { history: [], favourites: [], nextId: 100 };
+        V.live_scripture = "Romans 8:28"; // a Live change makes the panel re-read the host's lists
+        await waitFor(function () { return /No recent scripture yet/.test(rl.textContent); }, 60);
+        ok(/No recent scripture yet/.test(rl.textContent),
+           "Scriptures/recall: an empty history says so ('No recent scripture yet'), not a blank panel");
+        el("recall-tab-fav").click();
+        ok(/No favourites yet/.test(rl.textContent) && el("recall-tab-fav").getAttribute("aria-selected") === "true",
+           "Scriptures/recall: the Favourites tab has its own explicit empty state");
+        el("recall-tab-recent").click();
+
+        // The host's history renders newest first, with the translation each was shown in; an
+        // entry the host marks unavailable is disabled and says why.
+        window.__recall = { history: [
+            { id: 3, reference: "John 3:16", translation: "WEB", presented_at_ms: 3 },
+            { id: 2, reference: "Romans 8:28", translation: "KJV", presented_at_ms: 2 },
+            { id: 1, reference: "Psalms 23:1", translation: "YLT", presented_at_ms: 1, unavailable: "YLT is not installed" },
+          ], favourites: [], nextId: 100 };
+        V.live_scripture = "John 3:16";
+        await waitFor(function () { return rl.querySelectorAll(".recall-row").length === 3; }, 60);
+        var rows = rl.querySelectorAll(".recall-row .recall-go");
+        ok(rows.length === 3 && /John 3:16/.test(rows[0].textContent) && /WEB/.test(rows[0].textContent),
+           "Scriptures/recall: Go Live elsewhere refreshes the list; newest first, with its translation chip");
+        ok(rows[2].disabled && /not installed/.test(rows[2].textContent),
+           "Scriptures/recall: an entry that no longer resolves is disabled and shows the host's reason");
+        var rcBefore = window.__calls.length;
+        rows[2].click();
+        await sleep(160);
+        ok(!window.__calls.slice(rcBefore).some(function (c) { return c.cmd === "stage_scripture" || c.cmd === "follow_scripture"; }),
+           "Scriptures/recall: an unavailable entry never stages anything (no blank slide reaches Preview)");
+
+        // Action 1: selecting an entry stages it IN ITS OWN translation (not the picker's).
+        el("translation").value = "KJV";
+        el("translation").dispatchEvent(new Event("change"));
+        await sleep(160);
+        rcBefore = window.__calls.length;
+        rows[0].focus();
+        rows[0].click();
+        await waitFor(function () {
+          return window.__calls.slice(rcBefore).some(function (c) { return c.cmd === "stage_scripture"; });
+        }, 60);
+        var rcStage = window.__calls.slice(rcBefore).filter(function (c) { return c.cmd === "stage_scripture"; });
+        ok(rcStage.length === 1 && rcStage[0].args.translation === "WEB" && rcStage[0].args.reference.indexOf("John 3") === 0,
+           "Scriptures/recall: selecting a history entry stages it in the translation it was shown in (WEB), one action");
+        ok(!window.__calls.slice(rcBefore).some(function (c) { return c.cmd === "go_live"; }),
+           "Scriptures/recall: selecting an entry never goes live by itself (Preview only, FR-012)");
+        ok(document.activeElement !== rows[0],
+           "Scriptures/recall: focus leaves the row so the next Enter is Go Live (action 2), not a re-stage");
+
+        // Save from history (☆) and from the browser's highlighted verse; reorder and remove.
+        var star = rl.querySelectorAll(".recall-row")[1].querySelector(".recall-mini");
+        star.click();
+        await waitFor(function () { return window.__recall.favourites.length === 1; }, 60);
+        ok(window.__recall.favourites.length === 1 && window.__recall.favourites[0].reference === "Romans 8:28" &&
+           window.__recall.favourites[0].translation === "KJV",
+           "Scriptures/recall: ☆ on a history entry saves that pair as a favourite");
+        ok(!el("recall-save").disabled, "Scriptures/recall: ☆ Save verse is enabled while a verse is highlighted");
+        el("recall-save").click();
+        await waitFor(function () { return window.__recall.favourites.length === 2; }, 60);
+        ok(window.__recall.favourites.length === 2,
+           "Scriptures/recall: ☆ Save verse saves the highlighted verse");
+        el("recall-tab-fav").click();
+        await sleep(10);
+        var favRows = rl.querySelectorAll(".recall-row");
+        ok(favRows.length === 2, "Scriptures/recall: the Favourites tab lists the saved pairs");
+        var firstUp = favRows[0].querySelectorAll(".recall-mini")[0];
+        ok(firstUp.disabled, "Scriptures/recall: the first favourite cannot move up");
+        var secondId = window.__recall.favourites[1].id;
+        favRows[1].querySelectorAll(".recall-mini")[0].click(); // ↑ on the second
+        await waitFor(function () { return window.__recall.favourites[0].id === secondId; }, 60);
+        ok(window.__recall.favourites[0].id === secondId, "Scriptures/recall: ↑ reorders a favourite");
+        rl.querySelectorAll(".recall-row")[0].querySelectorAll(".recall-mini")[2].click(); // ✕
+        await waitFor(function () { return window.__recall.favourites.length === 1; }, 60);
+        ok(window.__recall.favourites.length === 1 && rl.querySelectorAll(".recall-row").length === 1,
+           "Scriptures/recall: ✕ removes a favourite");
+
+        // Keyboard: the two tabs follow the APG tab pattern (arrows move and select).
+        el("recall-tab-fav").focus();
+        el("recall-tab-fav").dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+        ok(document.activeElement === el("recall-tab-recent") && el("recall-tab-recent").getAttribute("aria-selected") === "true",
+           "Scriptures/recall: ArrowLeft moves to and selects the Recent tab");
+
+        // A refused edit shows the reason and keeps the list.
+        window.__recallRejectOnce = true;
+        var keep = rl.querySelectorAll(".recall-row").length;
+        rl.querySelectorAll(".recall-row")[0].querySelector(".recall-mini").click();
+        await sleep(40);
+        ok(/not made/.test(el("scrip-status").textContent) && rl.querySelectorAll(".recall-row").length === keep,
+           "Scriptures/recall: a refused change is reported and the list is unchanged");
+
+        // Clear history needs a confirming second click; favourites stay.
+        el("recall-clear").click();
+        await sleep(10);
+        ok(window.__recall.history.length === 3, "Scriptures/recall: one click on Clear history only arms it");
+        el("recall-clear").click();
+        await waitFor(function () { return /No recent scripture yet/.test(rl.textContent); }, 60);
+        ok(window.__recall.history.length === 0 && window.__recall.favourites.length === 1,
+           "Scriptures/recall: the second click clears the history and keeps the favourites");
+        V.live_scripture = null;
+      }
+
       // === Settings › Scripture & Translations (Figma 578:124 — story 17tnw2axwet, closes SET-002) ===
       {
         document.querySelector('.nav-item[data-surface="settings"]').click();
@@ -17407,9 +17547,28 @@ DRIVER = r"""
 
         // Every other control with no backend command is honestly disabled — never a fake Rebuild/
         // Clear-history button that would look actionable and do nothing.
-        ["sc-verses-per-slide","sc-history-len"].forEach(function(id){
+        ["sc-verses-per-slide"].forEach(function(id){
           ok(el(id).disabled, "Settings/Scripture: #" + id + " is honestly disabled — no persistence exists for it yet");
         });
+        // History + favourites are real now (FR-031; 86ak0qn2u): the page shows the host's counts
+        // and Clear history needs a confirming second click.
+        window.__recall = { history: [{ id: 1, reference: "John 3:16", translation: "KJV", presented_at_ms: 1 }],
+                            favourites: [{ id: 2, reference: "Psalms 23:1", translation: "WEB" }], nextId: 100 };
+        window.settingsScriptureActivate();
+        await waitFor(function () { return el("sc-history-count").textContent === "1 of 100"; }, 60);
+        ok(el("sc-history-count").textContent === "1 of 100" && el("sc-fav-count").textContent === "1 saved",
+           "Settings/Scripture: history and favourites counts come from list_scripture_recall");
+        var scClearBefore = window.__calls.length;
+        el("sc-history-clear").click();
+        await sleep(10);
+        ok(!window.__calls.slice(scClearBefore).some(function (c) { return c.cmd === "clear_scripture_history"; }),
+           "Settings/Scripture: one click on Clear history only arms it — nothing is deleted yet");
+        el("sc-history-clear").click();
+        await waitFor(function () { return el("sc-history-count").textContent === "0 of 100"; }, 60);
+        ok(window.__calls.slice(scClearBefore).some(function (c) { return c.cmd === "clear_scripture_history"; }) &&
+           el("sc-history-count").textContent === "0 of 100" && el("sc-fav-count").textContent === "1 saved",
+           "Settings/Scripture: the second click clears the history and keeps the favourites");
+        ok(el("sc-history-clear").disabled, "Settings/Scripture: Clear history is disabled once there is nothing to clear");
         var scSegBtns = document.querySelectorAll("#sc-versenum .pp-segmented-btn");
         ok(scSegBtns.length === 3 && Array.prototype.every.call(scSegBtns, function(b){ return b.disabled; }),
            "Settings/Scripture: the verse-numbers segmented control's three options are all honestly disabled");

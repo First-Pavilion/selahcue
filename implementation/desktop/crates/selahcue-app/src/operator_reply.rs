@@ -65,6 +65,22 @@ pub(crate) fn expect_autosave_slots(
     }
 }
 
+/// A scripture history/favourites reply (FR-031; 86ak0qn2u): the lists, or `Ok(None)` when the
+/// host refused the request (an invalid or full favourite, an unknown id) - a refusal is an
+/// answer, not a transport fault.
+pub(crate) fn expect_scripture_recall_or_denied(
+    reply: ServerMessage,
+) -> Result<Option<crate::operator::RecallLists>, TransportError> {
+    match reply {
+        ServerMessage::ScriptureRecall {
+            history,
+            favourites,
+        } => Ok(Some((history, favourites))),
+        ServerMessage::Denied { .. } => Ok(None),
+        other => Err(unexpected_reply("scripture_recall", other)),
+    }
+}
+
 pub(crate) fn expect_active_transcript_id(
     reply: ServerMessage,
 ) -> Result<Option<i64>, TransportError> {
@@ -216,6 +232,12 @@ mod tests {
                 call: |r| expect_autosave_slots(r).map(|_| ()),
             },
             Branch {
+                name: "expect_scripture_recall_or_denied",
+                expected_label: "scripture_recall",
+                accepts: &["scripture_recall", "denied"],
+                call: |r| expect_scripture_recall_or_denied(r).map(|_| ()),
+            },
+            Branch {
                 name: "expect_active_transcript_id",
                 expected_label: "active_transcript_id",
                 accepts: &["active_transcript_id"],
@@ -274,10 +296,10 @@ mod tests {
 
     #[test]
     fn the_matrix_covers_every_branch_and_every_reply_variant() {
-        // 12 `expect_*` functions; one sample reply per `ServerMessage` variant (the fixture
+        // 13 `expect_*` functions; one sample reply per `ServerMessage` variant (the fixture
         // refuses to build unless its list covers an exhaustive `match` over the enum, so a new
         // variant cannot slip past this matrix).
-        assert_eq!(branches().len(), 12, "one row per expect_* function");
+        assert_eq!(branches().len(), 13, "one row per expect_* function");
         let kinds: std::collections::BTreeSet<_> = every_reply(SECRET)
             .iter()
             .map(ServerMessage::kind)
@@ -338,8 +360,8 @@ mod tests {
             }
         }
         // Every (branch, variant) pair was either accepted or checked as an error: none skipped.
-        // (The accepted count is the sum of the rows' `accepts`: 1+1+1+1+1+2+2+1+1+1+2+1 = 15.)
-        assert_eq!(accepted_pairs, 15);
+        // (The accepted count is the sum of the rows' `accepts`: 1+1+1+2+1+1+2+2+1+1+1+2+1 = 17.)
+        assert_eq!(accepted_pairs, 17);
         assert_eq!(
             errors_checked + accepted_pairs,
             branches().len() * VARIANT_COUNT
