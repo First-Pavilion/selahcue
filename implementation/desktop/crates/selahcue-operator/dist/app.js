@@ -320,6 +320,9 @@
         // trusts — never on the browse cursor. Runs on every poll, same as the panel sync.
         lastStagedScripture = view.staged_scripture || null;
         syncStagedPill();
+        // Scripture history (FR-031): re-read the list whenever Live changes, whoever changed it
+        // (this console, a keyboard Go Live, a paired phone).
+        if (window.__recallOnView) window.__recallOnView(view);
         // A deck slide presented via the authored-slide path (the Live Console slide picker's Go
         // Live) sets live_authored_id and clears live_index — reflect it on the Live panel (the real
         // slide is on the canvas), titled by the staged presentation, so it isn't shown as idle.
@@ -4217,6 +4220,234 @@
       document.getElementById("ch-next").onclick = () => {
         if (currentChapter && currentChapter.next) loadChapter(currentChapter.next, null);
       };
+
+      // --- Scripture history + favourites (FR-031; 86ak0qn2u) -------------------------------
+      // The host owns both lists (it records a passage only when it reaches Live, bounds the
+      // history to the last 100 and the favourites to 100, and marks an entry it cannot stage
+      // with a reason). This panel only renders the host's answer — replaced wholesale on every
+      // reply, never appended — and sends the operator's edits back.
+      // Selecting an entry = action 1 (stage it, in the translation it was shown in); Enter /
+      // GO LIVE = action 2.
+      (function () {
+        const list = document.getElementById("recall-list");
+        if (!list) return;
+        const tabRecent = document.getElementById("recall-tab-recent");
+        const tabFav = document.getElementById("recall-tab-fav");
+        const saveBtn = document.getElementById("recall-save");
+        const clearBtn = document.getElementById("recall-clear");
+        let recall = { history: [], favourites: [] };
+        let showing = "recent";
+        let lastLive = undefined; // the live_scripture the list was last read for
+        let lastRead = 0;         // when the list was last read (ms)
+        // The view does not carry the live translation, and a paired phone can re-present the same
+        // reference: while a scripture is live, re-read at most this often even if the reference
+        // string did not change (a local call over at most 200 rows).
+        const RECALL_STALE_MS = 5000;
+        let busy = false;
+        let refreshQueued = false; // a list re-read asked for while another call was in flight
+
+        function apply(lists) {
+          recall = {
+            history: Array.isArray(lists && lists.history) ? lists.history : [],
+            favourites: Array.isArray(lists && lists.favourites) ? lists.favourites : [],
+          };
+          renderRecall();
+        }
+        // One request at a time. An edit pressed while one is in flight is ignored (the operator
+        // presses again on the fresh list); a list RE-READ is never dropped, only deferred until
+        // the in-flight call lands, so the history cannot stay stale after a Go Live.
+        async function call(cmd, args) {
+          if (busy) {
+            if (cmd === "list_scripture_recall") refreshQueued = true;
+            else setStatus("Still updating the list — try that again");
+            return;
+          }
+          busy = true;
+          lastRead = Date.now();
+          try {
+            apply(await invoke(cmd, args || {}));
+          } catch (e) {
+            setStatus(String(e));
+          } finally {
+            busy = false;
+            if (refreshQueued) {
+              refreshQueued = false;
+              call("list_scripture_recall");
+            }
+          }
+        }
+        // Action 1. Stages through its OWN awaited stage_scripture with the entry's reference and
+        // translation captured here, never through the browser's debounced cursor timer (review of
+        // PR #439): "Enter sends it live" is only said once the host confirms THIS passage is in
+        // Preview, so a quick Enter can never send whatever was staged before. A newer click wins:
+        // an older click's late reply changes nothing.
+        let stageGen = 0;
+        async function stageEntry(entry) {
+          if (entry.unavailable) return; // never stage what the host says it cannot show
+          const gen = ++stageGen;
+          const reference = entry.reference;
+          const translation = entry.translation;
+          clearTimeout(stageTimer); // a browser stage still pending must not land after this one
+          setStatus("");
+          let view;
+          try {
+            view = await invoke("stage_scripture", { reference, translation });
+          } catch (e) {
+            if (gen === stageGen) setStatus("Could not stage " + reference + ": " + String(e));
+            return;
+          }
+          if (gen !== stageGen) return;
+          if (view) render(view);
+          if (!view || view.staged_scripture !== reference) {
+            setStatus("Could not stage " + reference + " — nothing changed on Live");
+            return;
+          }
+          // Focus leaves the row so the next Enter is Go Live (a focused button keeps Enter).
+          if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+          // Open the chapter for follow-on reading, READ-ONLY (stage=false): it must not re-stage.
+          if (translation !== currentTranslation) {
+            currentTranslation = translation;
+            translationSel.value = translation;
+          }
+          document.getElementById("scripture-q").value = reference;
+          await loadChapter(reference, null, false);
+          // After the load: loadChapter resets the status line when it renders. Claim "staged"
+          // only if no newer recall click AND the host's latest Preview readback (kept current by
+          // every poll) still holds this passage — a verse clicked meanwhile may have replaced it.
+          if (gen === stageGen && lastStagedScripture === reference)
+            setStatus(reference + " (" + translation + ") staged · Enter sends it live");
+        }
+        function mini(label, aria, onClick, disabled) {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "recall-mini";
+          b.textContent = label;
+          b.setAttribute("aria-label", aria);
+          b.disabled = !!disabled;
+          b.onclick = onClick;
+          return b;
+        }
+        function renderRecall() {
+          const fav = showing === "fav";
+          tabRecent.classList.toggle("on", !fav);
+          tabFav.classList.toggle("on", fav);
+          tabRecent.setAttribute("aria-selected", String(!fav));
+          tabFav.setAttribute("aria-selected", String(fav));
+          tabRecent.tabIndex = fav ? -1 : 0;
+          tabFav.tabIndex = fav ? 0 : -1;
+          list.setAttribute("aria-labelledby", fav ? "recall-tab-fav" : "recall-tab-recent");
+          clearBtn.hidden = fav;
+          clearBtn.disabled = !recall.history.length;
+          const rows = fav ? recall.favourites : recall.history;
+          list.innerHTML = "";
+          if (!rows.length) {
+            const li = document.createElement("li");
+            li.className = "recall-empty";
+            li.textContent = fav
+              ? "No favourites yet. Highlight a verse and choose ☆ Save verse."
+              : "No recent scripture yet. Passages you send live appear here.";
+            list.appendChild(li);
+            return;
+          }
+          rows.forEach((entry, i) => {
+            const li = document.createElement("li");
+            li.className = "recall-row";
+            const go = document.createElement("button");
+            go.type = "button";
+            go.className = "recall-go";
+            const ref = document.createElement("span");
+            ref.className = "ref";
+            ref.textContent = entry.reference;
+            const chip = document.createElement("span");
+            chip.className = "chip";
+            chip.textContent = entry.translation;
+            go.appendChild(ref);
+            go.appendChild(chip);
+            if (entry.unavailable) {
+              go.disabled = true;
+              const why = document.createElement("span");
+              why.className = "recall-why";
+              why.textContent = "Unavailable: " + entry.unavailable;
+              go.appendChild(why);
+              go.setAttribute("aria-label", entry.reference + " " + entry.translation + ", unavailable: " + entry.unavailable);
+            } else {
+              go.setAttribute("aria-label", "Stage " + entry.reference + " " + entry.translation);
+              go.onclick = () => stageEntry(entry);
+            }
+            li.appendChild(go);
+            if (fav) {
+              const n = rows.length;
+              li.appendChild(mini("↑", "Move " + entry.reference + " up", () =>
+                call("move_scripture_favourite", { id: entry.id, toIndex: i - 1 }), i === 0));
+              li.appendChild(mini("↓", "Move " + entry.reference + " down", () =>
+                call("move_scripture_favourite", { id: entry.id, toIndex: i + 1 }), i === n - 1));
+              li.appendChild(mini("✕", "Remove " + entry.reference + " from favourites", () =>
+                call("remove_scripture_favourite", { id: entry.id })));
+            } else {
+              const saved = recall.favourites.some(
+                (f) => f.reference === entry.reference && f.translation === entry.translation);
+              li.appendChild(mini(saved ? "★" : "☆",
+                saved ? entry.reference + " is a favourite" : "Save " + entry.reference + " as a favourite",
+                () => call("add_scripture_favourite", { reference: entry.reference, translation: entry.translation }),
+                saved || !!entry.unavailable));
+            }
+            list.appendChild(li);
+          });
+        }
+        function selectTab(which) {
+          showing = which;
+          renderRecall();
+          (which === "fav" ? tabFav : tabRecent).focus();
+        }
+        tabRecent.onclick = () => selectTab("recent");
+        tabFav.onclick = () => selectTab("fav");
+        [tabRecent, tabFav].forEach((t) => {
+          t.addEventListener("keydown", (e) => {
+            if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+              e.preventDefault();
+              e.stopPropagation();
+              selectTab(e.key === "Home" ? "recent" : e.key === "End" ? "fav" : showing === "fav" ? "recent" : "fav");
+            }
+          });
+        });
+        // Clearing cannot be undone: the first click arms it for 3 s, the second clears.
+        let clearArmed = null;
+        clearBtn.onclick = () => {
+          if (!clearArmed) {
+            clearBtn.textContent = "Click again to clear";
+            clearArmed = setTimeout(() => {
+              clearArmed = null;
+              clearBtn.textContent = "Clear history";
+            }, 3000);
+            return;
+          }
+          clearTimeout(clearArmed);
+          clearArmed = null;
+          clearBtn.textContent = "Clear history";
+          call("clear_scripture_history");
+        };
+        saveBtn.onclick = () => {
+          if (!currentChapter || verseCursor < 0 || !currentChapter.verses[verseCursor]) return;
+          call("add_scripture_favourite", { reference: verseRef(verseCursor), translation: currentTranslation });
+        };
+        // The Save button follows the browser: enabled only while a verse is highlighted.
+        const syncSave = () => {
+          saveBtn.disabled = !(currentChapter && verseCursor >= 0 && currentChapter.verses[verseCursor]);
+        };
+        new MutationObserver(syncSave).observe(document.getElementById("verse-list"), {
+          subtree: true, attributes: true, attributeFilter: ["class"], childList: true,
+        });
+        window.__recallOnView = (view) => {
+          const live = view.live_scripture || null;
+          const changed = live !== lastLive;
+          lastLive = live;
+          if (live && (changed || Date.now() - lastRead > RECALL_STALE_MS)) call("list_scripture_recall");
+        };
+        // Settings › Scripture clears the history through the same host; it asks for a re-read.
+        window.__recallRefresh = () => call("list_scripture_recall");
+        renderRecall();
+        call("list_scripture_recall");
+      })();
 
       document.getElementById("scripture-q").oninput = (e) => {
         clearTimeout(scriptureTimer);

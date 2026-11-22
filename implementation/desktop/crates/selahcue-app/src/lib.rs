@@ -12,6 +12,7 @@ pub mod keymap;
 mod operator;
 #[cfg(feature = "server")]
 mod operator_reply;
+pub mod scripture_recall_store;
 pub mod sermon_note_store;
 pub mod transcript_pump;
 pub mod transcript_sink;
@@ -22,7 +23,10 @@ pub use controller::{
     ScreenRole, AUDIENCE_SCREENS, IDENTIFY_TTL, MAX_SAVED_THEMES, MAX_SCREENS, MAX_THEME_NAME_LEN,
 };
 pub use keymap::{CanonicalAction, KeyPress, Keymap};
-pub use operator::{ItemView, OperatorShell, OperatorView};
+pub use operator::{ItemView, OperatorShell, OperatorView, RecallLists, RecallRefused};
+pub use scripture_recall_store::{
+    FavouriteAdded, MemoryScriptureRecallStore, RecallEntry, ScriptureRecallStore,
+};
 pub use sermon_note_store::{NullSermonNoteStore, RegenerationSlot, SermonNoteStore};
 pub use transcript_pump::pump_transcript;
 pub use transcript_sink::{

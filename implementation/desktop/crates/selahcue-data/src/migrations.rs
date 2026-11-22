@@ -542,6 +542,37 @@ const MIGRATIONS: &[&str] = &[
         SELECT RAISE(ABORT, 'the deck number high-water mark can only be raised');
     END;
     "#,
+    // v25 -> v26: SCRIPTURE HISTORY and FAVOURITES (FR-031; 86ak0qn2u). Two fresh tables, so an
+    // older database opens unchanged with an empty history and no favourites.
+    //
+    // A row is a (reference, translation) PAIR: KJV and WEB number verses differently in six
+    // chapters (86ajxvvek), so the same reference in two translations is two entries, and a row
+    // re-stages in the translation it was shown in. `translation` is the wire code (`KJV`, `WEB`, ...).
+    //
+    // History is a bounded ring (`scripture_recall_repo::MAX_HISTORY_ENTRIES`), newest by `id`
+    // (AUTOINCREMENT: monotonic, never the wall clock, for the same reason as `autosave_slot`).
+    // Presenting a pair again deletes its old row and inserts a new one, so it moves to the top
+    // and the pair is never listed twice (the UNIQUE constraint backs that up).
+    //
+    // Favourites are ordered by `position` (0-based, dense, rewritten on every reorder), bounded by
+    // `scripture_recall_repo::MAX_FAVOURITES`, and never evicted: a full list refuses a new one.
+    // The length CHECKs mirror the repo's own write-side bounds.
+    r#"
+    CREATE TABLE scripture_history (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        reference       TEXT NOT NULL CHECK (length(reference) BETWEEN 1 AND 128),
+        translation     TEXT NOT NULL CHECK (length(translation) BETWEEN 1 AND 32),
+        presented_at_ms INTEGER NOT NULL,
+        UNIQUE (reference, translation)
+    );
+    CREATE TABLE scripture_favourite (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        reference   TEXT NOT NULL CHECK (length(reference) BETWEEN 1 AND 128),
+        translation TEXT NOT NULL CHECK (length(translation) BETWEEN 1 AND 32),
+        position    INTEGER NOT NULL,
+        UNIQUE (reference, translation)
+    );
+    "#,
 ];
 
 /// The schema version this build expects (== `MIGRATIONS.len()`).

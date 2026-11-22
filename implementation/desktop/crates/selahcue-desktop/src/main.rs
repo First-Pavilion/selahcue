@@ -41,7 +41,8 @@ use selahcue_core::plan::{ItemKind, ServicePlan};
 use selahcue_data::session_repo::SessionState;
 use selahcue_data::{
     autosave_repo, output_repo, plan_repo, saved_theme_repo, screen_config_repo, screen_repo,
-    screen_theme_repo, sermon_note_repo, session_repo, transcript_repo, DataError, Database,
+    screen_theme_repo, scripture_recall_repo, sermon_note_repo, session_repo, transcript_repo,
+    DataError, Database,
 };
 use selahcue_engine::raster::{Fit, FrameBuffer};
 use selahcue_lan::protocol::{
@@ -784,6 +785,77 @@ impl selahcue_app::AutosaveStore for RealAutosaveStore {
     }
 }
 
+/// Adapts `selahcue_data::scripture_recall_repo` to `selahcue_app::ScriptureRecallStore`
+/// (FR-031; 86ak0qn2u) — the same shape as [`RealAutosaveStore`] just above, with its own
+/// `Database` connection (see [`SessionStore::open_scripture_recall_store`]). The history is
+/// stamped with this host's wall clock; ordering and pruning never depend on it.
+struct RealScriptureRecallStore {
+    db: Database,
+}
+
+fn recall_entry(
+    id: i64,
+    reference: String,
+    translation: String,
+    presented_at_ms: Option<i64>,
+) -> selahcue_app::RecallEntry {
+    selahcue_app::RecallEntry {
+        id,
+        reference,
+        translation,
+        presented_at_ms,
+    }
+}
+
+impl selahcue_app::ScriptureRecallStore for RealScriptureRecallStore {
+    fn record_presented(&mut self, reference: &str, translation: &str) -> Result<(), String> {
+        scripture_recall_repo::record_presented(&self.db, reference, translation, now_ms())
+            .map_err(|e| e.to_string())
+    }
+    fn history(&mut self) -> Result<Vec<selahcue_app::RecallEntry>, String> {
+        scripture_recall_repo::history(&self.db)
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|e| {
+                        recall_entry(e.id, e.reference, e.translation, Some(e.presented_at_ms))
+                    })
+                    .collect()
+            })
+            .map_err(|e| e.to_string())
+    }
+    fn clear_history(&mut self) -> Result<(), String> {
+        scripture_recall_repo::clear_history(&self.db).map_err(|e| e.to_string())
+    }
+    fn favourites(&mut self) -> Result<Vec<selahcue_app::RecallEntry>, String> {
+        scripture_recall_repo::favourites(&self.db)
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|f| recall_entry(f.id, f.reference, f.translation, None))
+                    .collect()
+            })
+            .map_err(|e| e.to_string())
+    }
+    fn add_favourite(
+        &mut self,
+        reference: &str,
+        translation: &str,
+    ) -> Result<selahcue_app::FavouriteAdded, String> {
+        use scripture_recall_repo::AddFavourite;
+        match scripture_recall_repo::add_favourite(&self.db, reference, translation) {
+            Ok(AddFavourite::Added(_)) => Ok(selahcue_app::FavouriteAdded::Added),
+            Ok(AddFavourite::AlreadyPresent(_)) => Ok(selahcue_app::FavouriteAdded::AlreadyPresent),
+            Ok(AddFavourite::Full) => Ok(selahcue_app::FavouriteAdded::Full),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    fn remove_favourite(&mut self, id: i64) -> Result<bool, String> {
+        scripture_recall_repo::remove_favourite(&self.db, id).map_err(|e| e.to_string())
+    }
+    fn move_favourite(&mut self, id: i64, to_index: usize) -> Result<bool, String> {
+        scripture_recall_repo::move_favourite(&self.db, id, to_index).map_err(|e| e.to_string())
+    }
+}
+
 /// A deterministic snapshot of a plan's item CONTENT (86ajy0hxg; Cody, PR #102 code review —
 /// Blocking-1). `autosave_slot` rows store a `plan_id` POINTER, not an independent copy of the
 /// plan's content, and `plan_repo::update` mutates a plan's rows IN PLACE on every edit — so
@@ -1407,6 +1479,16 @@ impl SessionStore {
         let path = dir.join("selahcue.db3");
         let db = Self::open_db(&path, &dir).ok()?;
         Some(Box::new(RealAutosaveStore { db }))
+    }
+
+    /// Best-effort: open the durable scripture history + favourites store (FR-031; 86ak0qn2u),
+    /// the same way as [`open_autosave_store`](Self::open_autosave_store). `None` on any
+    /// failure — the controller keeps its in-memory default (history lasts the session only).
+    fn open_scripture_recall_store() -> Option<Box<dyn selahcue_app::ScriptureRecallStore>> {
+        let dir = data_dir()?;
+        let path = dir.join("selahcue.db3");
+        let db = Self::open_db(&path, &dir).ok()?;
+        Some(Box::new(RealScriptureRecallStore { db }))
     }
 
     /// Resolve a `Command::RestoreAutosave` slot (FR-005/FR-079; 86ajy0hxg) — called from
@@ -2962,6 +3044,10 @@ impl App {
             // Autosave-slot store (FR-005 "last-3"; 86ajy0hxg): same best-effort degradation.
             if let Some(store) = SessionStore::open_autosave_store() {
                 c.set_autosave_store(store);
+            }
+            // Scripture history + favourites (FR-031; 86ak0qn2u): same best-effort degradation.
+            if let Some(store) = SessionStore::open_scripture_recall_store() {
+                c.set_scripture_recall_store(store);
             }
         }
         if let Ok(mut c) = controller.lock() {
@@ -5901,6 +5987,97 @@ mod transcript_durability_tests {
             detail.ended_at_ms,
             Some(9_999),
             "a normally-ended transcript's ended_at must be left exactly as it was"
+        );
+    }
+}
+
+/// The durable scripture history + favourites adapter (FR-031; 86ak0qn2u) end to end: a real
+/// controller over a real SQLite store, through the LAN commands the operator sends.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod scripture_recall_store_tests {
+    use super::RealScriptureRecallStore;
+    use selahcue_app::{ControllerReply, FavouriteAdded, LiveController, ScriptureRecallStore};
+    use selahcue_core::plan::ServicePlan;
+    use selahcue_data::scripture_recall_repo::MAX_FAVOURITES;
+    use selahcue_data::Database;
+    use selahcue_lan::protocol::{Command, DenyReason, ServerMessage};
+    use selahcue_present::Theme;
+
+    #[test]
+    fn go_live_persists_history_and_favourites_survive_a_reopen() {
+        let dir =
+            std::env::temp_dir().join(format!("selahcue-scripture-recall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("selahcue.db3");
+        {
+            let mut c = LiveController::new(ServicePlan::new("Sunday"), 320, 180, Theme::dark());
+            c.set_scripture_recall_store(Box::new(RealScriptureRecallStore {
+                db: Database::open(&path).unwrap(),
+            }));
+            c.apply(&Command::StageScripture {
+                reference: "John 3:16".into(),
+                translation: Some("WEB".into()),
+            });
+            assert_eq!(c.apply(&Command::GoLive), ControllerReply::Ack);
+            c.apply(&Command::AddScriptureFavourite {
+                reference: "Psalm 23:1".into(),
+                translation: "KJV".into(),
+            });
+        }
+        let mut c = LiveController::new(ServicePlan::new("Sunday"), 320, 180, Theme::dark());
+        c.set_scripture_recall_store(Box::new(RealScriptureRecallStore {
+            db: Database::open(&path).unwrap(),
+        }));
+        let ControllerReply::Message(ServerMessage::ScriptureRecall {
+            history,
+            favourites,
+        }) = c.apply(&Command::ListScriptureRecall)
+        else {
+            panic!("expected ScriptureRecall");
+        };
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            (
+                history[0].reference.as_str(),
+                history[0].translation.as_str()
+            ),
+            ("John 3:16", "WEB")
+        );
+        assert!(history[0].presented_at_ms.is_some());
+        assert_eq!(favourites.len(), 1);
+        assert_eq!(favourites[0].reference, "Psalms 23:1");
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_durable_list_reports_full_and_the_controller_denies() {
+        let mut store = RealScriptureRecallStore {
+            db: Database::open_in_memory().unwrap(),
+        };
+        for i in 0..MAX_FAVOURITES {
+            assert_eq!(
+                store
+                    .add_favourite(&format!("Psalms {}:1", i + 1), "KJV")
+                    .unwrap(),
+                FavouriteAdded::Added
+            );
+        }
+        assert_eq!(
+            store.add_favourite("Jude 1:24", "KJV").unwrap(),
+            FavouriteAdded::Full,
+            "a full list is a refusal the operator is told about, not a storage error"
+        );
+        let mut c = LiveController::new(ServicePlan::new("Sunday"), 320, 180, Theme::dark());
+        c.set_scripture_recall_store(Box::new(store));
+        assert_eq!(
+            c.apply(&Command::AddScriptureFavourite {
+                reference: "Jude 1:24".into(),
+                translation: "KJV".into(),
+            }),
+            ControllerReply::Deny(DenyReason::BadRequest)
         );
     }
 }
