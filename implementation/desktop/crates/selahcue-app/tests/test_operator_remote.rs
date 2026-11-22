@@ -906,14 +906,18 @@ async fn remote_operator_reads_and_edits_scripture_recall_on_the_host() {
         .unwrap();
     assert_eq!(favourites.len(), 1);
 
+    // Removing is Operator-only (EditPlan): a Producer's request is refused by RBAC before the
+    // controller sees it, and the refusal is an answer, not a transport fault. (The unknown-id
+    // path is covered at the controller in test_scripture_recall.rs.)
+    let fav_id = favourites[0].id;
     let refused = op
-        .scripture_recall(Command::RemoveScriptureFavourite { id: 9_999 })
+        .scripture_recall(Command::RemoveScriptureFavourite { id: fav_id })
         .await
         .unwrap();
     assert_eq!(
         refused,
         Err(RecallRefused),
-        "an unknown id is refused, not a fault"
+        "a Producer cannot remove a favourite"
     );
 
     // The Assistant tier may use the panel too (SearchScripture).

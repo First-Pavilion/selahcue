@@ -3917,7 +3917,10 @@ impl LiveController {
                 if !selahcue_scripture::passage_exists_in(t, &parsed) {
                     return ControllerReply::Deny(DenyReason::BadRequest);
                 }
-                let canonical = parsed.to_string();
+                // One verse at a time, like staging and the history: a range or a whole chapter is
+                // saved as its first verse that exists in this translation, so selecting the
+                // favourite stages exactly what it lists (review of PR #439).
+                let canonical = narrow_to_first_verse(t, &parsed.to_string());
                 match self.scripture_recall.add_favourite(&canonical, t.code()) {
                     Ok(FavouriteAdded::Added | FavouriteAdded::AlreadyPresent) => {
                         self.scripture_recall_reply()

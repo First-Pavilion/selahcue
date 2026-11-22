@@ -364,3 +364,23 @@ fn history_is_recorded_in_canonical_spelling_so_spellings_do_not_duplicate() {
     c.apply(&Command::GoLive);
     assert_eq!(history_pairs(&mut c), vec![pair("John 3:16", "KJV")]);
 }
+
+#[test]
+fn a_range_or_chapter_favourite_is_saved_as_the_verse_it_stages() {
+    let mut c = controller();
+    for r in ["Psalm 23", "John 3:16-18"] {
+        c.apply(&Command::AddScriptureFavourite {
+            reference: r.into(),
+            translation: "KJV".into(),
+        });
+    }
+    let favs: Vec<String> = recall(&mut c).1.into_iter().map(|f| f.reference).collect();
+    assert_eq!(
+        favs,
+        vec!["Psalms 23:1".to_string(), "John 3:16".to_string()]
+    );
+    // Staging a saved favourite shows exactly what it lists.
+    stage(&mut c, &favs[0], Some("KJV"));
+    c.apply(&Command::GoLive);
+    assert_eq!(history_pairs(&mut c), vec![pair("Psalms 23:1", "KJV")]);
+}

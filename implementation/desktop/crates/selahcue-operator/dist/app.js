@@ -4311,8 +4311,11 @@
           }
           document.getElementById("scripture-q").value = reference;
           await loadChapter(reference, null, false);
-          // After the load: loadChapter resets the status line when it renders.
-          if (gen === stageGen) setStatus(reference + " (" + translation + ") staged · Enter sends it live");
+          // After the load: loadChapter resets the status line when it renders. Claim "staged"
+          // only if no newer recall click AND the host's latest Preview readback (kept current by
+          // every poll) still holds this passage — a verse clicked meanwhile may have replaced it.
+          if (gen === stageGen && lastStagedScripture === reference)
+            setStatus(reference + " (" + translation + ") staged · Enter sends it live");
         }
         function mini(label, aria, onClick, disabled) {
           const b = document.createElement("button");
