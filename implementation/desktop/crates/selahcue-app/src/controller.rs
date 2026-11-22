@@ -7,6 +7,9 @@
 
 use crate::autosave_store::{AutosaveStore, NullAutosaveStore};
 use crate::operator::{ItemView, OperatorView};
+use crate::scripture_recall_store::{
+    FavouriteAdded, MemoryScriptureRecallStore, RecallEntry, ScriptureRecallStore,
+};
 use crate::sermon_note_store::{NullSermonNoteStore, SermonNoteStore};
 use crate::transcript_sink::{NullTranscriptSink, TranscriptSink};
 use selahcue_core::detection::TranscriptEngine;
@@ -197,6 +200,10 @@ pub struct LiveController {
     publish_count: u32,
     /// The scripture reference staged in Preview, if Preview holds one (non-plan slide).
     staged_scripture: Option<String>,
+    /// The translation `staged_scripture` was composed in — set at every site that sets
+    /// `staged_scripture`, so Go Live records the pair in the history (FR-031; 86ak0qn2u) in
+    /// the translation the audience actually saw.
+    staged_scripture_translation: selahcue_scripture::Translation,
     /// The scripture reference on the Live output, if Live shows one (verse text
     /// recomposes from the bundled translation on restore).
     live_scripture: Option<String>,
@@ -307,6 +314,11 @@ pub struct LiveController {
     /// siblings' own no-op default; a caller with a real store (the desktop binary) wires one
     /// in via [`set_autosave_store`](Self::set_autosave_store).
     autosave_store: Box<dyn AutosaveStore>,
+    /// Scripture history + favourites (FR-031; 86ak0qn2u) — the same seam shape as
+    /// `autosave_store`. Defaults to a bounded in-memory store (the demo shell has no
+    /// database); the desktop wires a durable one in via
+    /// [`set_scripture_recall_store`](Self::set_scripture_recall_store).
+    scripture_recall: Box<dyn ScriptureRecallStore>,
     /// A crash-loop `Resume`/`StartClean` decision, set by [`Command::Resume`]/
     /// [`Command::StartClean`] and drained by the host's tick (86ajy0hxg) — the controller
     /// stays storage-free (mirrors the `state_dirty`/`screen_registry_dirty` poll pattern: the
@@ -640,6 +652,36 @@ fn ndi_name_valid(name: &str) -> bool {
 
 /// How long the identify overlay stays on the outputs once triggered (FR-040).
 pub const IDENTIFY_TTL: Duration = Duration::from_secs(5);
+
+/// The wire view of one stored history entry or favourite, with the reason it cannot be staged
+/// when it cannot (FR-031 AC7: an entry whose translation is gone or whose passage no longer
+/// resolves is shown as unavailable, never staged as a blank slide). Answered from the
+/// verse-run tables, so listing decodes no corpus.
+fn recall_view(e: RecallEntry) -> selahcue_lan::protocol::ScriptureRecallView {
+    let unavailable = match selahcue_scripture::Translation::from_code(&e.translation) {
+        None => Some(format!(
+            "{} is not a translation this app has",
+            e.translation
+        )),
+        Some(t) if !selahcue_scripture::is_available(t) => {
+            Some(format!("{} is not installed", e.translation))
+        }
+        Some(t) => match scripture::parse_one(&e.reference) {
+            Ok(r) if selahcue_scripture::passage_exists_in(t, &r) => None,
+            _ => Some(format!("not found in {}", e.translation)),
+        },
+    };
+    selahcue_lan::protocol::ScriptureRecallView {
+        id: e.id,
+        reference: selahcue_lan::protocol::truncate_for_wire(
+            &e.reference,
+            selahcue_lan::protocol::MAX_SCRIPTURE_RECALL_REFERENCE_LEN,
+        ),
+        translation: e.translation,
+        presented_at_ms: e.presented_at_ms,
+        unavailable,
+    }
+}
 
 /// Compose the slide for a scripture reference: the parsed reference as the
 /// title and the bundled translation's verse text as wrapped body lines
@@ -1100,6 +1142,7 @@ impl LiveController {
             changed_since_publish: false,
             publish_count: 0,
             staged_scripture: None,
+            staged_scripture_translation: selahcue_scripture::Translation::default(),
             live_scripture: None,
             live_free_text: None,
             live_free_body: Vec::new(),
@@ -1126,6 +1169,7 @@ impl LiveController {
             transcript_requested: false,
             sermon_notes: Box::new(NullSermonNoteStore),
             autosave_store: Box::new(NullAutosaveStore),
+            scripture_recall: Box::new(MemoryScriptureRecallStore::new()),
             pending_crash_decision: None,
             pending_restore_slot: None,
         }
@@ -1151,6 +1195,58 @@ impl LiveController {
     /// was previously set.
     pub fn set_autosave_store(&mut self, store: Box<dyn AutosaveStore>) {
         self.autosave_store = store;
+    }
+
+    /// Wire a durable [`ScriptureRecallStore`] (FR-031; 86ak0qn2u) — e.g. one backed by
+    /// `selahcue_data::scripture_recall_repo` — in place of the in-memory default.
+    pub fn set_scripture_recall_store(&mut self, store: Box<dyn ScriptureRecallStore>) {
+        self.scripture_recall = store;
+    }
+
+    /// Record the scripture now on Live in the history (FR-031). Called only after a scripture
+    /// actually reached Live (Go Live, or a follow that advanced Live). A storage failure is
+    /// logged and never undoes or refuses the Go Live itself: the history is a convenience,
+    /// the live output is not.
+    fn record_live_scripture(&mut self) {
+        let Some(reference) = self.live_scripture.as_deref() else {
+            return;
+        };
+        // Stored in its canonical spelling, so "jn 3:16" and "John 3:16" are one entry (the
+        // same rule as favourites). A reference that does not parse is not a passage and is
+        // not recorded.
+        let Ok(parsed) = scripture::parse_one(reference) else {
+            return;
+        };
+        let canonical = parsed.to_string();
+        let code = self.staged_scripture_translation.code();
+        if let Err(e) = self.scripture_recall.record_presented(&canonical, code) {
+            eprintln!("scripture history: could not record a presented passage: {e}");
+        }
+    }
+
+    /// The `ScriptureRecall` reply: the current history and favourites, each marked with why
+    /// it cannot be staged when it cannot (FR-031 AC7). `None` on a storage failure.
+    fn scripture_recall_reply(&mut self) -> ControllerReply {
+        let history = self.scripture_recall.history();
+        let favourites = self.scripture_recall.favourites();
+        match (history, favourites) {
+            (Ok(h), Ok(f)) => ControllerReply::Message(ServerMessage::ScriptureRecall {
+                history: h
+                    .into_iter()
+                    .take(selahcue_lan::protocol::MAX_SCRIPTURE_HISTORY)
+                    .map(recall_view)
+                    .collect(),
+                favourites: f
+                    .into_iter()
+                    .take(selahcue_lan::protocol::MAX_SCRIPTURE_FAVOURITES)
+                    .map(recall_view)
+                    .collect(),
+            }),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("scripture history: could not read the store: {e}");
+                ControllerReply::Deny(DenyReason::BadRequest)
+            }
+        }
     }
 
     /// Drain the pending crash-loop decision (86ajy0hxg), if any — the host's per-frame tick
@@ -2078,6 +2174,7 @@ impl LiveController {
             self.presenter.stage(scripture_slide(&reference));
             self.staged_idx = None;
             self.staged_scripture = Some(reference);
+            self.staged_scripture_translation = selahcue_scripture::Translation::default();
         } else {
             self.presenter.clear_preview();
             self.staged_idx = None;
@@ -2967,6 +3064,9 @@ impl LiveController {
                     self.live_free_body = Vec::new();
                     // Going live from blackout reveals the new content (UX-STATE-MATRIX).
                     self.blackout = false;
+                    // A scripture that reached Live joins the history (FR-031). Staging alone
+                    // never does: this is the only place a staged scripture becomes live.
+                    self.record_live_scripture();
                     ControllerReply::Ack
                 } else {
                     ControllerReply::Deny(DenyReason::BadRequest)
@@ -3154,6 +3254,7 @@ impl LiveController {
                 self.presenter.stage(scripture_slide_in(t, &staged));
                 self.staged_idx = None; // a scripture slide is not a plan index
                 self.staged_scripture = Some(staged);
+                self.staged_scripture_translation = t;
                 ControllerReply::Ack
             }
             Command::FollowScripture {
@@ -3178,6 +3279,7 @@ impl LiveController {
                 self.presenter.stage(scripture_slide_in(t, &verse));
                 self.staged_idx = None;
                 self.staged_scripture = Some(verse.clone());
+                self.staged_scripture_translation = t;
                 // FOLLOW (owner refine #8): advance the LIVE output to the same verse ONLY
                 // when a scripture is ALREADY live — never promotes non-live / non-scripture
                 // content, so preview⟂live isolation holds when nothing is on air.
@@ -3187,6 +3289,8 @@ impl LiveController {
                     self.live_scripture = Some(verse);
                     self.live_free_text = None;
                     self.live_free_body = Vec::new();
+                    // Following moved Live to this verse, so it was presented (FR-031).
+                    self.record_live_scripture();
                     // Following updates the live CONTENT, not the blackout state (unlike
                     // GoLive, which reveals). `go_live()` re-issues SetScene on Live, which
                     // reveals the engine — so re-assert blackout to preserve it (theme ⟂
@@ -3712,6 +3816,8 @@ impl LiveController {
                         self.presenter.stage(scripture_slide(&staged));
                         self.staged_idx = None; // a scripture slide is not a plan index
                         self.staged_scripture = Some(staged);
+                        self.staged_scripture_translation =
+                            selahcue_scripture::Translation::default();
                         ControllerReply::Ack
                     }
                     None => ControllerReply::Deny(DenyReason::BadRequest),
@@ -3790,6 +3896,72 @@ impl LiveController {
             // Autosave slots (FR-005 "last-3"; 86ajy0hxg). Read-only: answers from whatever the
             // injected `AutosaveStore` reports right now — no caching, so the list is always
             // current with the next successful capture.
+            Command::ListScriptureRecall => self.scripture_recall_reply(),
+            Command::AddScriptureFavourite {
+                reference,
+                translation,
+            } => {
+                // LAN peers are untrusted: only a bundled translation code and a reference that
+                // parses and exists in it may be saved, so a favourite can never be a blank
+                // slide waiting to happen. The reference is stored in its canonical spelling,
+                // so "jn 3:16" and "John 3:16" are one favourite.
+                let Some(t) = selahcue_scripture::Translation::from_code(translation) else {
+                    return ControllerReply::Deny(DenyReason::BadRequest);
+                };
+                if reference.len() > selahcue_lan::protocol::MAX_SCRIPTURE_RECALL_REFERENCE_LEN {
+                    return ControllerReply::Deny(DenyReason::BadRequest);
+                }
+                let Ok(parsed) = scripture::parse_one(reference) else {
+                    return ControllerReply::Deny(DenyReason::BadRequest);
+                };
+                if !selahcue_scripture::passage_exists_in(t, &parsed) {
+                    return ControllerReply::Deny(DenyReason::BadRequest);
+                }
+                // One verse at a time, like staging and the history: a range or a whole chapter is
+                // saved as its first verse that exists in this translation, so selecting the
+                // favourite stages exactly what it lists (review of PR #439).
+                let canonical = narrow_to_first_verse(t, &parsed.to_string());
+                match self.scripture_recall.add_favourite(&canonical, t.code()) {
+                    Ok(FavouriteAdded::Added | FavouriteAdded::AlreadyPresent) => {
+                        self.scripture_recall_reply()
+                    }
+                    Ok(FavouriteAdded::Full) => ControllerReply::Deny(DenyReason::BadRequest),
+                    Err(e) => {
+                        eprintln!("scripture favourites: could not save: {e}");
+                        ControllerReply::Deny(DenyReason::BadRequest)
+                    }
+                }
+            }
+            Command::RemoveScriptureFavourite { id } => {
+                match self.scripture_recall.remove_favourite(*id) {
+                    Ok(true) => self.scripture_recall_reply(),
+                    Ok(false) => ControllerReply::Deny(DenyReason::BadRequest),
+                    Err(e) => {
+                        eprintln!("scripture favourites: could not remove: {e}");
+                        ControllerReply::Deny(DenyReason::BadRequest)
+                    }
+                }
+            }
+            Command::MoveScriptureFavourite { id, to_index } => {
+                match self
+                    .scripture_recall
+                    .move_favourite(*id, *to_index as usize)
+                {
+                    Ok(true) => self.scripture_recall_reply(),
+                    Ok(false) => ControllerReply::Deny(DenyReason::BadRequest),
+                    Err(e) => {
+                        eprintln!("scripture favourites: could not reorder: {e}");
+                        ControllerReply::Deny(DenyReason::BadRequest)
+                    }
+                }
+            }
+            Command::ClearScriptureHistory => match self.scripture_recall.clear_history() {
+                Ok(()) => self.scripture_recall_reply(),
+                Err(e) => {
+                    eprintln!("scripture history: could not clear: {e}");
+                    ControllerReply::Deny(DenyReason::BadRequest)
+                }
+            },
             Command::ListAutosaveSlots => match self.autosave_store.list_slots() {
                 Ok(slots) => ControllerReply::Message(ServerMessage::AutosaveSlots {
                     slots: slots

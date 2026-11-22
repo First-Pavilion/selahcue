@@ -145,6 +145,17 @@ pub fn required_permission(cmd: &Command) -> Permission {
         Command::ScriptureSearch { .. }
         | Command::StageScripture { .. }
         | Command::GetChapter { .. } => SearchScripture,
+        // Scripture history + favourites (FR-031; 86ak0qn2u) belong to the same scripture
+        // panel as search and staging, and none of them can change Preview or Live. Listing
+        // reveals only references that were already on the audience output, and adding a
+        // favourite only grows a bounded shortcut list: the SAME tier as searching.
+        Command::ListScriptureRecall | Command::AddScriptureFavourite { .. } => SearchScripture,
+        // Removing, reordering and clearing destroy the operator's own saved lists
+        // permanently, so a paired Assistant phone (an untrusted peer) must not be able to wipe
+        // them: Operator-only, the EditPlan tier (review of PR #439).
+        Command::RemoveScriptureFavourite { .. }
+        | Command::MoveScriptureFavourite { .. }
+        | Command::ClearScriptureHistory => EditPlan,
         // Approving / dismissing a detection merely stages or drops a scripture
         // candidate — the same privilege as staging scripture, not going live.
         Command::ApproveDetection { .. } | Command::DismissDetection { .. } => SearchScripture,

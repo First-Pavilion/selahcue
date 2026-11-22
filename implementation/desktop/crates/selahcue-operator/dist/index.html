@@ -502,6 +502,24 @@
               aria-label="Search scripture" />
           </div>
           <div id="scripture-hits" role="listbox" aria-label="Scripture results"></div>
+          <!-- Scripture history + favourites (FR-031; 86ak0qn2u). Recent = the passages that reached
+               Live, newest first (the host records them; staging alone never does). Selecting an entry
+               stages it in its own translation; Enter then sends it live — two actions. Populated by
+               app.js (list_scripture_recall and friends). -->
+          <div id="scrip-recall" class="scrip-recall">
+            <div class="scrip-recall-head">
+              <div class="scrip-recall-tabs" role="tablist" aria-label="Recent or favourite scripture">
+                <button id="recall-tab-recent" class="recall-tab on" type="button" role="tab"
+                  aria-selected="true" aria-controls="recall-list">Recent</button>
+                <button id="recall-tab-fav" class="recall-tab" type="button" role="tab"
+                  aria-selected="false" aria-controls="recall-list" tabindex="-1">Favourites</button>
+              </div>
+              <button id="recall-save" class="recall-act" type="button" disabled
+                aria-label="Save the highlighted verse as a favourite">☆ Save verse</button>
+              <button id="recall-clear" class="recall-act" type="button">Clear history</button>
+            </div>
+            <ul id="recall-list" class="recall-list" role="tabpanel" aria-labelledby="recall-tab-recent"></ul>
+          </div>
           <div class="chapter-nav">
             <button id="ch-prev" aria-label="Previous chapter">‹</button>
             <span id="chapter-ref">Type a reference to open a chapter</span>
@@ -2009,19 +2027,20 @@
 
               <section class="pp-section" aria-labelledby="sc-history-h">
                 <h2 id="sc-history-h" class="pp-seclabel">HISTORY &amp; FAVOURITES</h2>
-                <div class="set-row-grid">
-                  <div class="pp-field">
-                    <label class="pp-field-label" for="sc-history-len">History length (last N references · 0 = off)</label>
-                    <input id="sc-history-len" class="pp-select" type="text" placeholder="—" disabled />
-                  </div>
-                  <div class="pp-field">
-                    <span class="pp-field-label">Recently presented</span>
-                    <button class="pp-select set-inert" type="button" disabled aria-disabled="true">Clear history</button>
-                  </div>
+                <!-- FR-031 (86ak0qn2u): the console's SCRIPTURES panel keeps the last 100 passages that
+                     reached Live and up to 100 favourites; this page shows the counts and clears the
+                     history. The length is fixed in this build. Wired by settings-scripture.js. -->
+                <div class="set-row">
+                  <div><p class="set-row-t">Recently presented</p><p class="set-row-d">The last 100 passages sent live, newest first, in the console's Scriptures panel. Staging alone is not recorded.</p></div>
+                  <span class="set-row-v" id="sc-history-count">—</span>
                 </div>
                 <div class="set-row">
-                  <div><p class="set-row-t">Favourites</p><p class="set-row-d">Star references to re-present them in two actions. Not saved yet — coming soon.</p></div>
-                  <span class="set-row-v">— saved</span>
+                  <div><p class="set-row-t">Clear history</p><p class="set-row-d">Removes every recently presented passage. Favourites are kept. This cannot be undone.</p></div>
+                  <button id="sc-history-clear" class="pp-optin-btn" type="button">Clear history</button>
+                </div>
+                <div class="set-row">
+                  <div><p class="set-row-t">Favourites</p><p class="set-row-d">Save a verse with ☆ in the Scriptures panel to re-present it in two actions. Up to 100, kept until you remove them.</p></div>
+                  <span class="set-row-v" id="sc-fav-count">—</span>
                 </div>
               </section>
 

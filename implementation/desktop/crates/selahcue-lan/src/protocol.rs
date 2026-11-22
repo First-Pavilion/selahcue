@@ -573,6 +573,28 @@ pub enum Command {
     /// decision and resumes normal checkpointing on the already-running clean session. Only
     /// accepted while [`SessionHealthView::crash_loop`] is true; denied otherwise (86ajy0hxg).
     StartClean,
+    /// List the scripture history (the last passages that reached Live, newest first) and the
+    /// favourites (operator order). FR-031; 86ak0qn2u. Read-only; replies
+    /// [`ServerMessage::ScriptureRecall`]. Additive/back-compatible.
+    ListScriptureRecall,
+    /// Save a passage as a favourite (FR-031). `translation` is the code it re-stages in.
+    /// Replies [`ServerMessage::ScriptureRecall`] with the updated lists; a full list or an
+    /// invalid reference/translation is denied and nothing changes. Saving an existing favourite
+    /// is a no-op. Never touches Preview or Live.
+    AddScriptureFavourite {
+        reference: String,
+        translation: String,
+    },
+    /// Remove a favourite permanently (`id` from [`ScriptureRecallView::id`]). Replies
+    /// [`ServerMessage::ScriptureRecall`]; an unknown id is denied. Operator-only, like the
+    /// reorder and clear below: they destroy saved data.
+    RemoveScriptureFavourite { id: i64 },
+    /// Move a favourite to `to_index` (0-based; past the end means last). Replies
+    /// [`ServerMessage::ScriptureRecall`]; an unknown id is denied.
+    MoveScriptureFavourite { id: i64, to_index: u32 },
+    /// Delete the whole scripture history (favourites stay). Replies
+    /// [`ServerMessage::ScriptureRecall`].
+    ClearScriptureHistory,
 }
 
 /// A freshly generated sermon-note draft's content — [`Command::SaveSermonNoteDraft`]'s payload
@@ -843,6 +865,13 @@ pub enum ServerMessage {
     /// Reply to [`Command::ListAutosaveSlots`] (FR-005 "last-3"; 86ajy0hxg): the bounded
     /// autosave-slot history, newest first.
     AutosaveSlots { slots: Vec<AutosaveSlotView> },
+    /// Reply to [`Command::ListScriptureRecall`] and the favourite/history edits (FR-031;
+    /// 86ak0qn2u): the history newest first (at most [`MAX_SCRIPTURE_HISTORY`]) and the
+    /// favourites in operator order (at most [`MAX_SCRIPTURE_FAVOURITES`]).
+    ScriptureRecall {
+        history: Vec<ScriptureRecallView>,
+        favourites: Vec<ScriptureRecallView>,
+    },
     /// A protocol-level or transport-level error not tied to a single request.
     Error { message: String },
 }
@@ -871,6 +900,7 @@ impl ServerMessage {
             ServerMessage::SermonNoteDraft { .. } => "sermon_note_draft",
             ServerMessage::SermonNoteRegenerationState { .. } => "sermon_note_regeneration_state",
             ServerMessage::AutosaveSlots { .. } => "autosave_slots",
+            ServerMessage::ScriptureRecall { .. } => "scripture_recall",
             ServerMessage::Error { .. } => "error",
         }
     }
@@ -896,6 +926,35 @@ pub struct AutosaveSlotView {
     /// [`MAX_AUTOSAVE_LABEL_LEN`] by the host before this view is built.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+}
+
+/// Most history entries a [`ServerMessage::ScriptureRecall`] carries (FR-031: "last-N"). The
+/// desktop store holds exactly this many; the host never sends more.
+pub const MAX_SCRIPTURE_HISTORY: usize = 100;
+/// Most favourites a [`ServerMessage::ScriptureRecall`] carries; a full list refuses another.
+pub const MAX_SCRIPTURE_FAVOURITES: usize = 100;
+/// Longest scripture reference accepted by [`Command::AddScriptureFavourite`], in bytes.
+pub const MAX_SCRIPTURE_RECALL_REFERENCE_LEN: usize = 128;
+
+/// One scripture history entry or favourite (FR-031; 86ak0qn2u), as listed by
+/// [`ServerMessage::ScriptureRecall`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptureRecallView {
+    /// The row id: what [`Command::RemoveScriptureFavourite`] / [`Command::MoveScriptureFavourite`]
+    /// take for a favourite. A history id only identifies the row in this listing.
+    pub id: i64,
+    /// The reference as it was shown, e.g. `"Romans 8:28"`.
+    pub reference: String,
+    /// The translation code it was shown in, and re-stages in (e.g. `"KJV"`).
+    pub translation: String,
+    /// Epoch milliseconds the passage last reached Live. History only; absent for a favourite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presented_at_ms: Option<i64>,
+    /// Why this entry cannot be staged right now (e.g. its translation is not installed), when
+    /// it cannot. Absent means it re-stages normally. A client must not offer to stage an entry
+    /// that carries a reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 /// A paired controller device for the operator's Remote Control list — a JS-friendly wire view of

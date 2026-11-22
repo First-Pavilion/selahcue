@@ -792,6 +792,32 @@ impl Backend {
             Backend::Local(s) => Ok(s.plan_redo()),
         }
     }
+    /// Scripture history + favourites (FR-031; 86ak0qn2u): send one recall command to whichever
+    /// controller drives this console and return the lists. A refusal (an invalid or full
+    /// favourite, an unknown id) is a readable `Err`, never the host's reply payload.
+    async fn scripture_recall(
+        &self,
+        command: selahcue_lan::protocol::Command,
+    ) -> Result<ScriptureRecallLists, String> {
+        let lists = match self {
+            Backend::Remote(m) => m
+                .lock()
+                .await
+                .scripture_recall(command)
+                .await
+                .map_err(|e| e.to_string())?,
+            Backend::Local(s) => s.scripture_recall(&command),
+        };
+        lists
+            .map(|(history, favourites)| ScriptureRecallLists {
+                history,
+                favourites,
+            })
+            .map_err(|_| {
+                "That change was not made: the favourite may be invalid, already gone, or the list is full."
+                    .to_string()
+            })
+    }
     /// List the bounded autosave-slot history (86ajy0hxg / 86ak8467m frame 13). Unlike
     /// `plan_undo`/`plan_redo`, this IS wired over the wire for Remote — `RemoteOperator` sends
     /// `Command::ListAutosaveSlots` and parses the host's `AutosaveSlots` reply.
@@ -5175,6 +5201,66 @@ async fn rename_item(
     state: State<'_, AppState>,
 ) -> Result<OperatorView, String> {
     state.backend.rename_item(item_id, title).await
+}
+/// Scripture history (newest first) and favourites (operator order) for the console's
+/// SCRIPTURES panel (FR-031; 86ak0qn2u). Each entry carries `unavailable` (a reason) when it
+/// cannot be staged; the panel must not offer to stage such an entry.
+#[derive(serde::Serialize)]
+struct ScriptureRecallLists {
+    history: Vec<selahcue_lan::protocol::ScriptureRecallView>,
+    favourites: Vec<selahcue_lan::protocol::ScriptureRecallView>,
+}
+
+#[tauri::command]
+async fn list_scripture_recall(state: State<'_, AppState>) -> Result<ScriptureRecallLists, String> {
+    state
+        .backend
+        .scripture_recall(selahcue_lan::protocol::Command::ListScriptureRecall)
+        .await
+}
+#[tauri::command]
+async fn add_scripture_favourite(
+    reference: String,
+    translation: String,
+    state: State<'_, AppState>,
+) -> Result<ScriptureRecallLists, String> {
+    state
+        .backend
+        .scripture_recall(selahcue_lan::protocol::Command::AddScriptureFavourite {
+            reference,
+            translation,
+        })
+        .await
+}
+#[tauri::command]
+async fn remove_scripture_favourite(
+    id: i64,
+    state: State<'_, AppState>,
+) -> Result<ScriptureRecallLists, String> {
+    state
+        .backend
+        .scripture_recall(selahcue_lan::protocol::Command::RemoveScriptureFavourite { id })
+        .await
+}
+#[tauri::command]
+async fn move_scripture_favourite(
+    id: i64,
+    to_index: u32,
+    state: State<'_, AppState>,
+) -> Result<ScriptureRecallLists, String> {
+    state
+        .backend
+        .scripture_recall(selahcue_lan::protocol::Command::MoveScriptureFavourite { id, to_index })
+        .await
+}
+#[tauri::command]
+async fn clear_scripture_history(
+    state: State<'_, AppState>,
+) -> Result<ScriptureRecallLists, String> {
+    state
+        .backend
+        .scripture_recall(selahcue_lan::protocol::Command::ClearScriptureHistory)
+        .await
 }
 #[tauri::command]
 async fn stage_scripture(
@@ -12889,6 +12975,11 @@ fn main() {
             plan_undo,
             plan_redo,
             list_autosave_slots,
+            list_scripture_recall,
+            add_scripture_favourite,
+            remove_scripture_favourite,
+            move_scripture_favourite,
+            clear_scripture_history,
             restore_autosave,
             rename_item,
             stage_scripture,

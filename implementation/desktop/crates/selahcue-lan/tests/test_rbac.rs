@@ -278,6 +278,39 @@ fn list_autosave_slots_is_monitor_tier() {
     );
 }
 
+/// Scripture history + favourites (FR-031; 86ak0qn2u): listing and adding are scripture-panel
+/// actions (SearchScripture, so an Assistant may and a Viewer may not); removing, reordering and
+/// clearing destroy saved data and are Operator-only (EditPlan). None can change Live.
+#[test]
+fn scripture_recall_commands_are_tiered_by_what_they_can_destroy() {
+    for cmd in [
+        Command::RemoveScriptureFavourite { id: 1 },
+        Command::MoveScriptureFavourite { id: 1, to_index: 0 },
+        Command::ClearScriptureHistory,
+    ] {
+        assert_eq!(required_permission(&cmd), Permission::EditPlan, "{cmd:?}");
+        assert!(authorize(Role::Operator, &cmd), "operator {cmd:?}");
+        assert!(!authorize(Role::Producer, &cmd), "producer {cmd:?}");
+        assert!(!authorize(Role::Assistant, &cmd), "assistant {cmd:?}");
+    }
+    let cmds = [
+        Command::ListScriptureRecall,
+        Command::AddScriptureFavourite {
+            reference: "John 3:16".into(),
+            translation: "KJV".into(),
+        },
+    ];
+    for cmd in cmds {
+        assert_eq!(
+            required_permission(&cmd),
+            Permission::SearchScripture,
+            "{cmd:?}"
+        );
+        assert!(authorize(Role::Assistant, &cmd), "assistant {cmd:?}");
+        assert!(!authorize(Role::Viewer, &cmd), "viewer {cmd:?}");
+    }
+}
+
 #[test]
 fn viewer_can_only_monitor() {
     assert!(authorize(Role::Viewer, &Command::GetState));
