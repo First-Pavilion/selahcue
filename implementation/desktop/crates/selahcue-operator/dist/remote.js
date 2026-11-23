@@ -284,20 +284,17 @@
     });
   }
 
+  // Revoking is a security action that disconnects a device at once, so it asks in the console's
+  // modal confirm (pmConfirm, app.js) naming the device, like every other destructive action.
   function wireRevoke(btn, d) {
-    var armed = false, t = null;
     btn.addEventListener("click", function () {
-      if (armed) { clearTimeout(t); removeDevice(d.id); return; }
-      armed = true;
-      btn.classList.add("armed");
-      btn.textContent = "Confirm?";
-      btn.setAttribute("aria-label", "Confirm revoke " + d.name);
-      t = setTimeout(function () {
-        armed = false;
-        btn.classList.remove("armed");
-        btn.textContent = "Revoke";
-        btn.setAttribute("aria-label", "Revoke " + d.name);
-      }, 4000);
+      if (typeof window.pmConfirm !== "function") return;
+      window.pmConfirm({
+        title: "Revoke “" + d.name + "”?",
+        body: "The device is disconnected at once and has to be paired again to control this service.",
+        confirmLabel: "Revoke",
+        onConfirm: function () { removeDevice(d.id); },
+      });
     });
   }
 
