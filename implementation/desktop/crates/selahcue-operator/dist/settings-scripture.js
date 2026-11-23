@@ -239,26 +239,21 @@
   function loadRecall() {
     invoke("list_scripture_recall").then(showRecallCounts).catch(function () { showRecallCounts(null); });
   }
-  var clearArmedTimer = null;
   function onClearHistory() {
-    var btn = document.getElementById("sc-history-clear");
-    if (!btn) return;
-    if (!clearArmedTimer) {
-      btn.textContent = "Click again to clear";
-      clearArmedTimer = setTimeout(function () {
-        clearArmedTimer = null;
-        btn.textContent = "Clear history";
-      }, 3000);
-      return;
-    }
-    clearTimeout(clearArmedTimer);
-    clearArmedTimer = null;
-    btn.textContent = "Clear history";
-    invoke("clear_scripture_history").then(function (lists) {
-      showRecallCounts(lists);
-      // The console's Scriptures panel lists the same history: let it re-read.
-      if (window.__recallRefresh) window.__recallRefresh();
-    }).catch(loadRecall);
+    if (typeof window.pmConfirm !== "function") return;
+    window.pmConfirm({
+      title: "Clear scripture history?",
+      body: "Every recently presented passage is removed. Favourites are kept.",
+      warning: "This cannot be undone.",
+      confirmLabel: "Clear history",
+      onConfirm: function () {
+        invoke("clear_scripture_history").then(function (lists) {
+          showRecallCounts(lists);
+          // The console's Scriptures panel lists the same history: let it re-read.
+          if (window.__recallRefresh) window.__recallRefresh();
+        }).catch(loadRecall);
+      },
+    });
   }
 
   window.settingsScriptureActivate = function () {

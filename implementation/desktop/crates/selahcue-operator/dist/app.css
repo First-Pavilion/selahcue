@@ -3965,8 +3965,7 @@
       }
 
       .item:hover .tools,
-      .item:focus-within .tools,
-      .item .tools.confirming {
+      .item:focus-within .tools {
         opacity: 1;
         pointer-events: auto;
       }
@@ -5321,15 +5320,18 @@
       }
 
       /* --- Command palette (⌘K) + Shortcuts modal (app menu → Shortcuts) --- */
+      /* Every modal scrim stops 56px above the bottom so the emergency bar (BLACKOUT / CLEAR ALL)
+         stays visible and clickable while a dialog is open (UX-CANONICAL §3), and every scrim uses
+         the same tint: the rule the download and media dialogs already followed. */
       .cmd-overlay {
         position: fixed;
-        inset: 0;
+        inset: 0 0 56px 0;
         z-index: 200;
         display: flex;
         align-items: flex-start;
         justify-content: center;
         padding-top: 12vh;
-        background: rgba(6, 8, 12, .62);
+        background: rgba(11, 13, 18, 0.72);
       }
 
       .cmd-overlay[hidden] {
@@ -6997,12 +6999,13 @@
       /* Destructive confirm dialog (C-001/C-002/C-009): role="alertdialog", focus-trapped, Cancel-focused. */
       .pm-confirm-back {
         position: fixed;
-        inset: 0;
+        inset: 0 0 56px 0; /* the emergency bar stays reachable (see .cmd-overlay) */
         z-index: 200;
         display: flex;
         align-items: center;
         justify-content: center;
-        background: rgba(0, 0, 0, 0.55);
+        padding: 20px;
+        background: rgba(11, 13, 18, 0.72);
       }
       .pm-confirm {
         width: min(420px, calc(100vw - 40px));
@@ -7584,7 +7587,6 @@
         background: var(--sc-live-soft); border: 1px solid var(--sc-live-border); color: var(--sc-live); transition: background .12s, color .12s;
       }
       .rc-revoke:hover { background: #37191c; }
-      .rc-revoke.armed { background: var(--sc-live); border-color: var(--sc-live); color: #fff; }
       .rc-role:focus-visible, .rc-newcode:focus-visible, .rc-approve:focus-visible,
       .rc-deny:focus-visible, .rc-revoke:focus-visible { outline: 2px solid var(--sc-primary); outline-offset: 2px; }
 

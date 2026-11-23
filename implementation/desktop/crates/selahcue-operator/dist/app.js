@@ -1,6 +1,4 @@
       const invoke = window.__TAURI__.core.invoke;
-      let editing = null;       // item id with an open inline editor
-      let confirmDelete = null; // item id in the two-click delete confirm state
       let lastRendered = "";    // skip DOM rebuilds when nothing changed
       let resetInFlight = false; // guards Timer Reset against a double-fire (the 1s poll re-enables the button)
       // Cody's review of PR (CON-054 remediation): the HOST's own readback of what is actually
@@ -70,7 +68,6 @@
           view.themes,
           view.saved_themes,
         ]);
-        if (editing !== null || confirmDelete !== null) return;
         // Never yank an OPEN per-item theme picker out from under the operator: the 1s
         // poll would otherwise rebuild the plan (a running timer changes the view every
         // second) and tear out the focused <select> before a choice is made. Defer the
@@ -172,30 +169,22 @@
           const tools = document.createElement("span");
           tools.className = "tools";
 
-          // In-page editing only: WKWebView implements neither prompt() nor
-          // confirm(), so native dialogs are silently dead in the shell.
+          // Rename and remove open the console's one modal pattern (pmPrompt / pmConfirm), the same
+          // dialogs the Service Plan builder uses for the same actions. WKWebView implements neither
+          // prompt() nor confirm(), so a native dialog would be silently dead in the shell.
           const ren = miniBtn("✏", (e) => {
             e.stopPropagation();
-            editing = it.id;
-            const input = document.createElement("input");
-            input.value = it.title;
-            input.style.cssText = "width:100%;font:inherit;font-size:13px;color:var(--text);background:var(--bg);border:1px solid var(--accent);border-radius:4px;padding:4px 6px";
-            input.onclick = (ev) => ev.stopPropagation();
-            input.onkeydown = (ev) => {
-              if (ev.key === "Enter") {
-                const t = input.value.trim();
-                editing = null;
-                if (t && t !== it.title) act(() => invoke("rename_item", { itemId: it.id, title: t }));
-                else act(() => invoke("view"));
-              } else if (ev.key === "Escape") {
-                editing = null;
-                act(() => invoke("view"));
-              }
-            };
-            input.onblur = () => { if (editing === it.id) { editing = null; act(() => invoke("view")); } };
-            title.replaceWith(input);
-            input.focus();
-            input.select();
+            pmPrompt({
+              title: "Rename item",
+              label: "Item title",
+              value: it.title,
+              confirmLabel: "Rename",
+              validate: (v) => (v.trim() ? null : "Enter a title for this item."),
+              onConfirm: (v) => {
+                const t = v.trim();
+                if (t !== it.title) act(() => invoke("rename_item", { itemId: it.id, title: t }));
+              },
+            });
           });
           const up = miniBtn("↑", (e) => {
             e.stopPropagation();
@@ -207,18 +196,13 @@
           });
           const del = miniBtn("✕", (e) => {
             e.stopPropagation();
-            if (confirmDelete === it.id) {
-              confirmDelete = null;
-              act(() => invoke("remove_item", { itemId: it.id }));
-            } else {
-              confirmDelete = it.id;
-              // An armed destructive control must never be invisible: pin the
-              // tools open for the confirm window even if the pointer leaves.
-              tools.classList.add("confirming");
-              del.textContent = "sure?";
-              del.style.color = "var(--live-ink)";
-              setTimeout(() => { if (confirmDelete === it.id) { confirmDelete = null; act(() => invoke("view")); } }, 3000);
-            }
+            pmConfirm({
+              title: "Remove “" + it.title + "”?",
+              body: "Only this run-sheet item is removed — any linked scripture or presentation is untouched.",
+              warning: it.is_live ? "This item is LIVE. Removing it keeps its slide on screen until you change Live." : "",
+              confirmLabel: "Remove",
+              onConfirm: () => act(() => invoke("remove_item", { itemId: it.id })),
+            });
           });
 
           row.appendChild(main);
@@ -949,7 +933,14 @@
             del.type = "button"; del.className = "screen-delete scr-card-btn"; del.dataset.screen = s.screen;
             del.textContent = "Delete";
             del.setAttribute("aria-label", "Delete the " + screenDisplayName(s) + " output");
-            del.onclick = () => act(() => invoke("remove_screen", { screen: s.screen }));
+            // Deleting an output is destructive (its configuration and theme go with it), so it asks
+            // first, like every other delete in the console.
+            del.onclick = () => pmConfirm({
+              title: "Delete the " + screenDisplayName(s) + " output?",
+              body: "Its configuration and theme are removed. Physical displays are not affected.",
+              confirmLabel: "Delete",
+              onConfirm: () => act(() => invoke("remove_screen", { screen: s.screen })),
+            });
             actions.appendChild(del);
           }
           metaRow.appendChild(meta); metaRow.appendChild(actions);
@@ -1892,7 +1883,6 @@
 
       let tdSelected = ""; // the selected TEMPLATE name (built-in or saved), "" = a new/unsaved theme
       let tdSelectedKind = ""; // "builtin" | "saved" | "" — disambiguates a saved theme that shares a built-in's name
-      let tdConfirmDel = null; // saved-theme name in the two-click delete-confirm state
       const tdHex = (c) => "#" + [c.r, c.g, c.b].map((v) => v.toString(16).padStart(2, "0")).join("");
       // A human label for an element's kind (announcements / heads). Text is 86ajq6j64.
       const tdElLabel = (el) => (el && el.kind === "image") ? "Image" : (el && el.kind === "text") ? "Text" : "Shape";
@@ -1908,13 +1898,11 @@
 
       // Fold the host's saved-theme library (from every operator view) into the Theme
       // Designer list. Change-detected so the 1s poll only rebuilds on a real change,
-      // and never while the save-name field is focused (would clobber a half-typed name).
+      // (The save-name field is a modal now, outside the list, so a rebuild cannot clobber it.)
       function syncSavedThemes(view) {
         const incoming = Array.isArray(view.saved_themes) ? view.saved_themes : [];
         const key = JSON.stringify(incoming);
         if (key === tdSavedKey) return;
-        // Leave the key unconsumed while typing a name so it rebuilds once focus leaves.
-        if (document.activeElement && document.activeElement.id === "td-save-name") return;
         tdSavedKey = key;
         tdSaved = incoming;
         // Only rebuild once the built-ins exist (tdLoadBuiltins renders the first list).
@@ -2005,10 +1993,6 @@
       function tdList() {
         const box = document.getElementById("td-themes");
         box.innerHTML = "";
-        // A rebuild recreates every ✕ in its UNARMED look, so any pending two-click
-        // delete-confirm must be dropped here too — otherwise the button would show
-        // "✕" while the state stayed armed, and one click would delete without a confirm.
-        tdConfirmDel = null;
         // Built-ins first — read-only reference templates (load into the editor, never
         // edited in place). Selecting one loads a working COPY. Selection is keyed by
         // KIND too, so a saved theme that shares a built-in's name never co-highlights.
@@ -2081,28 +2065,20 @@
           del.setAttribute("aria-label", "Delete saved theme " + name);
           del.onclick = (ev) => {
             ev.stopPropagation();
-            if (tdConfirmDel === name) {
-              tdConfirmDel = null;
-              // The next view (poll or this reply) drops it from tdSaved → list rebuilds.
-              act(() => invoke("delete_theme", { name }));
-              if (tdSelectedKind === "saved" && tdSelected === name) {
-                tdSelected = "";
-                tdSelectedKind = "";
-              }
-              tdStatus("Deleted “" + name + "”.");
-            } else {
-              tdConfirmDel = name;
-              del.textContent = "✕?";
-              del.classList.add("confirm");
-              tdStatus("Click ✕ again to delete “" + name + "”.");
-              setTimeout(() => {
-                if (tdConfirmDel === name) {
-                  tdConfirmDel = null;
-                  del.textContent = "✕";
-                  del.classList.remove("confirm");
+            pmConfirm({
+              title: "Delete “" + name + "”?",
+              body: "The saved theme is removed from the library. Screens and items using it fall back to the default theme.",
+              confirmLabel: "Delete",
+              onConfirm: () => {
+                // The next view (poll or this reply) drops it from tdSaved → list rebuilds.
+                act(() => invoke("delete_theme", { name }));
+                if (tdSelectedKind === "saved" && tdSelected === name) {
+                  tdSelected = "";
+                  tdSelectedKind = "";
                 }
-              }, 3000);
-            }
+                tdStatus("Deleted “" + name + "”.");
+              },
+            });
           };
           row.dataset.current = tdSelectedKind === "saved" && name === tdSelected ? "true" : "false";
           let thumbTheme = null;
@@ -3033,49 +3009,26 @@
       document.getElementById("td-export").onclick = () => tdStatus("Exporting a theme file is a later increment; save named themes in the library for now.");
       document.getElementById("td-tab-slides").onclick = () => tdStatus("Slide (non-scripture) templates arrive in a later increment; scripture templates are shown now.");
 
-      // Save changes → name the current design into the library (86ajq4xmy). An inline
-      // name form (no window.prompt, which WKWebView blocks); Enter saves, Esc cancels.
-      const tdSaveRow = document.getElementById("td-save-row");
-      const tdSaveName = document.getElementById("td-save-name");
-      const tdCloseSaveRow = () => {
-        tdSaveRow.hidden = true;
-        tdSaveName.value = "";
-      };
-      const tdOpenSaveRow = () => {
-        if (!tdTheme) { tdStatus("Nothing to save yet."); return; }
-        // The save form lives inside the collapsible Templates panel — expand it first, else
-        // clicking the topbar "Save theme" while Templates are collapsed would silently do
-        // nothing (the form would be inside a display:none subtree).
-        tdSetTemplatesCollapsed(false);
-        // Pre-fill the name only when re-saving an existing SAVED theme (overwrite) —
-        // keyed by kind so a selected BUILT-IN (read-only) never pre-fills its name and
-        // silently overwrites a same-named saved copy (Save = save-as-new for a built-in).
-        const isSaved = tdSelectedKind === "saved";
-        tdSaveName.value = isSaved ? tdSelected : "";
-        tdSaveRow.hidden = false;
-        tdSaveName.focus();
-        tdSaveName.select();
-      };
-      const tdDoSave = () => {
-        if (!tdTheme) return;
-        const name = tdSaveName.value.trim();
-        if (!name) { tdStatus("Enter a name to save this theme."); tdSaveName.focus(); return; }
+      // Save changes → name the current design into the library (86ajq4xmy). The name is asked in
+      // the console's modal prompt (pmPrompt), not a form folded into the Templates panel; Enter
+      // saves, Esc cancels, and a refused name keeps the dialog open with the reason.
+      const tdValidateName = (raw) => {
+        const name = raw.trim();
+        if (!name) return "Enter a name to save this theme.";
         // Reject client-side what the host would reject, so an over-long name never
         // produces a false "Saved" (a host DENY resolves Ok with the unchanged view).
         if (tdNameBytes(name) > TD_NAME_MAX_BYTES) {
-          tdStatus("That name is too long (max " + TD_NAME_MAX_BYTES + " bytes). Try a shorter name.");
-          tdSaveName.focus();
-          return;
+          return "That name is too long (max " + TD_NAME_MAX_BYTES + " bytes). Try a shorter name.";
         }
         // A built-in name is reserved — a saved theme named like a built-in would be
         // shadowed (built-ins resolve first) and never applyable by name (86ajq69ft).
-        if (tdOrder.indexOf(name) !== -1) {
-          tdStatus("“" + name + "” is a built-in template name — choose a different name.");
-          tdSaveName.focus();
-          return;
-        }
+        if (tdOrder.indexOf(name) !== -1) return "“" + name + "” is a built-in template name — choose a different name.";
+        return null;
+      };
+      const tdDoSave = (raw) => {
+        if (!tdTheme) return;
+        const name = raw.trim();
         tdStatus("Saving…");
-        tdCloseSaveRow();
         // Confirm success against the RETURNED view — a host-side DENY (name too long,
         // library full) resolves Ok with the UNCHANGED view, so promise-resolution alone
         // must never be reported as saved. Only claim success if the name is really there.
@@ -3093,13 +3046,25 @@
           })
           .catch((e) => { tdStatus("Couldn't save the theme — the library is unchanged."); throw e; }));
       };
+      const tdOpenSaveRow = () => {
+        if (!tdTheme) { tdStatus("Nothing to save yet."); return; }
+        // Pre-fill the name only when re-saving an existing SAVED theme (overwrite) —
+        // keyed by kind so a selected BUILT-IN (read-only) never pre-fills its name and
+        // silently overwrites a same-named saved copy (Save = save-as-new for a built-in).
+        const isSaved = tdSelectedKind === "saved";
+        pmPrompt({
+          title: isSaved ? "Save theme" : "Save as a new theme",
+          describe: isSaved
+            ? "Saving under the same name replaces “" + tdSelected + "” in the library."
+            : "The current design is added to the theme library.",
+          label: "Theme name",
+          value: isSaved ? tdSelected : "",
+          confirmLabel: "Save",
+          validate: tdValidateName,
+          onConfirm: tdDoSave,
+        });
+      };
       document.getElementById("td-save").onclick = tdOpenSaveRow;
-      document.getElementById("td-save-confirm").onclick = tdDoSave;
-      document.getElementById("td-save-cancel").onclick = () => { tdCloseSaveRow(); tdStatus("Save cancelled."); };
-      tdSaveName.addEventListener("keydown", (e) => {
-        if (e.key === "Enter") { e.preventDefault(); tdDoSave(); }
-        else if (e.key === "Escape") { e.preventDefault(); tdCloseSaveRow(); }
-      });
       // --- Add content + element inspector (86ajq6j4p) ---
       // The four shape geometries (86ajtwq24). `rect` is the default and is left OFF the
       // element (the host skips serialising it) so a rectangle's JSON stays byte-identical.
@@ -3499,8 +3464,7 @@
       // reclaimed height flows to the canvas area, so re-fit the preview after toggling.
       const tdTemplatesEl = document.querySelector(".td-templates");
       const tdTemplatesToggle = document.getElementById("td-templates-toggle");
-      // Hoisted so tdOpenSaveRow (defined earlier) can force-expand the strip before revealing
-      // the save form, which lives inside the collapsible #td-panel.
+      // Hoisted (a function declaration) so code defined earlier in this file can call it.
       function tdSetTemplatesCollapsed(collapsed) {
         if (!tdTemplatesEl) return;
         tdTemplatesEl.classList.toggle("collapsed", collapsed);
@@ -4410,22 +4374,14 @@
             }
           });
         });
-        // Clearing cannot be undone: the first click arms it for 3 s, the second clears.
-        let clearArmed = null;
-        clearBtn.onclick = () => {
-          if (!clearArmed) {
-            clearBtn.textContent = "Click again to clear";
-            clearArmed = setTimeout(() => {
-              clearArmed = null;
-              clearBtn.textContent = "Clear history";
-            }, 3000);
-            return;
-          }
-          clearTimeout(clearArmed);
-          clearArmed = null;
-          clearBtn.textContent = "Clear history";
-          call("clear_scripture_history");
-        };
+        // Clearing cannot be undone, so it asks in the console's modal confirm.
+        clearBtn.onclick = () => pmConfirm({
+          title: "Clear scripture history?",
+          body: "Every recently presented passage is removed. Favourites are kept.",
+          warning: "This cannot be undone.",
+          confirmLabel: "Clear history",
+          onConfirm: () => call("clear_scripture_history"),
+        });
         saveBtn.onclick = () => {
           if (!currentChapter || verseCursor < 0 || !currentChapter.verses[verseCursor]) return;
           call("add_scripture_favourite", { reference: verseRef(verseCursor), translation: currentTranslation });
@@ -4603,6 +4559,18 @@
           e.preventDefault();
           disarm();
           clearAll();
+          return;
+        }
+        // The download/update dialog (#dl-modal) is modal too, but it is a static element toggled by
+        // [hidden], not a .pm-confirm-back, so it used to fall through: with focus on one of its
+        // buttons ←/→ moved Live to the previous/next slide behind it, and its own Esc (Cancel) also
+        // armed the double-Esc, so a second Esc right after it closed ran Clear All. Its own listener
+        // handles Esc + the Tab trap; here every other key stops, and Esc never arms Clear All.
+        // The emergency CHORDS above still pierce; ⌘K (the palette) does not, since a palette command
+        // could drive Live behind the dialog.
+        const dlBack = document.getElementById("dl-modal-back");
+        if (dlBack && !dlBack.hidden) {
+          disarm();
           return;
         }
         // Command palette: ⌘/Ctrl+K opens it from anywhere (even a focused field).
@@ -7869,12 +7837,43 @@
         if (pmToastTimer) { clearTimeout(pmToastTimer); pmToastTimer = null; }
       }
 
+      // Where focus goes back when a dialog closes. The control that opened it can be rebuilt while
+      // the dialog is up (the console re-renders the plan, screens and theme lists from the 1s poll),
+      // leaving the original element detached, so focus() on it would drop to <body> (WCAG 2.4.3).
+      // Remember how to find its equivalent: its own id, or its accessible name / text inside the
+      // nearest row that carries a stable data-* key, and look that up again on close.
+      function pmFocusReturn(prev) {
+        if (!prev || !prev.focus) return () => {};
+        const id = prev.id;
+        const name = prev.getAttribute && prev.getAttribute("aria-label");
+        const text = prev.textContent;
+        const row = prev.closest && prev.closest("[data-item-id], [data-screen], [data-name]");
+        const rowSel = row
+          ? ["item-id", "screen", "name"].map((k) => {
+              const v = row.getAttribute("data-" + k);
+              return v == null ? null : "[data-" + k + '="' + CSS.escape(v) + '"]';
+            }).filter(Boolean)[0]
+          : null;
+        return () => {
+          let target = prev.isConnected ? prev : null;
+          if (!target && id) target = document.getElementById(id);
+          if (!target && name) target = document.querySelector('[aria-label="' + CSS.escape(name) + '"]');
+          if (!target && rowSel) {
+            const newRow = document.querySelector(rowSel);
+            if (newRow) {
+              target = Array.prototype.filter.call(newRow.querySelectorAll("button"), (b) => b.textContent === text)[0] || null;
+            }
+          }
+          if (target && target.focus) target.focus();
+        };
+      }
+
       // A modal confirm dialog (role=alertdialog) for a destructive action: Cancel-focused,
       // Esc cancels, focus is trapped inside, and the backdrop click cancels (C-001/C-002/C-009).
       function pmConfirm(opts) {
         // One modal at a time: never stack confirms (would duplicate the fixed ids + double-trap).
         if (document.querySelector(".pm-confirm-back")) return;
-        const prevFocus = document.activeElement;
+        const restoreFocus = pmFocusReturn(document.activeElement);
         const back = document.createElement("div");
         back.className = "pm-confirm-back";
         const dlg = document.createElement("div");
@@ -7925,7 +7924,7 @@
         const close = () => {
           document.removeEventListener("keydown", onKey, true);
           back.remove();
-          if (prevFocus && prevFocus.focus) prevFocus.focus();
+          restoreFocus();
         };
         cancel.onclick = close;
         ok.onclick = () => { close(); if (opts.onConfirm) opts.onConfirm(); };
@@ -7995,7 +7994,7 @@
       // dialog's live focusables instead of a hard-coded triple, because opts.body may add some.
       function pmPrompt(opts) {
         if (document.querySelector(".pm-confirm-back")) return;
-        const prevFocus = document.activeElement;
+        const restoreFocus = pmFocusReturn(document.activeElement);
         const back = document.createElement("div"); back.className = "pm-confirm-back";
         const dlg = document.createElement("div"); dlg.className = "pm-confirm"; dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true");
         dlg.setAttribute("aria-labelledby", "pm-prompt-title");
@@ -8032,7 +8031,7 @@
         const ok = document.createElement("button"); ok.type = "button"; ok.className = "pm-btn-primary"; ok.textContent = opts.confirmLabel || "OK";
         row.appendChild(cancel); row.appendChild(ok); dlg.appendChild(row);
         back.appendChild(dlg); document.body.appendChild(back);
-        const close = () => { document.removeEventListener("keydown", onKey, true); back.remove(); if (prevFocus && prevFocus.focus) prevFocus.focus(); };
+        const close = () => { document.removeEventListener("keydown", onKey, true); back.remove(); restoreFocus(); };
         // The field a refusal BLAMES has to be the field that is wrong. `validate` may return a
         // plain string (the name is at fault) or `{ message, field }` naming another control —
         // the import dialog's run-sheet textarea, whose problems were previously reported under

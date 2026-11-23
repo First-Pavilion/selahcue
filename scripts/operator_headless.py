@@ -2126,6 +2126,15 @@ EXPECTED_MIN_CHECKS = 3102
 # Settings/Scripture (+4 counts / arm / clear / disabled-when-empty, -1 the retired
 # #sc-history-len disabled check).
 EXPECTED_MIN_CHECKS = 3127
+# 3127 -> 3137 (one modal pattern, owner request 2026-11-23): measured, 0 new FAIL. +10 net (incl.
+# the review's ⌘K-over-the-download-dialog check).
+# New block (8): the download dialog keeps → and Esc Esc from Live + a closed-dialog control, the
+# console plan ✕ opens the Remove confirm (Cancel focused), BLACKOUT stays under the pointer with
+# a dialog open, confirming removes once, ✏ opens the Rename prompt, a blank title is refused,
+# Enter renames. Screens: Delete asks in a modal first (+1). Theme save: "reveals the save-name
+# form" became "the inline form is gone" (0); the inline-confirm checks for remote revoke, recall
+# clear and Settings clear now assert the modal instead (0).
+EXPECTED_MIN_CHECKS = 3137
 
 
 def find_chrome():
@@ -4692,6 +4701,23 @@ DRIVER = r"""
     document.querySelector('#td-shape-row [data-shape="'+(kind||"rect")+'"]').click();
   }
   function el(id){ return document.getElementById(id); }
+  // The console's one modal confirm (pmConfirm): is one open, and click its confirm button.
+  function confirmOpen(){ return !!document.querySelector(".pm-confirm-back .pm-confirm[role=alertdialog]"); }
+  // A driver click never focuses the button it clicks, so the dialog's (correct) focus restore on
+  // close lands on whatever was focused before and can scroll the page; keep the scroll position so
+  // later geometry checks see the page where they left it.
+  // The dialog focuses Cancel when it OPENS, which can scroll the gate's narrow (800px) page too,
+  // so the position is recorded before the click that opens it: openThenConfirm(btn).
+  var __preDialogScroll = null;
+  function openDialog(btn){ __preDialogScroll = [window.scrollX, window.scrollY]; btn.click(); }
+  function confirmModal(){
+    var at = __preDialogScroll || [window.scrollX, window.scrollY];
+    __preDialogScroll = null;
+    var b = document.querySelector(".pm-confirm-back .pm-btn-danger"); if (b) b.click();
+    window.scrollTo(at[0], at[1]);
+    return !!b;
+  }
+  function openThenConfirm(btn){ openDialog(btn); return confirmModal(); }
   var sleep=(ms)=>new Promise(function(r){setTimeout(r,ms);});
   // Poll a predicate up to `tries`×20ms of virtual time instead of a fixed sleep (audit #11):
   // the gate then waits exactly as long as the boot render needs and stays deterministic
@@ -5397,14 +5423,19 @@ DRIVER = r"""
       ok(tmpl.classList.contains("collapsed") && tgl.getAttribute("aria-expanded")==="false", "D2 toggle collapses the templates row (#td-panel hidden via CSS)");
       tgl.click();
       ok(!tmpl.classList.contains("collapsed") && tgl.getAttribute("aria-expanded")==="true", "D2 toggling again expands the templates row");
-      // Review fix (HIGH): "Save theme" while Templates are collapsed must EXPAND the strip so
-      // the save form (inside the collapsible #td-panel) is visible — not a silent no-op.
+      // "Save theme" asks for the name in the console's modal prompt, so it works whether or not
+      // the Templates strip is collapsed (the old inline form lived inside it and had to expand it).
       tgl.click(); // collapse
       ok(tmpl.classList.contains("collapsed"), "D2 precondition: templates collapsed before Save");
+      var d2x = window.scrollX, d2y = window.scrollY;
       el("td-save").click(); // the topbar "Save theme" CTA
-      ok(!tmpl.classList.contains("collapsed") && tgl.getAttribute("aria-expanded")==="true", "D2 Save-theme expands the collapsed Templates strip (no silent no-op)");
-      ok(!el("td-save-row").hidden, "D2 Save-theme reveals the save-name form");
-      el("td-save-cancel").click();
+      ok(!!document.querySelector(".pm-confirm-back .pm-confirm[role=dialog] #pm-prompt-input") &&
+         document.activeElement === el("pm-prompt-input"),
+         "D2 Save-theme opens the modal name prompt with the field focused, even with Templates collapsed");
+      ok(!el("td-save-row"), "D2 the inline save-name form is gone (one modal pattern)");
+      document.querySelector(".pm-confirm-back .pm-btn-ghost").click();
+      window.scrollTo(d2x, d2y); // see confirmModal(): a driver click focuses nothing
+      tgl.click(); // expand again for the checks below
       // The Region picker + numeric X/Y/W/H + Lock were removed from the inspector.
       ok(!el("td-region") && !el("td-x") && !el("td-lock"), "D2 inspector trimmed: Region picker + X/Y/W/H + Lock removed");
 
@@ -6385,7 +6416,11 @@ DRIVER = r"""
       await waitFor(function(){ return !!rowFor("stream-2"); });
       ok(!!rowFor("stream-2") && !!rowFor("stream-2").querySelector('.screen-delete'),
          "registry: a second stream feed mints stream-2 with a delete control");
-      rowFor("stream-2").querySelector('.screen-delete').click();
+      var rsBefore = window.__calls.length;
+      openDialog(rowFor("stream-2").querySelector('.screen-delete'));
+      ok(confirmOpen() && !window.__calls.slice(rsBefore).some(function(c){ return c.cmd === "remove_screen"; }),
+         "registry: Delete asks in a modal confirm first and removes nothing yet");
+      confirmModal();
       await waitFor(function(){ return !rowFor("stream-2"); });
       ok(!rowFor("stream-2"), "registry: deleting a virtual screen removes its row");
       ok(window.__calls.some(function(c){ return c.cmd === "remove_screen" && c.args.screen === "stream-2"; }),
@@ -6592,7 +6627,7 @@ DRIVER = r"""
       var lastV = Array.from(document.querySelectorAll('#screens-list .screen-row'))
         .map(function(r){ return r.dataset.screen; })
         .filter(function(id){ return /^stream-/.test(id); }).pop();
-      rowFor(lastV).querySelector('.screen-delete').click();
+      openThenConfirm(rowFor(lastV).querySelector('.screen-delete'));
       await waitFor(function(){ return !addBtnCap.disabled; });
       ok(!addBtnCap.disabled && !addRoleCap.disabled,
          "cap: deleting an output re-enables '+ Add virtual output' below the cap");
@@ -7008,6 +7043,11 @@ DRIVER = r"""
       //     an in-console fullscreen of the SELECTED output's already-live preview canvas — never
       //     the physical-output "Go fullscreen" button below in the inspector (fs.disabled — that
       //     stays gated on NDI/SDI hardware delivery this repo does not build). ===
+      // The gate's page is 800px wide, under the console's 900px floor, so an earlier focus move can
+      // leave it scrolled sideways (the Theme Designer LAYERS checks do). The hit-tests below assume
+      // an unscrolled page; the old inline theme-save form happened to scroll it back by focusing its
+      // field, the modal prompt that replaced it does not, so reset it here explicitly.
+      window.scrollTo(0, window.scrollY);
       rowFor("lower-third").click();
       ok(rowFor("lower-third").classList.contains("scr-card-selected"), "CON-089 (setup): the lower-third card is selected");
       ok(!rowFor("lower-third").classList.contains("scr-card-fullscreen") && !document.body.classList.contains("scr-fullscreen-active"),
@@ -7120,7 +7160,7 @@ DRIVER = r"""
       rowFor(newFeedId).click();
       document.dispatchEvent(new KeyboardEvent("keydown", {key:"f", bubbles:true}));
       ok(document.body.classList.contains("scr-fullscreen-active"), "CON-089 (setup): fullscreen armed on the throwaway feed before deleting it");
-      rowFor(newFeedId).querySelector('.screen-delete').click();
+      openThenConfirm(rowFor(newFeedId).querySelector('.screen-delete'));
       await waitFor(function(){ return !rowFor(newFeedId); });
       ok(!rowFor(newFeedId), "CON-089 (setup): the throwaway feed is gone from the registry");
       ok(!document.body.classList.contains("scr-fullscreen-active"),
@@ -10479,12 +10519,14 @@ DRIVER = r"""
       var rcRevs = document.querySelectorAll("#rc-rows .rc-revoke");
       var rcRb = rcRevs[rcRevs.length - 1];
       var rcRows0 = document.querySelectorAll("#rc-rows .rc-row").length;
-      rcRb.click();
-      ok(rcRb.classList.contains("armed"), "Remote: first Revoke click arms a two-step confirm (destructive)");
-      rcRb.click();
+      openDialog(rcRb);
+      ok(confirmOpen() && /Revoke/.test(el("pm-confirm-title").textContent) &&
+         document.querySelectorAll("#rc-rows .rc-row").length === rcRows0,
+         "Remote: Revoke asks in a modal confirm naming the device (destructive), nothing revoked yet");
+      confirmModal();
       await waitFor(function(){ return document.querySelectorAll("#rc-rows .rc-row").length === rcRows0 - 1; });
       ok(document.querySelectorAll("#rc-rows .rc-row").length === rcRows0 - 1,
-         "Remote: second Revoke click removes the device");
+         "Remote: confirming the dialog removes the device");
 
       // 17tnw2ayna7: reject each real action AND its recovery snapshot. Removing the host-
       // confirmation boundary or visible error must break these cases, not just fixture wiring.
@@ -10503,7 +10545,7 @@ DRIVER = r"""
       var rcFailureActions = [
         {cmd:"remote_approve", fire:function(){ document.querySelector("#rc-pending .rc-approve").click(); }},
         {cmd:"remote_deny", fire:function(){ document.querySelector("#rc-pending .rc-deny").click(); }},
-        {cmd:"remote_revoke", fire:function(){ var b=document.querySelector("#rc-rows .rc-revoke"); b.click(); b.click(); }},
+        {cmd:"remote_revoke", fire:function(){ openThenConfirm(document.querySelector("#rc-rows .rc-revoke")); }},
         {cmd:"remote_set_role", fire:function(){ var s=document.querySelector("#rc-rows select"); s.value="producer"; s.dispatchEvent(new Event("change",{bubbles:true})); }}
       ];
       for (var rcCase of rcFailureActions) {
@@ -17402,6 +17444,73 @@ DRIVER = r"""
         });
       }
 
+      // === One modal pattern (owner request 2026-11-23): key safety, scrim, console row dialogs ===
+      {
+        document.querySelector('.nav-item[data-surface="console"]').click();
+        await sleep(20);
+        var mkCount = function (cmd, from) { return window.__calls.slice(from).filter(function (c) { return c.cmd === cmd; }).length; };
+        // (1) The download dialog is modal: with focus on one of its buttons, → and a double Esc
+        // must never reach Live (they used to fire Next and Clear All behind it).
+        window.__dlModal.onPhase({phase:"downloading", done:1, total:10, pct:10});
+        el("dl-modal-hide").focus();
+        el("dl-modal-hide").dispatchEvent(new KeyboardEvent("keydown", {key:"k", metaKey:true, bubbles:true, cancelable:true}));
+        ok(!el("dl-modal-back").hidden && !(window.__cmdPalette && window.__cmdPalette.isOpen()),
+           "Modal: ⌘K does not open the command palette over the download dialog");
+        if (window.__cmdPalette && window.__cmdPalette.isOpen()) window.__cmdPalette.closeAll();
+        var mkFrom = window.__calls.length;
+        el("dl-modal-hide").focus();
+        el("dl-modal-hide").dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowRight", bubbles:true, cancelable:true}));
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
+        document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
+        await sleep(20);
+        ok(mkCount("next", mkFrom) === 0 && mkCount("clear", mkFrom) === 0,
+           "Modal: while the download dialog is open, → and Esc Esc never reach Live (no next, no clear)");
+        if (window.__dlModal && !el("dl-modal-back").hidden) window.__dlModal.close();
+        // Control: with no dialog open, the same → does move Live (the check above is not vacuous).
+        mkFrom = window.__calls.length;
+        document.body.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowRight", bubbles:true, cancelable:true}));
+        await sleep(20);
+        ok(el("dl-modal-back").hidden && mkCount("next", mkFrom) === 1,
+           "Modal (control): with the dialog closed, → fires Next as usual");
+
+        // (2) Console plan row ✕ asks in the modal confirm, whose scrim leaves BLACKOUT reachable.
+        var mkRow = document.querySelector("#plan .tools");
+        var mkDel = mkRow && Array.prototype.filter.call(mkRow.querySelectorAll("button"), function (b) { return b.textContent === "✕"; })[0];
+        mkFrom = window.__calls.length;
+        openDialog(mkDel);
+        ok(confirmOpen() && /Remove/.test(el("pm-confirm-title").textContent) && document.activeElement &&
+           document.activeElement.textContent === "Cancel" && mkCount("remove_item", mkFrom) === 0,
+           "Modal: the console plan ✕ opens the Remove confirm, Cancel focused, nothing removed yet");
+        var mkB = el("blackout").getBoundingClientRect();
+        var mkHit = document.elementFromPoint(mkB.left + mkB.width / 2, mkB.top + mkB.height / 2);
+        ok(!!mkHit && el("blackout").contains(mkHit),
+           "Modal: with a dialog open, BLACKOUT in the emergency bar is still the element under the pointer (scrim stops above it)");
+        confirmModal();
+        await sleep(20);
+        ok(mkCount("remove_item", mkFrom) === 1 && !confirmOpen(),
+           "Modal: confirming removes the item once and closes the dialog");
+
+        // (3) Console plan row ✏ renames in the modal prompt.
+        mkRow = document.querySelector("#plan .tools");
+        var mkRen = mkRow && Array.prototype.filter.call(mkRow.querySelectorAll("button"), function (b) { return b.textContent === "✏"; })[0];
+        var mkx = window.scrollX, mky = window.scrollY;
+        mkFrom = window.__calls.length;
+        mkRen.click();
+        ok(!!document.querySelector(".pm-confirm-back .pm-confirm[role=dialog]") && document.activeElement === el("pm-prompt-input"),
+           "Modal: the console plan ✏ opens the Rename prompt with the field focused");
+        el("pm-prompt-input").value = "   ";
+        el("pm-prompt-input").dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true}));
+        ok(!el("pm-prompt-error").hidden && mkCount("rename_item", mkFrom) === 0,
+           "Modal: a blank title is refused in the dialog and nothing is renamed");
+        el("pm-prompt-input").value = "Renamed in the modal";
+        el("pm-prompt-input").dispatchEvent(new KeyboardEvent("keydown", {key:"Enter", bubbles:true, cancelable:true}));
+        window.scrollTo(mkx, mky);
+        await sleep(20);
+        var mkRename = window.__calls.slice(mkFrom).filter(function (c) { return c.cmd === "rename_item"; });
+        ok(mkRename.length === 1 && mkRename[0].args.title === "Renamed in the modal" && !confirmOpen(),
+           "Modal: Enter renames the item with the typed title and closes the dialog");
+      }
+
       // === Console › Scriptures: history + favourites (FR-031; 86ak0qn2u) ===
       {
         document.querySelector('.nav-item[data-surface="console"]').click();
@@ -17513,14 +17622,15 @@ DRIVER = r"""
         ok(/not made/.test(el("scrip-status").textContent) && rl.querySelectorAll(".recall-row").length === keep,
            "Scriptures/recall: a refused change is reported and the list is unchanged");
 
-        // Clear history needs a confirming second click; favourites stay.
-        el("recall-clear").click();
+        // Clear history asks in a modal confirm; favourites stay.
+        openDialog(el("recall-clear"));
         await sleep(10);
-        ok(window.__recall.history.length === 3, "Scriptures/recall: one click on Clear history only arms it");
-        el("recall-clear").click();
+        ok(window.__recall.history.length === 3 && confirmOpen(),
+           "Scriptures/recall: Clear history opens a modal confirm and clears nothing yet");
+        confirmModal();
         await waitFor(function () { return /No recent scripture yet/.test(rl.textContent); }, 60);
         ok(window.__recall.history.length === 0 && window.__recall.favourites.length === 1,
-           "Scriptures/recall: the second click clears the history and keeps the favourites");
+           "Scriptures/recall: confirming the dialog clears the history and keeps the favourites");
         V.live_scripture = null;
       }
 
@@ -17603,11 +17713,11 @@ DRIVER = r"""
         ok(el("sc-history-count").textContent === "1 of 100" && el("sc-fav-count").textContent === "1 saved",
            "Settings/Scripture: history and favourites counts come from list_scripture_recall");
         var scClearBefore = window.__calls.length;
-        el("sc-history-clear").click();
+        openDialog(el("sc-history-clear"));
         await sleep(10);
-        ok(!window.__calls.slice(scClearBefore).some(function (c) { return c.cmd === "clear_scripture_history"; }),
-           "Settings/Scripture: one click on Clear history only arms it — nothing is deleted yet");
-        el("sc-history-clear").click();
+        ok(!window.__calls.slice(scClearBefore).some(function (c) { return c.cmd === "clear_scripture_history"; }) && confirmOpen(),
+           "Settings/Scripture: Clear history opens a modal confirm — nothing is deleted yet");
+        confirmModal();
         await waitFor(function () { return el("sc-history-count").textContent === "0 of 100"; }, 60);
         ok(window.__calls.slice(scClearBefore).some(function (c) { return c.cmd === "clear_scripture_history"; }) &&
            el("sc-history-count").textContent === "0 of 100" && el("sc-fav-count").textContent === "1 saved",
