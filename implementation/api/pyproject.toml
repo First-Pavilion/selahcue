@@ -55,7 +55,7 @@ dependencies = [
   "strawberry-graphql-django==0.93.0",
   "strawberry-graphql==0.339.1",
   "graphql-core==3.3.1",
-  "cross-web==0.7.0",
+  "cross-web==0.7.1",
   # Ed25519 for the signed offline entitlement envelope (DEC-004). Django ships no
   # asymmetric primitives. 50.0.1 is PyPI's current latest — a wheel-only OpenSSL
   # rebuild on top of 50.0.0, where the advisory ceiling's fix actually lands.
