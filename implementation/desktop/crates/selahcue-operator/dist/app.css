@@ -3965,8 +3965,7 @@
       }
 
       .item:hover .tools,
-      .item:focus-within .tools,
-      .item .tools.confirming {
+      .item:focus-within .tools {
         opacity: 1;
         pointer-events: auto;
       }

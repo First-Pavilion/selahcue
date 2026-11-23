@@ -2126,14 +2126,15 @@ EXPECTED_MIN_CHECKS = 3102
 # Settings/Scripture (+4 counts / arm / clear / disabled-when-empty, -1 the retired
 # #sc-history-len disabled check).
 EXPECTED_MIN_CHECKS = 3127
-# 3127 -> 3136 (one modal pattern, owner request 2026-11-23): measured, 0 new FAIL. +9 net.
+# 3127 -> 3137 (one modal pattern, owner request 2026-11-23): measured, 0 new FAIL. +10 net (incl.
+# the review's ⌘K-over-the-download-dialog check).
 # New block (8): the download dialog keeps → and Esc Esc from Live + a closed-dialog control, the
 # console plan ✕ opens the Remove confirm (Cancel focused), BLACKOUT stays under the pointer with
 # a dialog open, confirming removes once, ✏ opens the Rename prompt, a blank title is refused,
 # Enter renames. Screens: Delete asks in a modal first (+1). Theme save: "reveals the save-name
 # form" became "the inline form is gone" (0); the inline-confirm checks for remote revoke, recall
 # clear and Settings clear now assert the modal instead (0).
-EXPECTED_MIN_CHECKS = 3136
+EXPECTED_MIN_CHECKS = 3137
 
 
 def find_chrome():
@@ -17451,6 +17452,11 @@ DRIVER = r"""
         // (1) The download dialog is modal: with focus on one of its buttons, → and a double Esc
         // must never reach Live (they used to fire Next and Clear All behind it).
         window.__dlModal.onPhase({phase:"downloading", done:1, total:10, pct:10});
+        el("dl-modal-hide").focus();
+        el("dl-modal-hide").dispatchEvent(new KeyboardEvent("keydown", {key:"k", metaKey:true, bubbles:true, cancelable:true}));
+        ok(!el("dl-modal-back").hidden && !(window.__cmdPalette && window.__cmdPalette.isOpen()),
+           "Modal: ⌘K does not open the command palette over the download dialog");
+        if (window.__cmdPalette && window.__cmdPalette.isOpen()) window.__cmdPalette.closeAll();
         var mkFrom = window.__calls.length;
         el("dl-modal-hide").focus();
         el("dl-modal-hide").dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowRight", bubbles:true, cancelable:true}));
@@ -17624,7 +17630,7 @@ DRIVER = r"""
         confirmModal();
         await waitFor(function () { return /No recent scripture yet/.test(rl.textContent); }, 60);
         ok(window.__recall.history.length === 0 && window.__recall.favourites.length === 1,
-           "Scriptures/recall: the second click clears the history and keeps the favourites");
+           "Scriptures/recall: confirming the dialog clears the history and keeps the favourites");
         V.live_scripture = null;
       }
 

@@ -3464,8 +3464,7 @@
       // reclaimed height flows to the canvas area, so re-fit the preview after toggling.
       const tdTemplatesEl = document.querySelector(".td-templates");
       const tdTemplatesToggle = document.getElementById("td-templates-toggle");
-      // Hoisted so tdOpenSaveRow (defined earlier) can force-expand the strip before revealing
-      // the save form, which lives inside the collapsible #td-panel.
+      // Hoisted (a function declaration) so code defined earlier in this file can call it.
       function tdSetTemplatesCollapsed(collapsed) {
         if (!tdTemplatesEl) return;
         tdTemplatesEl.classList.toggle("collapsed", collapsed);
@@ -4562,6 +4561,18 @@
           clearAll();
           return;
         }
+        // The download/update dialog (#dl-modal) is modal too, but it is a static element toggled by
+        // [hidden], not a .pm-confirm-back, so it used to fall through: with focus on one of its
+        // buttons ←/→ moved Live to the previous/next slide behind it, and its own Esc (Cancel) also
+        // armed the double-Esc, so a second Esc right after it closed ran Clear All. Its own listener
+        // handles Esc + the Tab trap; here every other key stops, and Esc never arms Clear All.
+        // The emergency CHORDS above still pierce; ⌘K (the palette) does not, since a palette command
+        // could drive Live behind the dialog.
+        const dlBack = document.getElementById("dl-modal-back");
+        if (dlBack && !dlBack.hidden) {
+          disarm();
+          return;
+        }
         // Command palette: ⌘/Ctrl+K opens it from anywhere (even a focused field).
         if (mod && !e.shiftKey && (e.key === "k" || e.key === "K")) {
           e.preventDefault();
@@ -4573,17 +4584,6 @@
         // everything below it while it is up (its own capture listener handles Esc + the Tab trap).
         // The emergency blackout / clear-all CHORDS above still pierce — that is deliberate safety.
         if (document.querySelector(".pm-confirm-back")) return;
-        // The download/update dialog (#dl-modal) is modal too, but it is a static element toggled by
-        // [hidden], not a .pm-confirm-back, so it used to fall through: with focus on one of its
-        // buttons ←/→ moved Live to the previous/next slide behind it, and its own Esc (Cancel) also
-        // armed the double-Esc, so a second Esc right after it closed ran Clear All. Its own listener
-        // handles Esc + the Tab trap; here every other key stops, and Esc never arms Clear All.
-        // The emergency CHORDS above still pierce.
-        const dlBack = document.getElementById("dl-modal-back");
-        if (dlBack && !dlBack.hidden) {
-          disarm();
-          return;
-        }
         // While a modal (palette / shortcuts) is open, Esc closes it and transport/
         // emergency-arming keys are suppressed (the palette input's own listener drives
         // its arrows/Enter). The emergency CHORDS above still pierce.
@@ -7837,12 +7837,43 @@
         if (pmToastTimer) { clearTimeout(pmToastTimer); pmToastTimer = null; }
       }
 
+      // Where focus goes back when a dialog closes. The control that opened it can be rebuilt while
+      // the dialog is up (the console re-renders the plan, screens and theme lists from the 1s poll),
+      // leaving the original element detached, so focus() on it would drop to <body> (WCAG 2.4.3).
+      // Remember how to find its equivalent: its own id, or its accessible name / text inside the
+      // nearest row that carries a stable data-* key, and look that up again on close.
+      function pmFocusReturn(prev) {
+        if (!prev || !prev.focus) return () => {};
+        const id = prev.id;
+        const name = prev.getAttribute && prev.getAttribute("aria-label");
+        const text = prev.textContent;
+        const row = prev.closest && prev.closest("[data-item-id], [data-screen], [data-name]");
+        const rowSel = row
+          ? ["item-id", "screen", "name"].map((k) => {
+              const v = row.getAttribute("data-" + k);
+              return v == null ? null : "[data-" + k + '="' + CSS.escape(v) + '"]';
+            }).filter(Boolean)[0]
+          : null;
+        return () => {
+          let target = prev.isConnected ? prev : null;
+          if (!target && id) target = document.getElementById(id);
+          if (!target && name) target = document.querySelector('[aria-label="' + CSS.escape(name) + '"]');
+          if (!target && rowSel) {
+            const newRow = document.querySelector(rowSel);
+            if (newRow) {
+              target = Array.prototype.filter.call(newRow.querySelectorAll("button"), (b) => b.textContent === text)[0] || null;
+            }
+          }
+          if (target && target.focus) target.focus();
+        };
+      }
+
       // A modal confirm dialog (role=alertdialog) for a destructive action: Cancel-focused,
       // Esc cancels, focus is trapped inside, and the backdrop click cancels (C-001/C-002/C-009).
       function pmConfirm(opts) {
         // One modal at a time: never stack confirms (would duplicate the fixed ids + double-trap).
         if (document.querySelector(".pm-confirm-back")) return;
-        const prevFocus = document.activeElement;
+        const restoreFocus = pmFocusReturn(document.activeElement);
         const back = document.createElement("div");
         back.className = "pm-confirm-back";
         const dlg = document.createElement("div");
@@ -7893,7 +7924,7 @@
         const close = () => {
           document.removeEventListener("keydown", onKey, true);
           back.remove();
-          if (prevFocus && prevFocus.focus) prevFocus.focus();
+          restoreFocus();
         };
         cancel.onclick = close;
         ok.onclick = () => { close(); if (opts.onConfirm) opts.onConfirm(); };
@@ -7963,7 +7994,7 @@
       // dialog's live focusables instead of a hard-coded triple, because opts.body may add some.
       function pmPrompt(opts) {
         if (document.querySelector(".pm-confirm-back")) return;
-        const prevFocus = document.activeElement;
+        const restoreFocus = pmFocusReturn(document.activeElement);
         const back = document.createElement("div"); back.className = "pm-confirm-back";
         const dlg = document.createElement("div"); dlg.className = "pm-confirm"; dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true");
         dlg.setAttribute("aria-labelledby", "pm-prompt-title");
@@ -8000,7 +8031,7 @@
         const ok = document.createElement("button"); ok.type = "button"; ok.className = "pm-btn-primary"; ok.textContent = opts.confirmLabel || "OK";
         row.appendChild(cancel); row.appendChild(ok); dlg.appendChild(row);
         back.appendChild(dlg); document.body.appendChild(back);
-        const close = () => { document.removeEventListener("keydown", onKey, true); back.remove(); if (prevFocus && prevFocus.focus) prevFocus.focus(); };
+        const close = () => { document.removeEventListener("keydown", onKey, true); back.remove(); restoreFocus(); };
         // The field a refusal BLAMES has to be the field that is wrong. `validate` may return a
         // plain string (the name is at fault) or `{ message, field }` naming another control —
         // the import dialog's run-sheet textarea, whose problems were previously reported under
