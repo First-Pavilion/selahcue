@@ -11,19 +11,18 @@ use crate::scripture_recall_store::{
     FavouriteAdded, MemoryScriptureRecallStore, RecallEntry, ScriptureRecallStore,
 };
 use crate::sermon_note_store::{NullSermonNoteStore, SermonNoteStore};
+use crate::timers::{TimerBank, TimerRefusal};
 use crate::transcript_editor::{NullTranscriptEditor, TranscriptEditor};
 use crate::transcript_sink::{NullTranscriptSink, TranscriptSink};
 use selahcue_core::detection::TranscriptEngine;
 use selahcue_core::plan::{ItemId, ServicePlan};
 use selahcue_core::scripture;
-use selahcue_core::timer::Timer;
 use selahcue_lan::protocol::{
     AutosaveSlotView, Command, ContentLinkView, DenyReason, DetectionView, DisplayView,
     ImportItemView, OutputConfigView, OutputHealthView, OutputStatusView, PlanSummaryView,
     PlanTemplateView, PublishStateView, SavedThemeView, ScaleFit, ScreenThemeView, ScreenView,
-    ServerMessage, SessionHealthView, StorageHealthView, ThumbView, TimerSnapshot,
-    TranscriptSegmentView, VerseView, MAX_FRAME_RATE, MAX_NDI_NAME_LEN, MAX_OUTPUT_DELAY_MS,
-    MIN_FRAME_RATE,
+    ServerMessage, SessionHealthView, StorageHealthView, ThumbView, TranscriptSegmentView,
+    VerseView, MAX_FRAME_RATE, MAX_NDI_NAME_LEN, MAX_OUTPUT_DELAY_MS, MIN_FRAME_RATE,
 };
 use selahcue_present::{
     AuthoredSlide, FrameBuffer, LayerMask, Presenter, Slide, StageDisplay, StageTheme, Theme,
@@ -31,14 +30,29 @@ use selahcue_present::{
 };
 use std::time::{Duration, Instant};
 
-/// Seconds-remaining threshold at which the countdown enters its amber "warning" state.
-const TIMER_WARN_SECS: u32 = 30;
-
 /// The displayed value of a timer view (whole-second granularity + state) — used to gate
 /// confidence-monitor recomposition to ~1/sec rather than every frame.
-type TimerKey = Option<(Option<u32>, u32, bool, bool)>;
+type TimerKey = Option<(Option<u32>, u32, bool, bool, bool)>;
 fn timer_key(view: Option<TimerView>) -> TimerKey {
-    view.map(|v| (v.remaining_secs, v.elapsed_secs, v.time_up, v.warn))
+    view.map(|v| {
+        (
+            v.remaining_secs,
+            v.elapsed_secs,
+            v.time_up,
+            v.warn,
+            v.count_over,
+        )
+    })
+}
+
+/// Every refused timer command is a `BadRequest` on the wire (an unknown id, the
+/// [`MAX_TIMERS`](selahcue_lan::protocol::MAX_TIMERS) cap, a bad name or message, or no
+/// countdown to act on). Nothing changes when one is refused.
+fn timer_reply(result: Result<(), TimerRefusal>) -> ControllerReply {
+    match result {
+        Ok(()) => ControllerReply::Ack,
+        Err(_) => ControllerReply::Deny(DenyReason::BadRequest),
+    }
 }
 
 /// The controller's decision for a command. The transport frames `Ack`/`Deny` with
@@ -62,9 +76,14 @@ pub struct ControllerSnapshot {
     pub staged_idx: Option<u32>,
     pub plan_cursor: Option<u32>,
     pub blackout: bool,
+    /// The SELECTED timer's countdown in the legacy single-timer shape (kept so the row stays
+    /// readable by the legacy decoder, and the fallback when `timers` is absent).
     pub timer_total_secs: Option<u32>,
     pub timer_elapsed_secs: Option<u32>,
     pub timer_running: bool,
+    /// The whole timer collection (W3) as opaque JSON, `None` when there are no timers. On
+    /// restore a readable value wins over the legacy fields above (see `timers.rs`).
+    pub timers: Option<String>,
     /// A scripture reference on the Live output (a non-plan slide), if any.
     pub live_scripture: Option<String>,
     /// A scripture reference staged in Preview, if any.
@@ -102,22 +121,10 @@ pub struct LiveController {
     plan_cursor: Option<usize>,
     live_idx: Option<usize>,
     blackout: bool,
-    /// The active countdown timer, if any (`StartTimer`/`StopTimer`).
-    timer: Option<Timer>,
-    /// The countdown target (for the progress fraction).
-    timer_total: Option<Duration>,
-    /// Set on `StartTimer`; the timer starts on the next [`tick`](Self::tick) so its
-    /// start instant is the injected render time, not a wall-clock read in `apply`.
-    timer_pending_start: bool,
-    /// Set on `PauseTimer`; the timer is banked on the next [`tick`](Self::tick) so the
-    /// pause instant is the injected render time (mirrors `timer_pending_start`; `apply`
-    /// has no clock — ADR-0015).
-    timer_pending_pause: bool,
-    /// The countdown is paused (banked, not counting). Surfaced in the operator snapshot
-    /// so the UI distinguishes paused from stopped; `running` is `false` while paused.
-    timer_paused: bool,
-    /// The last timer view computed by `tick`, surfaced in the operator view.
-    last_timer_view: Option<TimerView>,
+    /// The bounded timer collection (W3; at most `MAX_TIMERS`). The legacy timer commands
+    /// act on its selected timer; starts and pauses land on the next [`tick`](Self::tick)
+    /// with the injected render instant (`apply` has no clock, ADR-0015).
+    timers: TimerBank,
     /// The stage/confidence monitor (a second output surface, FR-037): current + next
     /// line + the timer, composed from the same live state.
     stage: StageDisplay,
@@ -1120,12 +1127,7 @@ impl LiveController {
             plan_cursor: None,
             live_idx: None,
             blackout: false,
-            timer: None,
-            timer_total: None,
-            timer_pending_start: false,
-            timer_pending_pause: false,
-            timer_paused: false,
-            last_timer_view: None,
+            timers: TimerBank::default(),
             stage: StageDisplay::new(width, height, StageTheme::dark()),
             stage_dirty: true,
             last_stage_key: None,
@@ -2069,20 +2071,11 @@ impl LiveController {
     /// A persistable snapshot of the live session at `now` (injected clock, so the
     /// timer's elapsed is exact at the save instant).
     pub fn snapshot(&self, now: Instant) -> ControllerSnapshot {
+        // A paused timer, including the pending-pause window before the banking tick,
+        // persists as NOT running, so recovery derives `paused` back and never resumes a
+        // paused countdown as RUNNING (review: snapshot/restore paused asymmetry).
         let (timer_total_secs, timer_elapsed_secs, timer_running) =
-            match (&self.timer, self.timer_total) {
-                (Some(timer), Some(total)) => (
-                    Some(total.as_secs() as u32),
-                    Some(timer.elapsed(now).as_secs() as u32),
-                    // Mirror the wire guard (see `running` in the operator view): a paused
-                    // timer — including the pending-pause window before the banking tick —
-                    // must persist as NOT running, so recovery derives `timer_paused` back
-                    // (restore: `timer_paused = !timer_running`) and never resumes a paused
-                    // countdown as RUNNING (review: snapshot/restore paused asymmetry).
-                    (timer.is_running() || self.timer_pending_start) && !self.timer_paused,
-                ),
-                _ => (None, None, false),
-            };
+            self.timers.legacy_snapshot(now);
         ControllerSnapshot {
             live_idx: self.live_idx.map(|i| i as u32),
             staged_idx: self.staged_idx.map(|i| i as u32),
@@ -2091,6 +2084,7 @@ impl LiveController {
             timer_total_secs,
             timer_elapsed_secs,
             timer_running,
+            timers: self.timers.to_json(now),
             live_scripture: self.live_scripture.clone(),
             staged_scripture: self.staged_scripture.clone(),
             live_free_text: self.live_free_text.clone(),
@@ -2198,19 +2192,16 @@ impl LiveController {
         self.blackout = snap.blackout;
         self.presenter.blackout(snap.blackout);
 
-        if let Some(total) = snap.timer_total_secs {
-            let total = Duration::from_secs(u64::from(total));
-            let elapsed = Duration::from_secs(u64::from(snap.timer_elapsed_secs.unwrap_or(0)));
-            self.timer = Some(Timer::count_down(total).with_elapsed(elapsed));
-            self.timer_total = Some(total);
-            self.timer_pending_start = snap.timer_running;
-            // A recovered timer that is present but not running was paused (only Pause
-            // yields a non-running active timer). Recover it as paused, not silently
-            // running (the snapshot has no separate paused bit — this is derived).
-            self.timer_paused = !snap.timer_running;
-            self.timer_pending_pause = false;
-            self.last_timer_view = None;
-        }
+        // The timer collection: a readable `timers` value wins; otherwise the legacy
+        // single-timer fields restore as one timer (the compatibility rule, `timers.rs`). A
+        // recovered countdown that is present but not running was paused (only Pause yields a
+        // non-running countdown), so it is recovered paused, never silently running.
+        self.timers = TimerBank::restore(
+            snap.timers.as_deref(),
+            snap.timer_total_secs,
+            snap.timer_elapsed_secs,
+            snap.timer_running,
+        );
 
         self.stage_dirty = true;
         self.state_dirty = false; // we just loaded this state — nothing new to save
@@ -2282,7 +2273,7 @@ impl LiveController {
     /// Whether a countdown is active (the autosave loop refreshes the persisted
     /// elapsed periodically while one runs).
     pub fn timer_active(&self) -> bool {
-        self.timer.is_some()
+        self.timers.any_active()
     }
 
     /// Show the pairing invite as a QR on the stage/confidence output until
@@ -2332,29 +2323,11 @@ impl LiveController {
     /// render frame; time is **injected** (no wall-clock read) so it stays deterministic
     /// and frame-rate independent (NFR-022). A no-op when no timer is running.
     pub fn tick(&mut self, now: Instant) {
-        let view = match self.timer.as_mut() {
-            Some(timer) => {
-                if self.timer_pending_start {
-                    timer.start(now);
-                    self.timer_pending_start = false;
-                }
-                // Bank a pending pause with the injected clock (apply has none). A paused
-                // Timer has `running_since == None`, so `TimerView::from_timer` reads the
-                // frozen `accumulated` — remaining/elapsed/warn/time_up all freeze.
-                if self.timer_pending_pause {
-                    timer.pause(now);
-                    self.timer_pending_pause = false;
-                }
-                Some(TimerView::from_timer(
-                    timer,
-                    now,
-                    self.timer_total,
-                    TIMER_WARN_SECS,
-                ))
-            }
-            None => None,
-        };
-        self.last_timer_view = view;
+        // Land every timer's latched start/pause with the injected clock (apply has none)
+        // and refresh every timer's view. The SELECTED timer is the one the stage shows, with
+        // its own TIME UP message and behaviour applied.
+        self.timers.tick(now);
+        let view = self.timers.stage_view();
         // The countdown is a speaker aid: it appears on the stage/confidence monitor
         // (below), NOT on the audience/program output.
 
@@ -2377,7 +2350,7 @@ impl LiveController {
         // The stage "Service timer" LAYER (Design 2.0 VISIBLE LAYERS): the confidence
         // monitor's countdown is gated by the STAGE screen's config — hidden when the operator
         // toggles it off (the countdown is stage-only, so this is the only output it affects).
-        // The operator's own timer chip (`last_timer_view`, above) is ungated.
+        // The operator's own timer chip (the bank's views, above) is ungated.
         let show_stage_timer = self
             .output_configs
             .get("stage")
@@ -2713,20 +2686,10 @@ impl LiveController {
             live_index: self.live_idx,
             staged_index: self.staged_idx,
             blackout: self.blackout,
-            timer: self.last_timer_view.map(|v| TimerSnapshot {
-                remaining_secs: v.remaining_secs,
-                elapsed_secs: v.elapsed_secs,
-                time_up: v.time_up,
-                warn: v.warn,
-                // Report NOT running the moment a pause is intended (paused), even before the
-                // deferred `Timer::pause(now)` lands next tick — the wire never shows the
-                // contradictory running && paused (review #3).
-                running: self.timer.as_ref().is_some_and(Timer::is_running) && !self.timer_paused,
-                paused: self.timer_paused,
-                // The original countdown length, so the UI can reset to full even in overrun
-                // (where remaining+elapsed no longer equals it — review #1).
-                total_secs: self.timer_total.map(|d| d.as_secs() as u32),
-            }),
+            // The SELECTED timer, in exactly the legacy shape (never running && paused; the
+            // original length in `total_secs` so a reset works in overrun).
+            timer: self.timers.selected_snapshot(),
+            timers: self.timers.entries(),
             staged_scripture: self.staged_scripture.clone(),
             live_scripture: self.live_scripture.clone(),
             live_free_text: self.live_free_text.clone(),
@@ -3140,73 +3103,34 @@ impl LiveController {
                 self.presenter.blackout(*on);
                 ControllerReply::Ack
             }
-            Command::StartTimer { seconds } => {
-                let duration = Duration::from_secs(u64::from(*seconds));
-                self.timer = Some(Timer::count_down(duration));
-                self.timer_total = Some(duration);
-                self.timer_pending_start = true;
-                // A fresh timer is never paused (guards a stale paused flag from a prior run).
-                self.timer_paused = false;
-                self.timer_pending_pause = false;
-                // Drop any prior view so the operator snapshot never mixes an old timer's
-                // displayed value with the fresh timer's state before the next tick.
-                self.last_timer_view = None;
-                // The overlay appears on the next tick (which supplies the start instant).
-                ControllerReply::Ack
-            }
-            Command::PauseTimer => {
-                // Denied when no timer is active (mirrors AdjustTimer). The actual
-                // `Timer::pause(now)` runs on the next tick (apply has no clock).
-                if self.timer.is_none() {
-                    return ControllerReply::Deny(DenyReason::BadRequest);
-                }
-                self.timer_pending_pause = true;
-                self.timer_paused = true;
-                // Symmetric to ResumeTimer: clear any latched pending-start so a
-                // pause-immediately-after-start cannot be snapshotted/recovered as RUNNING
-                // (review #4). Harmless for the live path — pause banks a zero segment.
-                self.timer_pending_start = false;
-                self.state_dirty = true;
-                ControllerReply::Ack
-            }
-            Command::ResumeTimer => {
-                // Denied when no timer is active. Resume banks-then-starts via
-                // `timer_pending_start` (Timer::start resumes from the banked elapsed).
-                if self.timer.is_none() {
-                    return ControllerReply::Deny(DenyReason::BadRequest);
-                }
-                self.timer_pending_start = true;
-                self.timer_pending_pause = false;
-                self.timer_paused = false;
-                self.state_dirty = true;
-                ControllerReply::Ack
-            }
+            // The legacy timer commands act on the SELECTED timer (W3), so an existing client
+            // drives exactly what it always did. Starts and pauses land on the next tick with
+            // the injected clock. A timer is stage-only: none of these touches the audience
+            // output, and `apply` marked the stage dirty so the monitor recomposes.
+            Command::StartTimer { seconds } => timer_reply(self.timers.start_selected(*seconds)),
+            Command::PauseTimer => timer_reply(self.timers.pause_selected()),
+            Command::ResumeTimer => timer_reply(self.timers.resume_selected()),
             Command::AdjustTimer { delta_secs } => {
-                let Some(timer) = self.timer.as_mut() else {
-                    return ControllerReply::Deny(DenyReason::BadRequest);
-                };
-                match timer.adjust(*delta_secs) {
-                    Some(new_total) => {
-                        self.timer_total = Some(new_total);
-                        // The adjusted readout appears on the next tick; recovery
-                        // persists the new total via the normal snapshot path.
-                        self.state_dirty = true;
-                        ControllerReply::Ack
-                    }
-                    None => ControllerReply::Deny(DenyReason::BadRequest),
-                }
+                timer_reply(self.timers.adjust_selected(*delta_secs))
             }
             Command::StopTimer => {
-                self.timer = None;
-                self.timer_total = None;
-                self.timer_pending_start = false;
-                self.timer_pending_pause = false;
-                self.timer_paused = false;
-                self.last_timer_view = None;
-                // `apply` marked the stage dirty; the next tick recomposes the monitor
-                // without the timer. The audience output is untouched (no timer there).
+                self.timers.stop_selected();
                 ControllerReply::Ack
             }
+            Command::CreateTimer { name } => timer_reply(self.timers.create(name).map(|_| ())),
+            Command::RemoveTimer { timer_id } => timer_reply(self.timers.remove(*timer_id)),
+            Command::SelectTimer { timer_id } => timer_reply(self.timers.select(*timer_id)),
+            Command::RenameTimer { timer_id, name } => {
+                timer_reply(self.timers.rename(*timer_id, name))
+            }
+            Command::ConfigureTimer {
+                timer_id,
+                time_up_message,
+                time_up_behaviour,
+            } => timer_reply(
+                self.timers
+                    .configure(*timer_id, time_up_message, *time_up_behaviour),
+            ),
             Command::ScriptureSearch { query, translation } => {
                 // Reference queries ("Rom 8:28") parse directly; anything else
                 // keyword-searches the CHOSEN translation's verse text (the

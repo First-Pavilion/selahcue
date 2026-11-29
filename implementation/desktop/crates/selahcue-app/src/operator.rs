@@ -149,6 +149,9 @@ pub struct OperatorView {
     pub viewer: Option<ViewerView>,
     /// The starter templates this host offers (FR-005), in picker order.
     pub plan_templates: Vec<PlanTemplateView>,
+    /// Every timer the host holds (at most `MAX_TIMERS`), in creation order (W3). `timer`
+    /// above is the selected one's countdown.
+    pub timers: Vec<selahcue_lan::protocol::TimerEntryView>,
 }
 
 /// Stamp a view built by the IN-PROCESS console with the console's own identity.
@@ -993,6 +996,7 @@ impl From<OperatorView> for OperatorStateView {
             publish: v.publish,
             viewer: v.viewer,
             plan_templates: v.plan_templates,
+            timers: v.timers,
         }
     }
 }
@@ -1036,6 +1040,7 @@ impl From<OperatorStateView> for OperatorView {
             // client knows would replace the host's verdict with a guess.
             viewer: v.viewer,
             plan_templates: v.plan_templates,
+            timers: v.timers,
         }
     }
 }

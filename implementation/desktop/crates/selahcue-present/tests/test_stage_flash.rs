@@ -16,7 +16,10 @@
 use selahcue_engine::analysis::analyze_flashes;
 use selahcue_engine::raster::FrameBuffer;
 use selahcue_present::stage::StageTemplate;
-use selahcue_present::{Slide, StageDisplay, StageTheme, TimerView, WallClock};
+use selahcue_present::{
+    Slide, StageDisplay, StageTheme, TimeUpLabel, TimeUpMode, TimerView, WallClock,
+    DEFAULT_TIME_UP_LABEL, MAX_TIME_UP_LABEL_CHARS,
+};
 
 /// Capture rate. The pulse has a 2-second period (one flip per elapsed second), so 12 fps
 /// is ~24× Nyquist for it — far finer than the signal, while keeping the captured sequence
@@ -52,6 +55,7 @@ fn timed_up(elapsed: u32) -> TimerView {
         progress: 0.0,
         // The value under test: the TIME-UP screens read `OVER 0:32` from here.
         overrun_secs: 32,
+        ..TimerView::default()
     }
 }
 
@@ -201,6 +205,7 @@ fn the_analyzer_would_have_caught_a_real_strobe_at_this_capture_length() {
                 warn: false,
                 progress: 0.5,
                 overrun_secs: 0,
+                ..TimerView::default()
             }
         };
         sd.update(Some(&cur), None, Some(&t));
@@ -310,4 +315,194 @@ fn the_overrun_readout_is_part_of_the_measured_time_up_screen() {
         sd.output(),
         "0:32 over and 5:00 over rendered the same screen"
     );
+}
+
+// --- Per-timer TIME UP configuration (W3, 17tnw2bawxj): the message and the behaviour. ---
+
+/// The widest message the limit admits: every character is a wide capital, so it is the
+/// largest pulsing area any configured message can produce.
+fn widest_label() -> TimeUpLabel {
+    TimeUpLabel::new(&"W".repeat(MAX_TIME_UP_LABEL_CHARS))
+}
+
+/// Capture `FRAMES` frames of `template` with `view(elapsed)` as the timer, exactly like
+/// [`capture`] but for any configured view.
+fn capture_with(template: StageTemplate, view: impl Fn(u32) -> TimerView) -> Vec<FrameBuffer> {
+    let cur = slide("Sermon", &["Amazing grace, how sweet the sound"]);
+    let next = slide(
+        "Isaiah 61:6",
+        &["But ye shall be named the Priests of the LORD"],
+    );
+    let mut sd = stage_at(template, CAP_W, CAP_H);
+    let mut frames = Vec::with_capacity(FRAMES);
+    for i in 0..FRAMES {
+        let elapsed = 900 + (i as f64 / FPS) as u32;
+        sd.update(Some(&cur), Some(&next), Some(&view(elapsed)));
+        frames.push(sd.output().clone());
+    }
+    frames
+}
+
+const TEMPLATES: [(&str, StageTemplate); 3] = [
+    ("worship", StageTemplate::Worship),
+    ("scripture", StageTemplate::Scripture),
+    ("timer-only", StageTemplate::TimerOnly),
+];
+
+#[test]
+fn the_longest_custom_time_up_message_stays_within_the_fr175_limits_on_every_template() {
+    const LIMIT: f64 = 3.0;
+    let label = widest_label();
+    assert_eq!(label.as_str().chars().count(), MAX_TIME_UP_LABEL_CHARS);
+    let long = |e: u32| timed_up(e).with_time_up(TimeUpMode::ShowMessage, label);
+    for (name, template) in TEMPLATES {
+        let frames = capture_with(template, long);
+        // Not vacuous: the message pulses, so the capture varies.
+        assert!(
+            frames.iter().any(|f| f != &frames[0]),
+            "{name}: the long-message capture never changes — the rate below is vacuous"
+        );
+        // And the message is really drawn: it differs from the default TIME UP screen.
+        let default_frames = capture(template);
+        assert!(
+            frames[0] != default_frames[0],
+            "{name}: the custom message rendered the same screen as the default"
+        );
+        let report = analyze_flashes(&frames, FPS);
+        println!(
+            "FR-175 {name:>11} longest message: luminance={:.3}/s red={:.3}/s passes={}",
+            report.luminance_flashes_per_sec, report.red_flashes_per_sec, report.passes
+        );
+        assert!(
+            report.passes,
+            "{name}: the longest TIME UP message fails the analyzer"
+        );
+        assert!(report.luminance_flashes_per_sec <= LIMIT);
+        assert!(report.red_flashes_per_sec <= LIMIT);
+
+        // The area half: the pulsing pixels of the longest message, at true 1080p, stay under
+        // WCAG's small-safe 25 %.
+        let mut sd = stage_at(template, 1920, 1080);
+        let cur = slide("Sermon", &["Amazing grace, how sweet the sound"]);
+        sd.update(Some(&cur), None, Some(&long(900)));
+        let bright = sd.output().clone();
+        sd.update(Some(&cur), None, Some(&long(901)));
+        let base = sd.output();
+        let mut changed = 0u64;
+        for y in 0..1080 {
+            for x in 0..1920 {
+                if bright.pixel(x, y) != base.pixel(x, y) {
+                    changed += 1;
+                }
+            }
+        }
+        let area = changed as f64 / (1920.0 * 1080.0);
+        println!(
+            "FR-175 {name:>11} longest message pulsing area={:.3}%",
+            area * 100.0
+        );
+        assert!(area > 0.0, "{name}: the long message does not pulse at all");
+        assert!(
+            area < 0.25,
+            "{name}: the longest message pulses over {:.2}% of the screen",
+            area * 100.0
+        );
+    }
+}
+
+/// Hold-at-zero and count-over draw no wash and no pulse. Hold-at-zero draws a frozen screen,
+/// so the analyzer must report ZERO flashes (a stronger claim than "under 3"). Count-over keeps
+/// changing its red digits once a second; the analyzer registers that as at most the same
+/// 0.5 red transitions/sec as the default TIME UP pulse, and it must stay within the FR-175
+/// limits on every template.
+#[test]
+fn hold_at_zero_and_count_over_stay_within_the_fr175_limits_on_every_template() {
+    const LIMIT: f64 = 3.0;
+    for (name, template) in TEMPLATES {
+        let at = |mode: TimeUpMode| {
+            move |e: u32| {
+                TimerView {
+                    overrun_secs: e - 868,
+                    ..timed_up(e)
+                }
+                .with_time_up(mode, TimeUpLabel::default())
+            }
+        };
+        let hold = capture_with(template, at(TimeUpMode::HoldAtZero));
+        let report = analyze_flashes(&hold, FPS);
+        println!(
+            "FR-175 {name:>11} hold-at-zero: luminance={:.3}/s red={:.3}/s",
+            report.luminance_flashes_per_sec, report.red_flashes_per_sec
+        );
+        assert!(
+            hold.iter().all(|f| f == &hold[0]),
+            "{name}: hold-at-zero changed between frames — it must hold still"
+        );
+        assert_eq!(
+            report.luminance_flashes_per_sec, 0.0,
+            "{name}: hold-at-zero flashed"
+        );
+        assert_eq!(
+            report.red_flashes_per_sec, 0.0,
+            "{name}: hold-at-zero red flash"
+        );
+
+        let over = capture_with(template, at(TimeUpMode::CountOver));
+        assert!(
+            over.iter().any(|f| f != &over[0]),
+            "{name}: count-over never changed — it must keep counting"
+        );
+        let report = analyze_flashes(&over, FPS);
+        println!(
+            "FR-175 {name:>11} count-over: luminance={:.3}/s red={:.3}/s passes={}",
+            report.luminance_flashes_per_sec, report.red_flashes_per_sec, report.passes
+        );
+        assert!(report.passes, "{name}: count-over fails the analyzer");
+        assert!(report.luminance_flashes_per_sec <= LIMIT);
+        assert!(report.red_flashes_per_sec <= LIMIT);
+    }
+}
+
+/// Each behaviour renders a DIFFERENT screen at the same instant past zero: without this the
+/// two steady modes could silently collapse into the TIME UP screen (or into each other) and
+/// every test above would still pass.
+#[test]
+fn each_time_up_behaviour_renders_its_own_screen() {
+    for (name, template) in TEMPLATES {
+        let mut sd = stage_at(template, CAP_W, CAP_H);
+        let cur = slide("Sermon", &[]);
+        let mut render = |v: TimerView| {
+            sd.update(Some(&cur), None, Some(&v));
+            sd.output().clone()
+        };
+        let label = TimeUpLabel::default();
+        let show = render(timed_up(900).with_time_up(TimeUpMode::ShowMessage, label));
+        let hold = render(timed_up(900).with_time_up(TimeUpMode::HoldAtZero, label));
+        let over = render(timed_up(900).with_time_up(TimeUpMode::CountOver, label));
+        assert!(show != hold, "{name}: hold-at-zero drew the TIME UP screen");
+        assert!(show != over, "{name}: count-over drew the TIME UP screen");
+        assert!(
+            hold != over,
+            "{name}: hold-at-zero and count-over drew the same screen"
+        );
+    }
+}
+
+#[test]
+fn a_time_up_label_is_bounded_and_never_blank() {
+    let long = "x".repeat(MAX_TIME_UP_LABEL_CHARS * 10);
+    assert_eq!(
+        TimeUpLabel::new(&long).as_str().chars().count(),
+        MAX_TIME_UP_LABEL_CHARS
+    );
+    // Multi-byte characters are cut on a character boundary, never mid-encoding.
+    let wide = "é".repeat(MAX_TIME_UP_LABEL_CHARS + 3);
+    assert_eq!(
+        TimeUpLabel::new(&wide).as_str(),
+        "é".repeat(MAX_TIME_UP_LABEL_CHARS)
+    );
+    assert_eq!(TimeUpLabel::new("   ").as_str(), DEFAULT_TIME_UP_LABEL);
+    assert_eq!(TimeUpLabel::new("\n\t").as_str(), DEFAULT_TIME_UP_LABEL);
+    assert_eq!(TimeUpLabel::new("  Wrap up \u{7}").as_str(), "Wrap up");
+    assert_eq!(TimeUpLabel::default().as_str(), "TIME UP");
 }

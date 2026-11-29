@@ -778,6 +778,7 @@ fn state_to_snapshot(state: &SessionState) -> ControllerSnapshot {
         cursor_slide: state.cursor_slide,
         theme: state.theme.clone(),
         custom_theme: state.custom_theme.clone(),
+        timers: state.timers.clone(),
     }
 }
 
@@ -1459,6 +1460,7 @@ impl SessionStore {
             cursor_slide: snap.cursor_slide,
             theme: snap.theme.clone(),
             custom_theme: snap.custom_theme.clone(),
+            timers: snap.timers.clone(),
         }
     }
 

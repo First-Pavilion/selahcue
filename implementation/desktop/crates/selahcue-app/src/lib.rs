@@ -14,6 +14,7 @@ mod operator;
 mod operator_reply;
 pub mod scripture_recall_store;
 pub mod sermon_note_store;
+mod timers;
 pub mod transcript_editor;
 pub mod transcript_pump;
 pub mod transcript_sink;

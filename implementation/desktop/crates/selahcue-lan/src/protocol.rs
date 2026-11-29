@@ -36,6 +36,34 @@ pub const MAX_FRAME_RATE: u16 = 60;
 /// tolerates longer, but a church stage needs only a short human-readable source name.
 pub const MAX_NDI_NAME_LEN: usize = 64;
 
+/// The most timers a host keeps at once (W3; FR-056). A bound, not a default: creating a
+/// ninth is denied, so neither the controller's collection, the operator view nor the
+/// persisted session can grow past it.
+pub const MAX_TIMERS: usize = 8;
+const _: () = assert!(
+    MAX_TIMERS >= 3,
+    "FR-056 requires at least three simultaneous timers"
+);
+/// Longest timer name, in characters. Longer names are denied, never truncated.
+pub const MAX_TIMER_NAME_LEN: usize = 40;
+/// Longest TIME UP message, in characters (FR-059). Longer messages are denied, never
+/// truncated. Equal to `selahcue_present::MAX_TIME_UP_LABEL_CHARS` (asserted where both meet).
+pub const MAX_TIME_UP_MESSAGE_LEN: usize = 24;
+
+/// What a countdown shows on stage once it reaches zero (FR-059/060). The default is the
+/// TIME UP state the single-timer build always showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeUpBehaviour {
+    /// Show the timer's TIME UP message with the measured calm pulse and the overrun.
+    #[default]
+    ShowMessage,
+    /// Hold the readout at 0:00, steady: no message, no pulse, no overrun.
+    HoldAtZero,
+    /// Keep counting past zero as -M:SS, steady: no message, no pulse.
+    CountOver,
+}
+
 /// A command from a controller to the operator. `request_id` (in [`Request`])
 /// correlates the eventual [`ServerMessage::Ack`] / [`ServerMessage::Denied`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -607,6 +635,30 @@ pub enum Command {
     /// Delete the whole scripture history (favourites stay). Replies
     /// [`ServerMessage::ScriptureRecall`].
     ClearScriptureHistory,
+    // --- Multiple timers (W3; FR-056/058/059, 17tnw2bawu7). The legacy timer commands above
+    // (`StartTimer`/`StopTimer`/`AdjustTimer`/`PauseTimer`/`ResumeTimer`) keep their shapes and
+    // act on the SELECTED timer, so an existing client (the Flutter controller) is unaffected.
+    /// Add an idle timer named `name` (blank = a generated `Timer N`). Denied when
+    /// [`MAX_TIMERS`] already exist or the name is longer than [`MAX_TIMER_NAME_LEN`]. The new
+    /// timer is selected only when no other timer exists, so creating one never changes what
+    /// the stage shows. Never touches Live.
+    CreateTimer { name: String },
+    /// Remove a timer. An unknown id is denied and nothing changes. Removing the selected timer
+    /// selects the first remaining one (or none).
+    RemoveTimer { timer_id: u32 },
+    /// Make `timer_id` the selected timer: the one the legacy commands act on and the one the
+    /// stage/confidence monitor shows. An unknown id is denied. Never touches Live.
+    SelectTimer { timer_id: u32 },
+    /// Rename a timer. Denied for an unknown id, a blank name or one longer than
+    /// [`MAX_TIMER_NAME_LEN`].
+    RenameTimer { timer_id: u32, name: String },
+    /// Set a timer's TIME UP message (blank = the default `TIME UP`; longer than
+    /// [`MAX_TIME_UP_MESSAGE_LEN`] is denied) and what it does at zero.
+    ConfigureTimer {
+        timer_id: u32,
+        time_up_message: String,
+        time_up_behaviour: TimeUpBehaviour,
+    },
 }
 
 /// A freshly generated sermon-note draft's content — [`Command::SaveSermonNoteDraft`]'s payload
@@ -1224,6 +1276,23 @@ pub struct TimerSnapshot {
     pub total_secs: Option<u32>,
 }
 
+/// One timer in the host's bounded collection (W3; FR-056), as the operator console lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerEntryView {
+    /// Stable for the life of the timer (never reused while the session lives, and carried
+    /// across crash recovery).
+    pub id: u32,
+    pub name: String,
+    /// The words shown at TIME UP (FR-059).
+    pub time_up_message: String,
+    pub time_up_behaviour: TimeUpBehaviour,
+    /// The selected timer: the one the legacy timer commands act on and the stage shows.
+    pub selected: bool,
+    /// The countdown, when one is set; `None` = idle (created or stopped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<TimerSnapshot>,
+}
+
 /// A snapshot of the full operator view: the plan with per-item Live/Preview flags,
 /// plus the current live/staged indices, blackout, and any active timer. Carried by
 /// [`ServerMessage::OperatorState`] so a remote operator UI renders host-authoritative
@@ -1372,6 +1441,12 @@ pub struct OperatorStateView {
     /// template the host cannot build the moment the two disagree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan_templates: Vec<PlanTemplateView>,
+    /// Every timer the host holds (at most [`MAX_TIMERS`]), in creation order (W3). `timer`
+    /// above stays the SELECTED timer's countdown, so a client that predates this field reads
+    /// exactly what it always did. Omitted when empty so the pinned v2 fixtures stay
+    /// byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timers: Vec<TimerEntryView>,
 }
 
 /// The authenticated session a frame was built for, and the host's own verdict on what it may
