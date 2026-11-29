@@ -234,7 +234,7 @@ fn merge_continues_ord_after_a_sparse_high_water_mark() {
 }
 
 #[test]
-fn merge_of_an_empty_b_records_no_gap_marker_position() {
+fn merge_of_an_empty_b_records_no_gap() {
     let db = db();
     let a = transcript_repo::create(&db, &new_transcript("A", T0)).unwrap();
     transcript_repo::append_segment(&db, a, 0, 900, "a zero").unwrap();
@@ -247,8 +247,9 @@ fn merge_of_an_empty_b_records_no_gap_marker_position() {
     assert_eq!(outcome.moved_segments, 0);
     let detail = transcript_repo::load(&db, a).unwrap();
     assert_eq!(detail.segments.len(), 1);
-    assert_eq!(detail.gaps.len(), 1);
-    assert_eq!(detail.gaps[0].before_segment_id, None);
+    // Nothing was added, so there is no seam to mark and A's notes still cover everything
+    // (a gap row here would flag them partial, and would collide with a later merge's marker).
+    assert!(detail.gaps.is_empty());
 }
 
 #[test]
@@ -424,4 +425,97 @@ fn refusal_messages_carry_no_transcript_text() {
             );
         }
     }
+}
+
+#[test]
+fn merging_twice_records_two_gaps_in_order_on_the_original_clock() {
+    // A (T0..T0+60s) + B (T0+90s..T0+150s), then C starting T0+170s: 20s after B's end.
+    let db = db();
+    let p = seed_pair(&db);
+    transcript_repo::merge(&db, p.a, p.b, T0 + 500_000).unwrap();
+    let c = transcript_repo::create(&db, &new_transcript("Part 3", T0 + 170_000)).unwrap();
+    let c0 = transcript_repo::append_segment(&db, c, 500, 900, "c zero").unwrap();
+    transcript_repo::end(&db, c, T0 + 200_000).unwrap();
+
+    let outcome = transcript_repo::merge(&db, p.a, c, T0 + 600_000).unwrap();
+
+    assert_eq!(
+        outcome.gap_ms, 20_000,
+        "measured from B's end, which A took over"
+    );
+    let a = transcript_repo::load(&db, p.a).unwrap();
+    let texts: Vec<&str> = a.segments.iter().map(|s| s.text.as_str()).collect();
+    assert_eq!(texts, ["a zero", "a one", "b zero", "b one", "c zero"]);
+    assert_eq!(
+        (a.segments[4].start_ms, a.segments[4].end_ms),
+        (170_500, 170_900),
+        "still on A's clock"
+    );
+    let gaps: Vec<(Option<u64>, i64)> = a
+        .gaps
+        .iter()
+        .map(|g| (g.before_segment_id, g.gap_ms))
+        .collect();
+    assert_eq!(
+        gaps,
+        [
+            (Some(p.b_segs[0] as u64), 30_000),
+            (Some(c0 as u64), 20_000)
+        ]
+    );
+    assert_eq!(a.ended_at_ms, Some(T0 + 200_000));
+}
+
+#[test]
+fn a_merge_that_fails_after_writing_rolls_everything_back() {
+    // Force a failure AFTER the segments, detections and note have been touched: the gap insert.
+    let db = db();
+    let p = seed_pair(&db);
+    transcript_repo::append_detection(&db, p.b, Some(p.b_segs[0]), "Psalm 23:1", 80).unwrap();
+    sermon_note_repo::create(&db, &note(p.b, "B notes", T0 + 151_000)).unwrap();
+    db.conn()
+        .execute_batch(
+            "CREATE TRIGGER fail_gap BEFORE INSERT ON transcript_gap
+             BEGIN SELECT RAISE(ABORT, 'forced'); END;",
+        )
+        .unwrap();
+    let before = snapshot(&db);
+
+    assert!(transcript_repo::merge(&db, p.a, p.b, T0 + 500_000).is_err());
+
+    assert_eq!(snapshot(&db), before, "a failure part-way changes nothing");
+}
+
+#[test]
+fn a_merge_whose_shifted_times_would_overflow_is_refused() {
+    // A segment time near the top of the range (a hostile or broken client can send one): adding
+    // the clock shift would leave SQLite storing a REAL, and the merged transcript unreadable.
+    let db = db();
+    let a = transcript_repo::create(&db, &new_transcript("A", T0)).unwrap();
+    transcript_repo::end(&db, a, T0 + 60_000).unwrap();
+    let b = transcript_repo::create(&db, &new_transcript("B", T0 + 90_000)).unwrap();
+    transcript_repo::append_segment(&db, b, i64::MAX as u64 - 10, i64::MAX as u64, "huge").unwrap();
+    transcript_repo::end(&db, b, T0 + 100_000).unwrap();
+
+    assert!(matches!(
+        assert_refused_unchanged(&db, a, b),
+        DataError::Refused(_)
+    ));
+    assert!(transcript_repo::load(&db, b).is_ok());
+}
+
+#[test]
+fn a_store_without_the_gap_table_still_loads() {
+    // The operator opens the host's store read-only and never migrates it, so it can meet a store
+    // an older host build wrote: no transcript_gap table. Loading must not fail on that.
+    let db = db();
+    let p = seed_pair(&db);
+    db.conn()
+        .execute_batch("DROP TABLE transcript_gap;")
+        .unwrap();
+
+    let a = transcript_repo::load(&db, p.a).unwrap();
+
+    assert_eq!(a.segments.len(), 2);
+    assert!(a.gaps.is_empty());
 }

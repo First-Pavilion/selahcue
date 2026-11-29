@@ -827,9 +827,6 @@ impl OperatorShell {
         })
     }
 
-    /// Accept the pending regeneration for `transcript_id` (FR-129), replacing the accepted
-    /// draft with it. `None` on refusal (nothing pending, a would-be AI-generated-label
-    /// downgrade, or no store configured).
     /// Merge saved transcript `from_id` into `into_id` (17tnw2bm3y3). `None` when the store
     /// refuses (not consecutive, still recording) or none is configured.
     pub fn merge_transcripts(&self, into_id: i64, from_id: i64) -> Option<crate::MergeSummary> {
@@ -855,6 +852,9 @@ impl OperatorShell {
         })
     }
 
+    /// Accept the pending regeneration for `transcript_id` (FR-129), replacing the accepted
+    /// draft with it. `None` on refusal (nothing pending, a would-be AI-generated-label
+    /// downgrade, or no store configured).
     pub fn confirm_sermon_note_regeneration(
         &self,
         transcript_id: i64,
@@ -1898,9 +1898,6 @@ impl RemoteOperator {
         }
     }
 
-    /// Accept the pending regeneration for `transcript_id` on the host (FR-129), replacing
-    /// the accepted draft with it. `Ok(None)` when the host refuses it (nothing pending, a
-    /// would-be AI-generated-label downgrade) — never a hard error for a normal refusal.
     /// Merge saved transcript `from_id` into `into_id` on the host (17tnw2bm3y3). `Ok(None)`
     /// when the host refuses; `Err` only for a transport/protocol failure.
     pub async fn merge_transcripts(
@@ -1918,6 +1915,9 @@ impl RemoteOperator {
         )
     }
 
+    /// Accept the pending regeneration for `transcript_id` on the host (FR-129), replacing
+    /// the accepted draft with it. `Ok(None)` when the host refuses it (nothing pending, a
+    /// would-be AI-generated-label downgrade) — never a hard error for a normal refusal.
     pub async fn confirm_sermon_note_regeneration(
         &mut self,
         transcript_id: i64,

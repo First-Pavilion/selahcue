@@ -2141,6 +2141,11 @@ EXPECTED_MIN_CHECKS = 3137
 # refusal, the merge itself (command args, gap marker role/position/width, rebased timestamp,
 # list updated, no further merge, announced) and the partial-notes banner (absent / present).
 EXPECTED_MIN_CHECKS = 3160
+# 3160 -> 3166 (17tnw2bm3y3 review round 1): measured, 0 new FAIL. +6: the confirm step re-reads
+# the list, a note saved after the list loaded is still warned about, the conditional warning,
+# a refusal re-reads the list, a double click sends one merge, a long gap row keeps timestamp and
+# text side by side, the height metric counts the gap row; the old notes-warning check folded in.
+EXPECTED_MIN_CHECKS = 3166
 
 
 def find_chrome():
@@ -3882,14 +3887,14 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
         notes_generated:false, draft:null,
         segments:[{id:1101, start_ms:0, end_ms:4000, text:"He is risen."}]});
       TR.detail[12] = Object.assign({}, mBase, {id:12, label:"Easter Sunday (restarted)", provider:"manual", started_at_ms:mB, ended_at_ms:mBEnd,
-        notes_generated:true, draft:null,
-        segments:[{id:1201, start_ms:0, end_ms:3000, text:"He is risen indeed."}]});
+        notes_generated:false, draft:null,
+        segments:[{id:1201, start_ms:0, end_ms:3000, text:"He is risen indeed. " + new Array(16).join("And this is the long middle of a real sermon sentence, the kind that wraps. ")}]});
       TR.list.push({id:11, label:"Easter Sunday", provider:"manual", started_at_ms:mA, ended_at_ms:mAEnd, segment_count:1});
       TR.list.push({id:12, label:"Easter Sunday (restarted)", provider:"manual", started_at_ms:mB, ended_at_ms:mBEnd, segment_count:1});
     }
     if (cmd === "transcript_merge") {
       if (window.__trMergeRefuse) {
-        return Promise.resolve({ok:false, error:"refused", message:"The host refused this merge. Only the transcript recorded right after this one can be merged into it, and neither may still be recording."});
+        return Promise.resolve({ok:false, error:"refused", message:"The host could not merge these transcripts. Reload the list and try again."});
       }
       var mInto = TR.detail[args.intoId], mFrom = TR.detail[args.fromId];
       if (!mInto || !mFrom) return Promise.resolve({ok:false, error:"refused", message:"refused"});
@@ -9944,34 +9949,53 @@ DRIVER = r"""
          && el("tr-merge-next").tagName === "BUTTON",
          "TR merge: a finished transcript with a finished next one shows a real 'Merge next transcript in' button");
       ok(el("tr-merge-confirm").hidden, "TR merge: the confirm step is closed until asked for");
+      // The list was loaded while 12 had no notes; the host has since saved some. The confirm step
+      // must re-read the list (Shadow, review round 1) and warn definitively.
+      window.__TR.detail[12].notes_generated = true;
+      var mListCalls = window.__calls.filter(function (c) { return c.cmd === "transcript_list"; }).length;
       el("tr-merge-next").click();
-      ok(!el("tr-merge-confirm").hidden && getComputedStyle(el("tr-merge-confirm")).display !== "none",
+      await waitFor(function () { return !el("tr-merge-confirm").hidden; });
+      ok(window.__calls.filter(function (c) { return c.cmd === "transcript_list"; }).length > mListCalls,
+         "TR merge: opening the confirm step re-reads the list from the host first");
+      ok(getComputedStyle(el("tr-merge-confirm")).display !== "none",
          "TR merge: clicking the button opens the confirm step (computed display)");
       var mcText = el("tr-merge-confirm").textContent;
       ok(/Easter Sunday \(restarted\)/.test(mcText), "TR merge: the confirm step names the transcript that will be merged in");
       ok(/0:30/.test(mcText), "TR merge: the confirm step states the 30-second gap");
-      ok(/notes/i.test(mcText) && /discard/i.test(mcText),
-         "TR merge: the confirm step warns that the merged-in transcript's notes will be discarded");
+      ok(/Its sermon notes will be discarded/.test(mcText),
+         "TR merge: notes saved after the list loaded are still warned about (fresh read, not the stale list)");
       ok(window.__calls.every(function (c) { return c.cmd !== "transcript_merge"; }),
          "TR merge: opening the confirm step merges nothing");
       el("tr-merge-cancel").click();
       ok(el("tr-merge-confirm").hidden && document.activeElement === el("tr-merge-next"),
          "TR merge: Cancel closes the confirm step and returns focus to the button");
-      // A host refusal is shown, and nothing changes.
-      window.__trMergeRefuse = true;
+      // With no notes reported, the step still says what WOULD happen (a degraded read reports none).
+      window.__TR.detail[12].notes_generated = false;
       el("tr-merge-next").click();
+      await waitFor(function () { return !el("tr-merge-confirm").hidden; });
+      ok(/If it has sermon notes, they will be discarded/.test(el("tr-merge-confirm").textContent),
+         "TR merge: with no notes reported, the confirm step still warns conditionally");
+      // A host refusal is shown, the list is re-read, and nothing changes.
+      window.__trMergeRefuse = true;
+      var mListBeforeRefuse = window.__calls.filter(function (c) { return c.cmd === "transcript_list"; }).length;
       el("tr-merge-go").click();
       await waitFor(function () { return !el("tr-merge-error").hidden; });
-      ok(/refused this merge/.test(el("tr-merge-error").textContent) && el("tr-merge-error").getAttribute("role") === "alert",
+      ok(/could not merge these transcripts/.test(el("tr-merge-error").textContent) && el("tr-merge-error").getAttribute("role") === "alert",
          "TR merge: a host refusal shows the host's fixed message in an alert");
+      await waitFor(function () { return window.__calls.filter(function (c) { return c.cmd === "transcript_list"; }).length > mListBeforeRefuse; });
+      ok(true, "TR merge: a refusal re-reads the list so a stale Merge button can update");
       ok(!!window.__TR.detail[12], "TR merge (setup): the refused merge left 12 in place");
       window.__trMergeRefuse = false;
       // The real merge: 11 gains 12's segment after a gap marker, and 12 leaves the list.
+      window.__TR.detail[12].notes_generated = true;
       el("tr-merge-go").click();
+      el("tr-merge-go").click(); // a double click must not send a second merge
       await waitFor(function () { return /He is risen indeed/.test(el("tr-detail-log").textContent); });
-      var mCall = window.__calls.filter(function (c) { return c.cmd === "transcript_merge"; }).pop();
+      var mCalls = window.__calls.filter(function (c) { return c.cmd === "transcript_merge"; });
+      var mCall = mCalls[mCalls.length - 1];
       ok(mCall && mCall.args.intoId === 11 && mCall.args.fromId === 12,
          "TR merge: confirming sends transcript_merge(into 11, from 12)");
+      ok(mCalls.length === 2, "TR merge: a double click sends one merge (one refused + one real = 2 calls, got " + mCalls.length + ")");
       ok(el("tr-merge-confirm").hidden && el("tr-merge-error").hidden, "TR merge: the confirm step closes after a merge");
       var mGapEl = el("tr-detail-log").querySelector(".tr-gap");
       ok(!!mGapEl && /0:30/.test(mGapEl.textContent) && mGapEl.getAttribute("role") === "separator",
@@ -9979,10 +10003,18 @@ DRIVER = r"""
       var mGapRow = mGapEl && mGapEl.closest(".tr-line");
       ok(!!mGapRow && mGapRow.dataset.segId === "1201",
          "TR merge: the gap marker sits on the first segment after the gap");
-      ok(mGapEl && mGapEl.getBoundingClientRect().width > mGapRow.querySelector(".tr-line-txt").getBoundingClientRect().width * 0.9,
-         "TR merge: the gap marker spans the row, above the text, not squeezed beside it");
-      ok(/1:00:30/.test(mGapRow.querySelector(".tr-line-t").textContent),
+      var mTs = mGapRow.querySelector(".tr-line-t"), mTxt = mGapRow.querySelector(".tr-line-txt");
+      ok(mGapEl.getBoundingClientRect().bottom <= mTxt.getBoundingClientRect().top + 1
+         && mGapEl.getBoundingClientRect().width > mTxt.getBoundingClientRect().width,
+         "TR merge: the gap marker is a full-width line above the text");
+      ok(Math.abs(mTs.getBoundingClientRect().top - mTxt.getBoundingClientRect().top) <= 4
+         && mTxt.getBoundingClientRect().left > mTs.getBoundingClientRect().right,
+         "TR merge: on a long gap row the timestamp and the text still sit side by side (Cody, review round 1)");
+      ok(/1:00:30/.test(mTs.textContent),
          "TR merge: the merged-in segment's timestamp is on the merged transcript's clock");
+      var mRow0 = window.__trRowFor(1101);
+      ok(Math.abs(window.__trOffsetAt(2) - (mRow0.getBoundingClientRect().height + mGapRow.getBoundingClientRect().height)) <= 1,
+         "TR merge: the virtualised log's height metric counts the gap row at its real, measured height");
       ok(el("tr-merge-next").hidden, "TR merge: with 12 gone, 11 has no next transcript to merge");
       await waitFor(function () { return !el("tr-list").querySelector('.tr-card[data-id="12"]'); });
       ok(!el("tr-list").querySelector('.tr-card[data-id="12"]'), "TR merge: the merged-in transcript leaves the list");

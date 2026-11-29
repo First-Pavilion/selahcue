@@ -180,12 +180,17 @@
     if (transcripts.length === 0) return;
     transcripts.forEach(function (t) { listEl.appendChild(trCard(t)); });
   }
+  var listLoadPromise = Promise.resolve();
+  // A fresh read even when one is already in flight: wait for it, then read again.
+  function reloadList() {
+    return listLoadPromise.then(loadList, loadList);
+  }
   function loadList() {
-    if (loading) return Promise.resolve();
+    if (loading) return listLoadPromise;
     loading = true;
     listEl.setAttribute("aria-busy", "true");
     errorEl.hidden = true;
-    return invoke("transcript_list")
+    return (listLoadPromise = invoke("transcript_list")
       .then(function (rows) {
         transcripts = Array.isArray(rows) ? rows : [];
         renderList();
@@ -200,7 +205,7 @@
         errorEl.hidden = false;
         loading = false;
         listEl.setAttribute("aria-busy", "false");
-      });
+      }));
   }
   if (retryBtn) retryBtn.addEventListener("click", loadList);
 
@@ -981,26 +986,46 @@
     if (mergeBox) mergeBox.hidden = true;
     if (mergeErr) { mergeErr.hidden = true; mergeErr.textContent = ""; }
   }
+  var mergeDetail = null; // the open transcript the merge controls were last built for
   function renderMergeControls(t) {
     closeMergeConfirm();
     if (notesPartialEl) notesPartialEl.hidden = !t.notes_partial;
+    mergeDetail = t;
+    syncMergeButton();
+  }
+  function syncMergeButton() {
+    var t = mergeDetail;
+    if (!t) return;
     var next = t.ended_at_ms != null ? nextTranscriptAfter(t) : null;
     mergeInto = next && next.ended_at_ms != null ? t : null;
     mergeFrom = mergeInto ? next : null;
     if (mergeBtn) mergeBtn.hidden = !mergeFrom;
   }
   if (mergeBtn) mergeBtn.addEventListener("click", function () {
-    if (!mergeFrom || !mergeInto) return;
+    if (!mergeFrom || !mergeInto || merging) return;
+    // Re-read the list so the notes warning reflects the store now, not when the list loaded
+    // (Shadow, review round 1). If B is no longer next (merged elsewhere, a new one started),
+    // the button updates instead of opening a confirm step for a merge that would be refused.
+    mergeBtn.disabled = true;
+    reloadList().then(function () {
+      mergeBtn.disabled = false;
+      syncMergeButton();
+      if (mergeFrom && mergeInto) openMergeConfirm();
+    });
+  });
+  function openMergeConfirm() {
     var gapMs = Math.max(0, mergeFrom.started_at_ms - mergeInto.ended_at_ms);
     var text = "\u201c" + (mergeFrom.label || "Untitled transcript") + "\u201d (" + fmtDate(mergeFrom.started_at_ms) +
       ") will be added to the end of this transcript, after a " + fmtDuration(0, gapMs) +
       " gap marker, and then removed from the list. This cannot be undone.";
-    if (mergeFrom.notes_generated) text += " Its sermon notes will be discarded; this transcript\u2019s notes are kept.";
+    text += mergeFrom.notes_generated
+      ? " Its sermon notes will be discarded; this transcript\u2019s notes are kept."
+      : " If it has sermon notes, they will be discarded; this transcript\u2019s notes are kept.";
     mergeText.textContent = text;
     mergeErr.hidden = true;
     mergeBox.hidden = false;
     mergeGo.focus();
-  });
+  }
   if (mergeCancel) mergeCancel.addEventListener("click", function () {
     closeMergeConfirm();
     if (mergeBtn) mergeBtn.focus();
@@ -1015,10 +1040,10 @@
         if (!r || !r.ok) {
           mergeErr.textContent = (r && r.message) || "The merge did not happen.";
           mergeErr.hidden = false;
-          return;
+          return reloadList().then(syncMergeButton);
         }
         closeMergeConfirm();
-        return loadList().then(function () {
+        return reloadList().then(function () {
           if (openId === intoId) { pendingAnnounce = "Transcripts merged."; openTranscript(intoId); }
           else liveEl.textContent = "Transcripts merged.";
         });

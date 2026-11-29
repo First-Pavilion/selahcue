@@ -478,6 +478,18 @@ pub fn load(db: &Database, transcript_id: i64) -> Result<TranscriptDetail> {
 }
 
 fn load_gaps(db: &Database, transcript_id: i64) -> Result<Vec<TranscriptGap>> {
+    // The operator opens the host's store read-only and never migrates it, so it can read a
+    // store written by an older host build, which has no `transcript_gap` table (schema < v27).
+    // That store has no merges, so "no table" is "no gaps", never an error that would stop
+    // every transcript from opening.
+    let has_table: bool = db.conn().query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'transcript_gap')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_table {
+        return Ok(Vec::new());
+    }
     let mut stmt = db.conn().prepare(
         "SELECT (SELECT s.id FROM transcript_segment s
                  WHERE s.transcript_id = g.transcript_id AND s.ord > g.after_ord
@@ -521,13 +533,15 @@ fn load_gaps(db: &Database, transcript_id: i64) -> Result<Vec<TranscriptGap>> {
 /// - B's detections (including any with no known segment) move to A.
 /// - B's sermon-note draft, if any, is deleted (an owner decision: A's draft is the one kept),
 ///   regardless of [`RetentionSettings::delete_cascade_to_notes`].
-/// - One [`TranscriptGap`] row records where listening was off and for how long.
+/// - One [`TranscriptGap`] row records where listening was off and for how long (none when B
+///   had no segments: there is no seam to mark).
 /// - A takes B's end time; A keeps its own label, plan and provider; B's row is deleted.
 ///
 /// Refused (`DataError::Refused`, nothing changed) when `into_id == from_id`, when either has not
 /// ended (still recording — the live writer would keep appending to a row that no longer
 /// exists), or when B is not the transcript immediately after A by start time (which also
-/// refuses merging the later one's predecessor into it). `NotFound` when either id is missing.
+/// refuses merging the later one's predecessor into it), or when shifting B's times would
+/// overflow. `NotFound` when either id is missing.
 /// Refusal messages are fixed literals and carry no transcript text (FR-082).
 pub fn merge(db: &Database, into_id: i64, from_id: i64, merged_at_ms: i64) -> Result<MergeOutcome> {
     if into_id == from_id {
@@ -535,7 +549,10 @@ pub fn merge(db: &Database, into_id: i64, from_id: i64, merged_at_ms: i64) -> Re
             "a transcript cannot be merged into itself".into(),
         ));
     }
-    let tx = db.conn().unchecked_transaction()?;
+    // IMMEDIATE: take the write lock before the reads, so the live writer committing a segment
+    // between this function's reads and its first write cannot make the upgrade fail with BUSY.
+    let tx =
+        rusqlite::Transaction::new_unchecked(db.conn(), rusqlite::TransactionBehavior::Immediate)?;
     let times = |id: i64| -> Result<(i64, Option<i64>)> {
         tx.query_row(
             "SELECT started_at, ended_at FROM transcript WHERE id = ?1",
@@ -580,6 +597,19 @@ pub fn merge(db: &Database, into_id: i64, from_id: i64, merged_at_ms: i64) -> Re
     )?;
     let ord_shift = a_max_ord + 1 - b_min_ord.unwrap_or(0);
     let time_shift = b_started - a_started;
+    // Segment times are client-supplied (`IngestTranscript`), so one can sit near the top of the
+    // range. SQLite does not fail on integer overflow, it stores a REAL, which `load` then cannot
+    // read: the merged transcript would never open again. Refuse before writing anything.
+    let b_max_time: Option<i64> = tx.query_row(
+        "SELECT MAX(MAX(start_ms), MAX(end_ms)) FROM transcript_segment WHERE transcript_id = ?1",
+        params![from_id],
+        |r| r.get(0),
+    )?;
+    if b_max_time.is_some_and(|t| t.checked_add(time_shift).is_none()) {
+        return Err(DataError::Refused(
+            "a segment time is out of range for merging".into(),
+        ));
+    }
     let moved_segments = tx.execute(
         "UPDATE transcript_segment
          SET transcript_id = ?1, ord = ord + ?3, start_ms = start_ms + ?4, end_ms = end_ms + ?4
@@ -595,21 +625,24 @@ pub fn merge(db: &Database, into_id: i64, from_id: i64, merged_at_ms: i64) -> Re
         params![from_id],
     )? > 0;
     let gap_ms = (b_started - a_ended).max(0);
-    tx.execute(
-        "INSERT INTO transcript_gap (transcript_id, after_ord, gap_ms, merged_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![into_id, a_max_ord, gap_ms, merged_at_ms],
-    )?;
+    // Only when something moved: an empty B adds no seam to mark, must not flag A's notes as
+    // partial, and would otherwise share `after_ord` with a later merge's marker.
+    if moved_segments > 0 {
+        tx.execute(
+            "INSERT INTO transcript_gap (transcript_id, after_ord, gap_ms, merged_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![into_id, a_max_ord, gap_ms, merged_at_ms],
+        )?;
+    }
     tx.execute(
         "UPDATE transcript SET ended_at = ?2 WHERE id = ?1",
         params![into_id, b_ended],
     )?;
     tx.execute("DELETE FROM transcript WHERE id = ?1", params![from_id])?;
     tx.commit()?;
-    if discarded_note {
-        // The discarded draft's text should not linger in the `-wal` sidecar (as in [`delete`]).
-        db.try_checkpoint_truncate();
-    }
+    // B's deleted label, and its discarded draft if any, should not linger in the `-wal`
+    // sidecar (FR-153; the same best-effort step as [`delete`]).
+    db.try_checkpoint_truncate();
     Ok(MergeOutcome {
         gap_ms,
         moved_segments: i64::try_from(moved_segments).unwrap_or(i64::MAX),

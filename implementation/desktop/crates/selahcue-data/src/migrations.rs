@@ -576,7 +576,8 @@ const MIGRATIONS: &[&str] = &[
     // v26 -> v27: TRANSCRIPT GAPS (17tnw2bm3y3). When listening stops mid-sermon and restarts, one
     // sermon is saved as two transcripts; `transcript_repo::merge` folds the later one into the
     // earlier one. Each merge records one row here: the merged-in segments start after `after_ord`
-    // in `transcript_id`, and listening was off for `gap_ms` between the two halves (the real
+    // in `transcript_id` (a merge that moves no segments records none), and listening was off
+    // for `gap_ms` between the two halves (the real
     // clock gap, never negative). The transcript view draws a gap marker there (FR-170), and
     // `merged_at` (caller-supplied epoch ms) tells the notes view that a draft generated before
     // that moment covers only part of the transcript. A fresh table, so an older database opens

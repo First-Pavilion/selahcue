@@ -3065,8 +3065,8 @@ async fn transcript_merge(
         })),
         Ok(None) => Ok(serde_json::json!({
             "ok": false, "error": "refused",
-            "message": "The host refused this merge. Only the transcript recorded right after \
-                this one can be merged into it, and neither may still be recording.",
+            "message": "The host could not merge these transcripts. Reload the list and try \
+                again.",
         })),
         Err(_) => Ok(serde_json::json!({
             "ok": false, "error": "storage_error",

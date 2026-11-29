@@ -9045,6 +9045,9 @@
    the first row after the gap (so the virtualised log's measured row height includes it), on
    its own full-width line above the timestamp and text. */
 .tr-line-has-gap { flex-wrap: wrap; }
+/* With wrapping on, a long text would take its own line under the timestamp; keep the two side
+   by side as on every other row (Cody, review round 1). */
+.tr-line-has-gap:not(.tr-line-corrected) .tr-line-txt { flex: 1 1 0; min-width: 0; }
 .tr-gap {
   flex: 0 0 100%;
   margin: 6px 0 4px;
