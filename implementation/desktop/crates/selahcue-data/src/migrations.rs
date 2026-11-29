@@ -573,6 +573,24 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (reference, translation)
     );
     "#,
+    // v26 -> v27: TRANSCRIPT GAPS (17tnw2bm3y3). When listening stops mid-sermon and restarts, one
+    // sermon is saved as two transcripts; `transcript_repo::merge` folds the later one into the
+    // earlier one. Each merge records one row here: the merged-in segments start after `after_ord`
+    // in `transcript_id`, and listening was off for `gap_ms` between the two halves (the real
+    // clock gap, never negative). The transcript view draws a gap marker there (FR-170), and
+    // `merged_at` (caller-supplied epoch ms) tells the notes view that a draft generated before
+    // that moment covers only part of the transcript. A fresh table, so an older database opens
+    // unchanged with no gaps; deleting the transcript removes its gaps.
+    r#"
+    CREATE TABLE transcript_gap (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        transcript_id INTEGER NOT NULL REFERENCES transcript(id) ON DELETE CASCADE,
+        after_ord     INTEGER NOT NULL,
+        gap_ms        INTEGER NOT NULL CHECK (gap_ms >= 0),
+        merged_at     INTEGER NOT NULL
+    );
+    CREATE INDEX idx_transcript_gap_transcript_id ON transcript_gap(transcript_id);
+    "#,
 ];
 
 /// The schema version this build expects (== `MIGRATIONS.len()`).

@@ -107,6 +107,34 @@ pub struct TranscriptDetail {
     pub segments: Vec<TranscriptSegment>,
     pub corrections: Vec<SegmentCorrection>,
     pub detections: Vec<DetectedReference>,
+    /// Where listening was off inside this transcript, one per [`merge`] that folded a later
+    /// transcript into it, in transcript order. Empty for a transcript that was never merged.
+    pub gaps: Vec<TranscriptGap>,
+}
+
+/// One place inside a merged transcript where listening was off (FR-170's gap marker).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptGap {
+    /// The first segment after the gap — the merged-in transcript's first segment. `None` when
+    /// the merged-in transcript had no segments, so there is nothing to place the marker before.
+    pub before_segment_id: Option<u64>,
+    /// How long listening was off: the merged-in transcript's start minus this transcript's end
+    /// at the time of the merge, floored at zero.
+    pub gap_ms: i64,
+    /// When the merge happened (caller-supplied epoch ms). A sermon-note draft generated before
+    /// this moment covers only the part of the transcript before the gap.
+    pub merged_at_ms: i64,
+}
+
+/// What [`merge`] did, for the caller's confirmation message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MergeOutcome {
+    /// The recorded gap (see [`TranscriptGap::gap_ms`]).
+    pub gap_ms: i64,
+    /// How many segments moved from the merged-in transcript.
+    pub moved_segments: i64,
+    /// Whether the merged-in transcript had a sermon-note draft, which the merge deleted.
+    pub discarded_note: bool,
 }
 
 /// Configurable retention + deletion-cascade policy (FR-153/FR-137). Persisted as a
@@ -433,6 +461,8 @@ pub fn load(db: &Database, transcript_id: i64) -> Result<TranscriptDetail> {
         });
     }
 
+    let gaps = load_gaps(db, transcript_id)?;
+
     Ok(TranscriptDetail {
         id: transcript_id,
         label,
@@ -443,6 +473,147 @@ pub fn load(db: &Database, transcript_id: i64) -> Result<TranscriptDetail> {
         segments,
         corrections,
         detections,
+        gaps,
+    })
+}
+
+fn load_gaps(db: &Database, transcript_id: i64) -> Result<Vec<TranscriptGap>> {
+    let mut stmt = db.conn().prepare(
+        "SELECT (SELECT s.id FROM transcript_segment s
+                 WHERE s.transcript_id = g.transcript_id AND s.ord > g.after_ord
+                 ORDER BY s.ord LIMIT 1),
+                g.gap_ms, g.merged_at
+         FROM transcript_gap g
+         WHERE g.transcript_id = ?1
+         ORDER BY g.after_ord, g.id",
+    )?;
+    let rows = stmt.query_map(params![transcript_id], |r| {
+        Ok((
+            r.get::<_, Option<i64>>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut gaps = Vec::new();
+    for row in rows {
+        let (before, gap_ms, merged_at_ms) = row?;
+        let before_segment_id = before
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| DataError::Corrupt("negative transcript_segment id in a gap".into()))?;
+        gaps.push(TranscriptGap {
+            before_segment_id,
+            gap_ms,
+            merged_at_ms,
+        });
+    }
+    Ok(gaps)
+}
+
+/// Fold transcript `from_id` (B) into transcript `into_id` (A): the repair for one sermon that
+/// was saved as two transcripts because listening stopped and restarted (17tnw2bm3y3).
+///
+/// In one transaction, so a failure at any step changes nothing:
+/// - B's segments move under A, KEEPING their row ids (an `UPDATE`, never a copy), so every
+///   correction and segment-linked detection follows its segment with no remapping. Their `ord`
+///   continues after A's high-water mark, and their session-relative times shift forward by the
+///   real clock distance between the two sessions' starts.
+/// - B's detections (including any with no known segment) move to A.
+/// - B's sermon-note draft, if any, is deleted (an owner decision: A's draft is the one kept),
+///   regardless of [`RetentionSettings::delete_cascade_to_notes`].
+/// - One [`TranscriptGap`] row records where listening was off and for how long.
+/// - A takes B's end time; A keeps its own label, plan and provider; B's row is deleted.
+///
+/// Refused (`DataError::Refused`, nothing changed) when `into_id == from_id`, when either has not
+/// ended (still recording — the live writer would keep appending to a row that no longer
+/// exists), or when B is not the transcript immediately after A by start time (which also
+/// refuses merging the later one's predecessor into it). `NotFound` when either id is missing.
+/// Refusal messages are fixed literals and carry no transcript text (FR-082).
+pub fn merge(db: &Database, into_id: i64, from_id: i64, merged_at_ms: i64) -> Result<MergeOutcome> {
+    if into_id == from_id {
+        return Err(DataError::Refused(
+            "a transcript cannot be merged into itself".into(),
+        ));
+    }
+    let tx = db.conn().unchecked_transaction()?;
+    let times = |id: i64| -> Result<(i64, Option<i64>)> {
+        tx.query_row(
+            "SELECT started_at, ended_at FROM transcript WHERE id = ?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => DataError::NotFound,
+            other => DataError::from(other),
+        })
+    };
+    let (a_started, a_ended) = times(into_id)?;
+    let (b_started, b_ended) = times(from_id)?;
+    let (Some(a_ended), Some(b_ended)) = (a_ended, b_ended) else {
+        return Err(DataError::Refused(
+            "a transcript that is still recording cannot be merged".into(),
+        ));
+    };
+    let next_id: Option<i64> = tx
+        .query_row(
+            "SELECT id FROM transcript WHERE (started_at, id) > (?1, ?2)
+             ORDER BY started_at, id LIMIT 1",
+            params![a_started, into_id],
+            |r| r.get(0),
+        )
+        .map(Some)
+        .or_else(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(other),
+        })?;
+    if next_id != Some(from_id) {
+        return Err(DataError::Refused(
+            "only the transcript immediately after this one can be merged into it".into(),
+        ));
+    }
+
+    let (a_max_ord, b_min_ord): (i64, Option<i64>) = tx.query_row(
+        "SELECT (SELECT COALESCE(MAX(ord), -1) FROM transcript_segment WHERE transcript_id = ?1),
+                (SELECT MIN(ord) FROM transcript_segment WHERE transcript_id = ?2)",
+        params![into_id, from_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let ord_shift = a_max_ord + 1 - b_min_ord.unwrap_or(0);
+    let time_shift = b_started - a_started;
+    let moved_segments = tx.execute(
+        "UPDATE transcript_segment
+         SET transcript_id = ?1, ord = ord + ?3, start_ms = start_ms + ?4, end_ms = end_ms + ?4
+         WHERE transcript_id = ?2",
+        params![into_id, from_id, ord_shift, time_shift],
+    )?;
+    tx.execute(
+        "UPDATE detection SET transcript_id = ?1 WHERE transcript_id = ?2",
+        params![into_id, from_id],
+    )?;
+    let discarded_note = tx.execute(
+        "DELETE FROM sermon_note WHERE transcript_id = ?1",
+        params![from_id],
+    )? > 0;
+    let gap_ms = (b_started - a_ended).max(0);
+    tx.execute(
+        "INSERT INTO transcript_gap (transcript_id, after_ord, gap_ms, merged_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![into_id, a_max_ord, gap_ms, merged_at_ms],
+    )?;
+    tx.execute(
+        "UPDATE transcript SET ended_at = ?2 WHERE id = ?1",
+        params![into_id, b_ended],
+    )?;
+    tx.execute("DELETE FROM transcript WHERE id = ?1", params![from_id])?;
+    tx.commit()?;
+    if discarded_note {
+        // The discarded draft's text should not linger in the `-wal` sidecar (as in [`delete`]).
+        db.try_checkpoint_truncate();
+    }
+    Ok(MergeOutcome {
+        gap_ms,
+        moved_segments: i64::try_from(moved_segments).unwrap_or(i64::MAX),
+        discarded_note,
     })
 }
 
