@@ -506,3 +506,31 @@ fn a_time_up_label_is_bounded_and_never_blank() {
     assert_eq!(TimeUpLabel::new("  Wrap up \u{7}").as_str(), "Wrap up");
     assert_eq!(TimeUpLabel::default().as_str(), "TIME UP");
 }
+
+/// The longest message is shrunk to fit: on the full-width timer-only screen it leaves the
+/// outer 4 % of each side exactly as the default TIME UP screen leaves it. Unfitted, 24 wide
+/// capitals at the design size run off both edges of the frame.
+#[test]
+fn the_longest_custom_message_is_fitted_inside_the_frame() {
+    let cur = slide("Sermon", &[]);
+    let mut sd = stage_at(StageTemplate::TimerOnly, 1920, 1080);
+    sd.update(Some(&cur), None, Some(&timed_up(900)));
+    let default_screen = sd.output().clone();
+    let long = timed_up(900).with_time_up(TimeUpMode::ShowMessage, widest_label());
+    sd.update(Some(&cur), None, Some(&long));
+    let long_screen = sd.output().clone();
+    assert!(
+        long_screen != default_screen,
+        "premise: the long message is drawn"
+    );
+    let margin = 1920 * 4 / 100;
+    for y in 0..1080 {
+        for x in (0..margin).chain(1920 - margin..1920) {
+            assert_eq!(
+                long_screen.pixel(x, y),
+                default_screen.pixel(x, y),
+                "the longest TIME UP message reaches the frame edge at ({x},{y})"
+            );
+        }
+    }
+}

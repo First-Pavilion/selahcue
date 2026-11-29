@@ -680,6 +680,20 @@ impl Backend {
             Backend::Local(s) => Ok(s.resume_timer()),
         }
     }
+    async fn timer_command(
+        &self,
+        command: selahcue_lan::protocol::Command,
+    ) -> Result<OperatorView, String> {
+        match self {
+            Backend::Remote(m) => m
+                .lock()
+                .await
+                .timer_command(command)
+                .await
+                .map_err(|e| e.to_string()),
+            Backend::Local(s) => Ok(s.timer_command(&command)),
+        }
+    }
     // --- Plan publish / hand-off (FR-006) and the plan lifecycle actions (FR-005) ---
     async fn publish_plan(&self) -> Result<OperatorView, String> {
         match self {
@@ -5266,6 +5280,19 @@ async fn pause_timer(state: State<'_, AppState>) -> Result<OperatorView, String>
 #[tauri::command]
 async fn resume_timer(state: State<'_, AppState>) -> Result<OperatorView, String> {
     state.backend.resume_timer().await
+}
+/// The timer-collection commands (W3: create / remove / select / rename / configure). One
+/// command for the five, taking the wire `Command` itself; anything that is not one of the
+/// five is refused here before it reaches a backend (`selahcue_app::is_timer_collection_command`).
+#[tauri::command]
+async fn timer_command(
+    command: selahcue_lan::protocol::Command,
+    state: State<'_, AppState>,
+) -> Result<OperatorView, String> {
+    if !selahcue_app::is_timer_collection_command(&command) {
+        return Err("not a timer command".to_string());
+    }
+    state.backend.timer_command(command).await
 }
 #[tauri::command]
 async fn add_item(
@@ -13177,6 +13204,7 @@ fn main() {
             adjust_timer,
             pause_timer,
             resume_timer,
+            timer_command,
             add_item,
             publish_plan,
             new_plan,

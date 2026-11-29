@@ -25,7 +25,9 @@ pub use controller::{
     ScreenRole, AUDIENCE_SCREENS, IDENTIFY_TTL, MAX_SAVED_THEMES, MAX_SCREENS, MAX_THEME_NAME_LEN,
 };
 pub use keymap::{CanonicalAction, KeyPress, Keymap};
-pub use operator::{ItemView, OperatorShell, OperatorView, RecallLists, RecallRefused};
+pub use operator::{
+    is_timer_collection_command, ItemView, OperatorShell, OperatorView, RecallLists, RecallRefused,
+};
 pub use scripture_recall_store::{
     FavouriteAdded, MemoryScriptureRecallStore, RecallEntry, ScriptureRecallStore,
 };

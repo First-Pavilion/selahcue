@@ -2150,6 +2150,17 @@ EXPECTED_MIN_CHECKS = 3166
 # retires its Merge, and clicking it sends nothing; reopening restores it (the old ok(true)
 # placeholder became the real assertion).
 EXPECTED_MIN_CHECKS = 3168
+# 3168 -> 3205 (W3 timers, 17tnw2bawu7 / 17tnw2bawvw): measured, 0 new FAIL. +37: the W3 block —
+# the panel is on screen (premise), the list and Add live in the Service Timer panel, Add via
+# pmPrompt (focus, one create_timer, trimmed, dialog closes, listed and selected, count), a
+# 41-character name refused, a second timer added unselected with a numbered name, select (sends
+# the id, moves the selection, a repeat sends nothing), rename (pre-filled, blank refused, sent),
+# TIME UP (three behaviours, pre-filled message, a 25-character message refused, configure sent),
+# the selected timer's own TIME UP words on the console readout, focus kept across a rebuild, Tab-
+# reachable named row buttons, remove via pmConfirm (Cancel focused, running warning, Cancel sends
+# nothing, confirm sends, selection moves), the 8-timer cap (aria-disabled but focusable, the
+# reason as its description, Add does nothing, 8 of 8, 7 re-enables) and no live-control command.
+EXPECTED_MIN_CHECKS = 3205
 
 
 def find_chrome():
@@ -3095,6 +3106,32 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
       // A stalled-but-connected host on Backend::Remote (Vera, PR #69 review round 2): the
       // promise NEVER settles, so only pmLibDelete's own client-side timeout can move the UI on.
       if (window.__viewHangOnce) { window.__viewHangOnce = false; return new Promise(function(){}); }
+      return Promise.resolve(JSON.parse(JSON.stringify(V)));
+    }
+    // W3 timers: a mirror of the host's bounded collection (selahcue-app/src/timers.rs) — the
+    // cap, stable never-reused ids, select-on-first-create and the five commands. A refusal
+    // returns the view unchanged, exactly as the host's Denied does through the shell's act().
+    if (cmd === "timer_command") {
+      var tcmd = args && args.command;
+      var tl = V.timers || (V.timers = []);
+      window.__timerNextId = window.__timerNextId || 1;
+      var tfind = function(id){ return tl.filter(function(t){ return t.id === id; })[0]; };
+      if (tcmd.cmd === "create_timer" && tl.length < 8) {
+        var nid = window.__timerNextId++;
+        tl.push({id:nid, name:tcmd.name || ("Timer " + nid), time_up_message:"TIME UP",
+          time_up_behaviour:"show_message", selected: tl.length === 0});
+      } else if (tcmd.cmd === "select_timer" && tfind(tcmd.timer_id)) {
+        tl.forEach(function(t){ t.selected = t.id === tcmd.timer_id; });
+      } else if (tcmd.cmd === "rename_timer" && tfind(tcmd.timer_id) && tcmd.name) {
+        tfind(tcmd.timer_id).name = tcmd.name;
+      } else if (tcmd.cmd === "configure_timer" && tfind(tcmd.timer_id)) {
+        tfind(tcmd.timer_id).time_up_message = tcmd.time_up_message || "TIME UP";
+        tfind(tcmd.timer_id).time_up_behaviour = tcmd.time_up_behaviour;
+      } else if (tcmd.cmd === "remove_timer" && tfind(tcmd.timer_id)) {
+        var wasSel = tfind(tcmd.timer_id).selected;
+        V.timers = tl = tl.filter(function(t){ return t.id !== tcmd.timer_id; });
+        if (wasSel && tl.length) tl[0].selected = true;
+      }
       return Promise.resolve(JSON.parse(JSON.stringify(V)));
     }
     // Service Plan builder (86ajxxuz9): plan mutations + content-link + scripture search.
@@ -19050,6 +19087,164 @@ DRIVER = r"""
            "BETA-7: POLICY_DENIED during activation keeps the activation-policy text exactly (got '" + el("account-status-error").textContent + "')");
         window.__acctView = null;
       } catch (e) { R.push("FAIL: BETA block threw " + e.message); }
+
+      // === W3 timers (17tnw2bawu7 / 17tnw2bawvw): up to 8 named timers, each with its own
+      // TIME UP, in the Service Timer panel. Every action goes through the one timer_command
+      // entry point and the console's own pmPrompt / pmConfirm dialogs. ===
+      try {
+        // The block before this one leaves Settings open: the panel must be on screen, or
+        // focus() on its rows is a silent no-op.
+        document.querySelector('.nav-item[data-surface="console"]').click();
+        el("rtab-timer").click();
+        el("seg-timer").click();
+        await waitFor(function(){ return el("timer-list").getClientRects().length > 0; }, 25);
+        ok(el("timer-list").getClientRects().length > 0, "W3-0 (premise): the Service Timer panel is on screen");
+        var w3Calls = function(){ return window.__calls.filter(function(c){ return c.cmd === "timer_command"; }); };
+        var w3Last = function(){ var c = w3Calls(); return c.length ? c[c.length - 1].args.command : null; };
+        var w3Ctrl = function(){ return window.__calls.filter(function(c){ return ["next","go_live","clear","blackout","select","start_timer","stop_timer"].indexOf(c.cmd) >= 0; }).length; };
+        var w3CtrlBefore = w3Ctrl();
+        var w3Prompt = function(){ return document.querySelector(".pm-confirm-back .pm-confirm[role=dialog]"); };
+        var w3Submit = function(v){
+          var inp = el("pm-prompt-input"); inp.value = v;
+          document.querySelector(".pm-confirm-back .pm-btn-primary").click();
+        };
+        var w3Row = function(id){ return el("timer-pick-" + id); };
+        window.__timerNextId = 1;
+        V.timers = [];
+        // Host-data changes are rendered directly (mirroring the next view poll) rather than
+        // waited for: the suite runs close to its virtual-time budget.
+        var w3Render = function(){ lastRendered = ""; render(JSON.parse(JSON.stringify(V))); };
+        w3Render();
+        ok(el("stab-timer").contains(el("timer-list")) && el("stab-timer").contains(el("timer-add")),
+           "W3-1: the timers list and Add control live in the Service Timer panel");
+        ok(el("timer-add").getAttribute("aria-disabled") === "false" && el("timer-add-reason").hidden,
+           "W3-2: with no timers the Add control is enabled and states no reason");
+
+        // Add: the console's pmPrompt, then exactly one create_timer with the typed name.
+        var w3N = w3Calls().length;
+        el("timer-add").click();
+        ok(!!w3Prompt() && el("pm-prompt-title").textContent === "Add timer",
+           "W3-3: Add opens the console's pmPrompt dialog (role=dialog) titled 'Add timer'");
+        ok(document.activeElement === el("pm-prompt-input"), "W3-4: the name field has focus in the Add dialog");
+        w3Submit("  Sermon  ");
+        await settleMicro(function(){ return !!w3Row(1); });
+        ok(w3Calls().length === w3N + 1 && JSON.stringify(w3Last()) === JSON.stringify({cmd:"create_timer", name:"Sermon"}),
+           "W3-5: Add sends ONE create_timer with the trimmed name (got " + JSON.stringify(w3Last()) + ")");
+        ok(!w3Prompt(), "W3-6: the dialog closes after Add");
+        ok(w3Row(1).querySelector(".timer-name").textContent === "Sermon" && w3Row(1).getAttribute("aria-pressed") === "true",
+           "W3-7: the new timer is listed by name and, as the only one, shown selected (aria-pressed)");
+        ok(el("timer-count").textContent === "1 of 8", "W3-8: the count states how many of the 8 are in use (got '" + el("timer-count").textContent + "')");
+
+        // A name over the 40-character limit is refused inside the dialog and nothing is sent.
+        w3N = w3Calls().length;
+        el("timer-add").click();
+        w3Submit("x".repeat(41));
+        ok(!!w3Prompt() && !el("pm-prompt-error").hidden && w3Calls().length === w3N,
+           "W3-9: a 41-character name is refused in the dialog (role=alert shown) and sends nothing");
+        document.querySelector(".pm-confirm-back .pm-btn-ghost").click();
+
+        // Second timer: not selected (creating never changes what the stage shows).
+        el("timer-add").click();
+        w3Submit("");
+        await settleMicro(function(){ return !!w3Row(2); });
+        ok(w3Row(2).getAttribute("aria-pressed") === "false" && w3Row(1).getAttribute("aria-pressed") === "true",
+           "W3-10: a second timer is added unselected; the first stays selected");
+        ok(w3Row(2).querySelector(".timer-name").textContent === "Timer 2", "W3-11: a blank name gets the host's numbered name");
+
+        // Select.
+        w3Row(2).click();
+        await settleMicro(function(){ return w3Row(2) && w3Row(2).getAttribute("aria-pressed") === "true"; });
+        ok(JSON.stringify(w3Last()) === JSON.stringify({cmd:"select_timer", timer_id:2}) && w3Row(1).getAttribute("aria-pressed") === "false",
+           "W3-12: clicking a timer sends select_timer with its id and the selection moves to it");
+        w3N = w3Calls().length;
+        w3Row(2).click();
+        ok(w3Calls().length === w3N, "W3-13: clicking the already-selected timer sends nothing");
+
+        // Rename: blank refused, then a real name.
+        el("timer-rename-2").click();
+        ok(!!w3Prompt() && el("pm-prompt-input").value === "Timer 2", "W3-14: Rename opens pmPrompt pre-filled with the current name");
+        w3N = w3Calls().length;
+        w3Submit("   ");
+        ok(!!w3Prompt() && !el("pm-prompt-error").hidden && w3Calls().length === w3N, "W3-15: a blank rename is refused in the dialog and sends nothing");
+        w3Submit("Announcements");
+        await settleMicro(function(){ return w3Row(2) && w3Row(2).querySelector(".timer-name").textContent === "Announcements"; });
+        ok(JSON.stringify(w3Last()) === JSON.stringify({cmd:"rename_timer", timer_id:2, name:"Announcements"}),
+           "W3-16: Rename sends rename_timer with the id and new name");
+
+        // TIME UP: message + behaviour radios; over-long message refused.
+        el("timer-timeup-2").click();
+        var w3Radios = document.querySelectorAll('.pm-confirm-back input[type=radio][name="timer-behaviour"]');
+        ok(w3Radios.length === 3 && document.querySelector('.pm-confirm-back input[value="show_message"]').checked,
+           "W3-17: the TIME UP dialog offers the three behaviours, the current one (show message) checked");
+        ok(el("pm-prompt-input").value === "TIME UP", "W3-18: the TIME UP dialog is pre-filled with the timer's own message");
+        document.querySelector('.pm-confirm-back input[value="count_over"]').click();
+        w3N = w3Calls().length;
+        w3Submit("y".repeat(25));
+        ok(!!w3Prompt() && !el("pm-prompt-error").hidden && w3Calls().length === w3N,
+           "W3-19: a 25-character TIME UP message is refused in the dialog (limit 24) and sends nothing");
+        w3Submit(" Wrap up now ");
+        await settleMicro(function(){ return !w3Prompt(); });
+        ok(JSON.stringify(w3Last()) === JSON.stringify({cmd:"configure_timer", timer_id:2, time_up_message:"Wrap up now", time_up_behaviour:"count_over"}),
+           "W3-20: Save sends configure_timer with the trimmed message and the chosen behaviour (got " + JSON.stringify(w3Last()) + ")");
+
+        // The selected timer's own TIME UP words drive the console readout.
+        V.timer = {remaining_secs:0, elapsed_secs:65, time_up:true, warn:false, running:true, total_secs:60};
+        V.timers.forEach(function(t){ if (t.id === 2) t.state = V.timer; });
+        w3Render();
+        ok(el("timer-big").textContent === "Wrap up now" && w3Row(2).querySelector(".timer-val").textContent === "Wrap up now",
+           "W3-21: at TIME UP the console readout and the row show the selected timer's own message");
+
+        // Focus survives a poll that rebuilds the list (WCAG 2.4.3).
+        w3Row(1).focus();
+        V.timers[0].name = "Sermon (main)";
+        w3Render();
+        ok(w3Row(1).querySelector(".timer-name").textContent === "Sermon (main)", "W3-22a: a renamed timer is redrawn from the host view");
+        ok(document.activeElement === w3Row(1), "W3-22: keyboard focus stays on the same timer when the list is rebuilt by a poll");
+        ok(["timer-pick-1","timer-rename-1","timer-timeup-1","timer-remove-1"].every(function(id){ return el(id).tagName === "BUTTON" && el(id).tabIndex === 0; }),
+           "W3-23: every row control is a native, Tab-reachable button");
+        ok(/Sermon \(main\)/.test(el("timer-rename-1").getAttribute("aria-label")) && /TIME UP/.test(el("timer-timeup-1").getAttribute("aria-label")),
+           "W3-24: the icon-only row controls carry accessible names that include the timer's name");
+
+        // Remove: pmConfirm, Cancel first and sends nothing; confirm sends remove_timer.
+        w3N = w3Calls().length;
+        el("timer-remove-2").click();
+        ok(confirmOpen() && document.activeElement && document.activeElement.textContent === "Cancel",
+           "W3-25: Remove opens the pmConfirm alertdialog with Cancel focused");
+        ok(/running/i.test(document.querySelector(".pm-confirm-back .pm-confirm-warn").textContent),
+           "W3-26: removing a running timer warns that it is running");
+        document.querySelector(".pm-confirm-back .pm-btn-ghost").click();
+        ok(!confirmOpen() && w3Calls().length === w3N && !!w3Row(2), "W3-27: Cancel removes nothing and sends nothing");
+        el("timer-remove-2").click();
+        confirmModal();
+        await settleMicro(function(){ return !w3Row(2); });
+        ok(JSON.stringify(w3Last()) === JSON.stringify({cmd:"remove_timer", timer_id:2}), "W3-28: confirming sends remove_timer with the id");
+        ok(w3Row(1).getAttribute("aria-pressed") === "true", "W3-29: removing the selected timer selects the remaining one");
+
+        // The cap: 8 timers disable Add (focusable, with the reason), and Add then does nothing.
+        V.timer = null;
+        V.timers = [];
+        for (var w3i = 1; w3i <= 8; w3i++) V.timers.push({id:100 + w3i, name:"T" + w3i, time_up_message:"TIME UP", time_up_behaviour:"show_message", selected: w3i === 1});
+        w3Render();
+        ok(el("timer-add").getAttribute("aria-disabled") === "true" && el("timer-add").tabIndex === 0,
+           "W3-30: at 8 timers Add is disabled (aria-disabled) but still keyboard-reachable");
+        ok(!el("timer-add-reason").hidden && /8 timers/.test(el("timer-add-reason").textContent) &&
+           el("timer-add").getAttribute("aria-describedby") === "timer-add-reason",
+           "W3-31: at the cap the reason is shown and is the Add control's description (got '" + el("timer-add-reason").textContent + "')");
+        w3N = w3Calls().length;
+        el("timer-add").click();
+        ok(!w3Prompt() && w3Calls().length === w3N, "W3-32: at the cap Add opens no dialog and sends nothing");
+        ok(el("timer-count").textContent === "8 of 8", "W3-33: the count reads 8 of 8");
+        // Positive control for the cap: one fewer re-enables Add.
+        V.timers.pop();
+        w3Render();
+        ok(el("timer-add").getAttribute("aria-disabled") === "false" && el("timer-add-reason").hidden,
+           "W3-34: with 7 timers Add is enabled again and the reason is gone");
+
+        ok(w3Ctrl() === w3CtrlBefore, "W3-35: no timer-list action sent a live-control command (go_live/next/clear/blackout/start/stop)");
+        V.timers = [];
+        V.timer = null;
+        w3Render();
+      } catch (e) { R.push("FAIL: W3 timers block threw " + e.message); }
 
     } catch(e){ R.push("FAIL: exception "+e.message+" @ "+(e.stack||"").split("\n")[1]); }
     el("__r").textContent = "RESULTS\n"+R.join("\n")+"\nDONE("+R.length+")";

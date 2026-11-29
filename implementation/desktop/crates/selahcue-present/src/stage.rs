@@ -913,13 +913,21 @@ fn text_width(text: &str, px: u32, track: i32) -> u32 {
         .clamp(0.0, CAP) as u32
 }
 
-/// The largest size at or below `px` at which `text` fits `max_w` by [`text_width`]'s estimate:
-/// how a long TIME UP message (up to [`MAX_TIME_UP_LABEL_CHARS`]) shrinks into its region
-/// instead of overflowing it. The default `TIME UP` fits every region at its design size, so it
-/// is drawn exactly as before.
+/// The largest size at or below `px` at which a custom TIME UP message (up to
+/// [`MAX_TIME_UP_LABEL_CHARS`]) fits `max_w`, so it shrinks into its region instead of running
+/// off it. The estimate is deliberately conservative, one full em per character plus tracking
+/// (the widest bold capitals are close to that), because [`text_width`]'s 0.6 em average is
+/// fine for sizing a chip but lets a run of wide capitals overflow. The default `TIME UP` is
+/// returned at its design size untouched: it is what the Design 2.0 frames measure, and the
+/// parity tests pin it.
 fn fit_px(text: &str, px: u32, max_w: u32, track: i32) -> u32 {
     let mut px = px.max(1);
-    while px > 1 && text_width(text, px, track) > max_w {
+    if text == DEFAULT_TIME_UP_LABEL {
+        return px;
+    }
+    let n = text.chars().count() as i64;
+    let wide = |px: u32| n.saturating_mul(i64::from(px) + i64::from(track));
+    while px > 1 && wide(px) > i64::from(max_w) {
         px -= 1;
     }
     px
