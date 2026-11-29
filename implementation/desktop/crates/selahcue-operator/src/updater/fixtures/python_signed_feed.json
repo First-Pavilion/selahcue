@@ -1,0 +1,6 @@
+{
+  "note": "TEST ONLY. Signed by a throwaway key generated once by scripts/installer_publication/update_feed.py.sign and then deleted; never trusted by any build. Pins the Python publisher and the Rust verifier to one wire format.",
+  "public_key_hex": "4a48ae162bc1a1ecfdb915d20d7fb5744116f64c6a99f24b5e821585ee2214d1",
+  "installer_text": "python-signed test installer\n",
+  "feed": "{\"format\":\"selahcue-update-feed/1\",\"key_id\":\"5ec3878b\",\"payload\":\"eyJjaGFubmVsIjoiYmV0YSIsIm1pbl92ZXJzaW9uIjoiMC4xLjAiLCJyZWxlYXNlX2lkIjoieGxhbmctZml4dHVyZSIsInNjaGVtYSI6MSwidGFyZ2V0cyI6eyJ1YnVudHUtMjQuMDQteDY0Ijp7ImZpbGVuYW1lIjoiU2VsYWhDdWUuZGViIiwic2hhMjU2IjoiMDEwMDdiNjZkY2I2NmQ0MWYwZjMxZDBiMDEzOTI2NjZkNDIzZTliYzdlNjY2ZWU5OGEyZjJjNjhhMzQ0ZDRmOSIsInNpemVfYnl0ZXMiOjI5LCJ1cmwiOiJodHRwczovL2Rvd25sb2Fkcy5zZWxhaGN1ZS5leGFtcGxlL1NlbGFoQ3VlLmRlYiJ9fSwidmVyc2lvbiI6IjAuMi4wIn0K\",\"signature\":\"7XwG25eMQDWfmMCH73/iP9+5mTn4hTUebiYQd7iY0sPkXijXQl3IaDBRdXrrbFXRM1InPqiekpmQ+EecEgHaAA==\"}\n"
+}

@@ -50,6 +50,49 @@ def artifacts(json_path: str) -> tuple[list[pathlib.Path], list[pathlib.Path]]:
     return libraries, executables
 
 
+def updater_dev_key(trust_rs: pathlib.Path) -> bytes:
+    """The DEVELOPMENT updater key (FR-155), parsed from the operator's updater/trust.rs.
+
+    Located from the licensing trust.rs path so the shell wrapper needs no second argument.
+    """
+    path = trust_rs.parents[2] / "selahcue-operator" / "src" / "updater" / "trust.rs"
+    if not path.is_file():
+        sys.exit(f"DEV KEY SCAN FAILED: cannot find {path} -- repoint this scan, never drop it")
+    m = re.search(
+        r"pub const DEV_UPDATE_PUBLIC_KEY:\s*\[u8;\s*PUBLIC_KEY_BYTES\]\s*=\s*\[(.*?)\];",
+        path.read_text(encoding="utf-8"),
+        re.S,
+    )
+    if not m:
+        sys.exit("DEV KEY SCAN FAILED: could not parse DEV_UPDATE_PUBLIC_KEY out of updater/trust.rs")
+    key = bytes(int(b, 16) for b in re.findall(r"0x([0-9a-fA-F]{2})", m.group(1)))
+    if len(key) != 32:
+        sys.exit(f"DEV KEY SCAN FAILED: parsed {len(key)} updater key bytes, expected 32")
+    return key
+
+
+def scan_updater_key(trust_rs: pathlib.Path, release_bins, debug_bins) -> None:
+    """The DEVELOPMENT updater key must be in the debug operator (positive control) and absent
+    from the release operator. Its private half is not a release credential, so a release build
+    that trusted it would accept updates nobody in owner custody signed (86ak0qmza)."""
+    key = updater_dev_key(trust_rs)
+    if not [p for p in debug_bins if key in p.read_bytes()]:
+        sys.exit(
+            "DEV KEY SCAN FAILED: the development UPDATER key was not found in the debug operator. "
+            "The scan is not working, so its 'release is clean' verdict proves nothing."
+        )
+    hits = [p for p in release_bins if key in p.read_bytes()]
+    if hits:
+        for p in hits:
+            print(f"  development updater key present in {p}", file=sys.stderr)
+        sys.exit(
+            "DEV KEY SCAN FAILED: the DEVELOPMENT updater key is present in a RELEASE operator. "
+            "A release build must trust only the owner's release updater keys. Something "
+            "re-enabled debug-assertions for release or removed the cfg gate in trusted_keys()."
+        )
+    print(f"== updater dev key scan: OK == (present in debug, absent from {len(release_bins)} release operator(s))")
+
+
 def main() -> None:
     trust_rs, release_json, debug_json = (pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3])
 
@@ -94,6 +137,9 @@ def main() -> None:
 
     if mode == "operator" and not carries(debug_bins):
         sys.exit("DEV KEY SCAN FAILED: the linked debug operator does not contain the development key")
+
+    if mode == "operator":
+        scan_updater_key(trust_rs, release_bins, debug_bins)
 
     release_artifacts = release_libs + release_bins if mode == "operator" else release_libs
     release_hits = carries(release_artifacts)

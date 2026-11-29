@@ -1621,17 +1621,24 @@
 
               <section class="pp-section" aria-labelledby="ab-updates-h">
                 <h2 id="ab-updates-h" class="pp-seclabel">UPDATES</h2>
-                <div class="set-row">
-                  <div>
-                    <p class="set-row-t">Update status</p>
-                    <p class="set-row-d">Checking for updates isn't available in this build yet.</p>
+                <!-- Signed updates (FR-155, 86ak0qmza). Driven by settings-about.js from the host's
+                     update_status / update_check / update_download / update_install commands.
+                     Operator console only: nothing here reaches an audience output. -->
+                <div class="set-row" id="ab-update-row" data-update-phase="unavailable">
+                  <div class="ab-update-main">
+                    <p class="set-row-t">Update status <span id="ab-update-devkey" class="pp-badge pp-badge-soon" hidden>DEVELOPMENT KEY</span></p>
+                    <p class="set-row-d" id="ab-update-msg" role="status" aria-live="polite">Checking for updates isn't available in this build.</p>
+                    <progress id="ab-update-progress" class="ab-update-progress" max="100" value="0" hidden aria-label="Update download progress"></progress>
+                    <p class="set-row-d ab-update-live" id="ab-update-live" role="note" hidden></p>
                   </div>
                   <div class="ab-update-actions">
-                    <span class="pp-badge pp-badge-soon">SOON</span>
+                    <span id="ab-update-badge" class="pp-badge pp-badge-neutral">UNAVAILABLE</span>
                     <button id="ab-check-update" class="pp-optin-btn set-inert" type="button" disabled aria-disabled="true">Check for updates</button>
+                    <button id="ab-download-update" class="pp-optin-btn" type="button" hidden>Download</button>
+                    <button id="ab-install-update" class="pp-optin-btn" type="button" hidden>Install update</button>
                   </div>
                 </div>
-                <p class="set-inert-note">Once available, updates will be signature-verified before they install and a downgrade below the minimum safe version will be refused.</p>
+                <p class="set-inert-note">An update installs only if its signature verifies against SelahCue's pinned key, its version is newer than this one, and it is not below the minimum safe version. Nothing downloads or installs while anything is live.</p>
               </section>
 
               <section class="pp-section" aria-labelledby="ab-licenses-h">
@@ -1934,8 +1941,8 @@
                 <div class="pp-banner pp-banner-ok" role="note">
                   <span class="pp-banner-ico" aria-hidden="true">🔒</span>
                   <div class="pp-banner-body">
-                    <p class="pp-banner-title">Once available, updates will be signature-verified with anti-rollback protection.</p>
-                    <p class="pp-banner-text">SelahCue will install an update only if its signature verifies and its version is newer than the one you have.</p>
+                    <p class="pp-banner-title">Updates are signature-verified with anti-rollback protection.</p>
+                    <p class="pp-banner-text">SelahCue installs an update only if its signature verifies and its version is newer than the one you have, and never while anything is live. Check for updates from About &amp; Licensing.</p>
                   </div>
                 </div>
                 <div class="set-row">
