@@ -25,7 +25,7 @@ pub const SECRET: &str = "SECRET-LIVE-TEXT-7f3a";
 /// wildcard, so adding a variant stops this file compiling until it has an index; bump this
 /// constant with it, and [`every_reply`] then refuses to build until the sample list has an entry
 /// for the new variant too.
-pub const VARIANT_COUNT: usize = 16;
+pub const VARIANT_COUNT: usize = 17;
 
 pub fn variant_index(m: &ServerMessage) -> usize {
     match m {
@@ -45,6 +45,7 @@ pub fn variant_index(m: &ServerMessage) -> usize {
         ServerMessage::AutosaveSlots { .. } => 13,
         ServerMessage::Error { .. } => 14,
         ServerMessage::ScriptureRecall { .. } => 15,
+        ServerMessage::TranscriptsMerged { .. } => 16,
     }
 }
 
@@ -170,6 +171,12 @@ pub fn every_reply(marker: &str) -> Vec<ServerMessage> {
         },
         ServerMessage::Error {
             message: format!("{marker}-error"),
+        },
+        ServerMessage::TranscriptsMerged {
+            transcript_id: 7,
+            gap_ms: 30_000,
+            moved_segments: 2,
+            discarded_note: true,
         },
         ServerMessage::ScriptureRecall {
             history: vec![ScriptureRecallView {
