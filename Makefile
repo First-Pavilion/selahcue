@@ -253,7 +253,7 @@ NDI_LOADER := DYLD_FALLBACK_LIBRARY_PATH="$(NDI_DIR)/lib" NDI_RUNTIME_DIR_V6="$(
 else ifeq ($(UNAME),Linux)
 NDI_LOADER := LD_LIBRARY_PATH="$(NDI_DIR)/lib/x86_64-linux-gnu" NDI_RUNTIME_DIR_V6="$(NDI_DIR)/lib/x86_64-linux-gnu"
 else
-NDI_LOADER :=
+NDI_LOADER := NDI_RUNTIME_DIR_V6="$(NDI_DIR)/lib/x64"
 endif
 
 # Auto-enable NDI for the dev run targets when the SDK has been vendored, so ONE `make run` brings

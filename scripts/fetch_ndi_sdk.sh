@@ -61,6 +61,8 @@ case "$OS" in
     src_lib="$(find "$SDK/lib" -name 'libndi.so*' | head -1)"
     [ -z "$src_lib" ] && { echo "ERROR: libndi.so not found under $SDK/lib"; exit 1; }
     cp -f "$src_lib" "$DEST/lib/x86_64-linux-gnu/libndi.so"
+    # grafton-ndi 3 dlopens the versioned soname, not the bare name.
+    ln -sf libndi.so "$DEST/lib/x86_64-linux-gnu/libndi.so.6"
     ;;
   windows)
     mkdir -p "$DEST/lib/x64"

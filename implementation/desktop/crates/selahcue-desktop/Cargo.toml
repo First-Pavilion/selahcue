@@ -40,10 +40,12 @@ default = ["encryption"]
 # NOT a member of the Makefile's `RELEASE_UNSAFE_FEATURES` registry (86akgrz3b).
 encryption = ["selahcue-data/encryption", "dep:keyring", "dep:argon2", "dep:getrandom", "dep:zeroize"]
 # NDI OUTPUT delivery (Screens page): broadcast a composed audience feed as an NDI source via
-# grafton-ndi (Apache-2.0; NDI SDK 6). OFF by default — the default build links no native NDI
-# runtime, so `make ci` stays native-free (mirrors selahcue-stt's whisper/capture gating). The
-# NDI *setup* (name/enable, persisted + surfaced) works in every build; only transmission needs
-# this feature + the NDI SDK/runtime installed. Build to broadcast: `cargo build -p
+# grafton-ndi (Apache-2.0 AND MIT; NDI SDK 6). OFF by default — the default build has no NDI
+# code, so `make ci` stays native-free (mirrors selahcue-stt's whisper/capture gating). Since
+# grafton-ndi 3 nothing is linked even with the feature on: the runtime library is loaded when
+# the first sender starts (see video_sink.rs `bundled_runtime`). The NDI *setup* (name/enable,
+# persisted + surfaced) works in every build; only transmission needs this feature + an NDI
+# runtime the loader can find. Build to broadcast: `cargo build -p
 # selahcue-desktop --features ndi`.
 #
 # LAUNCH_REACHABILITY: AUTO — auto-enabled by `make launch`'s `NDI ?= auto` whenever the SDK is
