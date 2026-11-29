@@ -534,7 +534,8 @@ fn validate_item(item: ItemDoc) -> Result<BundleItem, Invalid> {
             name: name.as_deref().and_then(normalize_media_name),
         }),
     };
-    if kind == ItemKind::Section && (owner.is_some() || item.planned_secs.is_some() || link.is_some())
+    if kind == ItemKind::Section
+        && (owner.is_some() || item.planned_secs.is_some() || link.is_some())
     {
         return Err(Invalid::Divider);
     }
@@ -718,14 +719,18 @@ pub fn write_bundle(
         name: plan.name.trim().to_string(),
         items,
     };
-    let manifest = serde_json::to_vec_pretty(&manifest).map_err(|_| invalid(Invalid::Manifest, None))?;
+    let manifest =
+        serde_json::to_vec_pretty(&manifest).map_err(|_| invalid(Invalid::Manifest, None))?;
     let plan_json = serde_json::to_vec_pretty(&doc).map_err(|_| invalid(Invalid::Plan, None))?;
     if plan_json.len() > MAX_BUNDLE_ENTRY_BYTES {
         return Err(BundleError::TooLarge {
             limit: MAX_BUNDLE_BYTES,
         });
     }
-    Ok(stored_zip(&[(MANIFEST_ENTRY, &manifest), (PLAN_ENTRY, &plan_json)]))
+    Ok(stored_zip(&[
+        (MANIFEST_ENTRY, &manifest),
+        (PLAN_ENTRY, &plan_json),
+    ]))
 }
 
 /// A minimal STORED ZIP (no compression, no extra fields, fixed 1980-01-01 timestamps), so the

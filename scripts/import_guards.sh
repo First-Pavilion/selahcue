@@ -64,6 +64,12 @@ TREE=$("$CARGO" tree --manifest-path "$DESKTOP/Cargo.toml" -p selahcue-import -e
 # linebender_resource_handle contain no `unsafe`; once_cell and smol_str use it only for their own
 # internal data-structure operations; their optional dependencies (serde_bytes, borsh, arbitrary,
 # parking_lot_core, critical-section, portable-atomic) are not enabled, so none is in the graph.
+#
+# Added with the plan bundle (FR-139, 86ak0qn15), whose manifest and plan are JSON: serde_json and
+# its two number formatters, itoa (integers) and zmij (floats). Reviewed 2026-11-29: pure parsing
+# and formatting over in-memory slices; none touches the network, the filesystem, the process or
+# the environment, and serde_json's optional std::io reader/writer is never called from this
+# crate (it reads a byte slice the FR-138 extractor already holds).
 ALLOWED=$(cat <<'EOF'
 adler2
 arrayvec
@@ -83,6 +89,7 @@ flate2
 font-types
 fontdb
 harfrust
+itoa
 jpeg-decoder
 libc
 libm
@@ -111,6 +118,7 @@ self_cell
 serde
 serde_core
 serde_derive
+serde_json
 simd-adler32
 skrifa
 slotmap
@@ -132,6 +140,7 @@ unicode-script
 unicode-segmentation
 yazi
 zeno
+zmij
 EOF
 )
 

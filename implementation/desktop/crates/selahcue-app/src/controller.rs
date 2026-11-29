@@ -1015,9 +1015,10 @@ pub fn plan_document_items(
             theme: it.theme.clone(),
             lyrics: (!it.stanzas.is_empty())
                 .then(|| selahcue_core::plan::stanzas_to_text(&it.stanzas)),
-            link: it.content.as_ref().map(|c| {
-                content_link_view(c, selahcue_core::plan::LinkResolution::Resolved)
-            }),
+            link: it
+                .content
+                .as_ref()
+                .map(|c| content_link_view(c, selahcue_core::plan::LinkResolution::Resolved)),
         })
         .collect()
 }

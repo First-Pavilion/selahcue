@@ -337,15 +337,27 @@ mod tests {
                 accepts: &["operator_state"],
                 call: |r| expect_operator_state(r).map(|_| ()),
             },
+            Branch {
+                name: "expect_ack",
+                expected_label: "ack or denied",
+                accepts: &["ack", "denied"],
+                call: |r| expect_ack(r).map(|_| ()),
+            },
+            Branch {
+                name: "expect_plan_document",
+                expected_label: "plan_document",
+                accepts: &["plan_document"],
+                call: |r| expect_plan_document(r).map(|_| ()),
+            },
         ]
     }
 
     #[test]
     fn the_matrix_covers_every_branch_and_every_reply_variant() {
-        // 14 `expect_*` functions; one sample reply per `ServerMessage` variant (the fixture
+        // 16 `expect_*` functions; one sample reply per `ServerMessage` variant (the fixture
         // refuses to build unless its list covers an exhaustive `match` over the enum, so a new
         // variant cannot slip past this matrix).
-        assert_eq!(branches().len(), 14, "one row per expect_* function");
+        assert_eq!(branches().len(), 16, "one row per expect_* function");
         let kinds: std::collections::BTreeSet<_> = every_reply(SECRET)
             .iter()
             .map(ServerMessage::kind)
@@ -406,8 +418,9 @@ mod tests {
             }
         }
         // Every (branch, variant) pair was either accepted or checked as an error: none skipped.
-        // (The accepted count is the sum of the rows' `accepts`: 1+1+1+2+1+1+2+2+2+1+1+1+2+1 = 19.)
-        assert_eq!(accepted_pairs, 19);
+        // (The accepted count is the sum of the rows' `accepts`:
+        // 1+1+1+2+1+1+2+2+2+1+1+1+2+1+2+1 = 22.)
+        assert_eq!(accepted_pairs, 22);
         assert_eq!(
             errors_checked + accepted_pairs,
             branches().len() * VARIANT_COUNT

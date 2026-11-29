@@ -2355,7 +2355,7 @@ fn the_publish_viewer_and_template_view_fields_have_a_pinned_wire_shape() {
 /// `match` in [`variant_index`]: adding a variant stops this file compiling until it has an arm;
 /// bump this with it, and [`every_server_message_with_marker`] then refuses to build until its
 /// sample list has an entry for the new variant too.
-const VARIANT_COUNT: usize = 17;
+const VARIANT_COUNT: usize = 18;
 
 fn variant_index(m: &ServerMessage) -> usize {
     match m {
@@ -2376,6 +2376,7 @@ fn variant_index(m: &ServerMessage) -> usize {
         ServerMessage::Error { .. } => 14,
         ServerMessage::ScriptureRecall { .. } => 15,
         ServerMessage::TranscriptsMerged { .. } => 16,
+        ServerMessage::PlanDocument { .. } => 17,
     }
 }
 
@@ -2486,6 +2487,18 @@ fn every_server_message_with_marker(marker: &str) -> Vec<ServerMessage> {
             gap_ms: 30_000,
             moved_segments: 2,
             discarded_note: true,
+        },
+        M::PlanDocument {
+            name: format!("{marker}-plan"),
+            items: vec![selahcue_lan::protocol::PlanDocumentItemView {
+                kind: "song".into(),
+                title: format!("{marker}-title"),
+                planned_secs: None,
+                owner: Some(format!("{marker}-owner")),
+                theme: None,
+                lyrics: Some(format!("{marker}-lyrics")),
+                link: None,
+            }],
         },
         M::ScriptureRecall {
             history: vec![ScriptureRecallView {

@@ -11,9 +11,9 @@ use crate::controller::LiveController;
 use crate::operator_reply as reply;
 use selahcue_lan::protocol::{
     AutosaveSlotView, Command, ContentLinkView, DetectionView, ImportItemView, OperatorStateView,
-    OutputHealthView, PlanDocumentItemView, PlanItemView, PlanSummaryView, PlanTemplateView, PublishStateView,
-    SavedThemeView, ScaleFit, ScreenThemeView, ScreenView, SessionHealthView, StorageHealthView,
-    TimerSnapshot, TranscriptSegmentView, ViewerView,
+    OutputHealthView, PlanDocumentItemView, PlanItemView, PlanSummaryView, PlanTemplateView,
+    PublishStateView, SavedThemeView, ScaleFit, ScreenThemeView, ScreenView, SessionHealthView,
+    StorageHealthView, TimerSnapshot, TranscriptSegmentView, ViewerView,
 };
 use selahcue_lan::Role;
 use selahcue_present::FrameBuffer;
@@ -191,9 +191,10 @@ fn next_import_id() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
-    nanos ^ NEXT
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        .rotate_left(48)
+    nanos
+        ^ NEXT
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .rotate_left(48)
 }
 
 /// Split `items` into [`Command::AppendPlanBundleItems`] commands, each of which serializes (in

@@ -262,7 +262,11 @@ fn an_overlapping_destination_never_binds_a_link_to_a_different_presentation() {
                 continue; // explicitly missing is allowed
             }
             let dst_uid = dst.0.iter().find(|x| x.0 == got).unwrap().1;
-            assert_eq!(dst_uid, src_uid, "{} bound to another presentation", s.title);
+            assert_eq!(
+                dst_uid, src_uid,
+                "{} bound to another presentation",
+                s.title
+            );
         }
     }
     // And the damaging case specifically: Communion is deck 3 on A, deck 3 on B is someone
@@ -420,7 +424,10 @@ fn version_zero_and_a_foreign_format_are_refused() {
         })
     ));
     let other = read(zip(&[
-        Entry::stored(MANIFEST_ENTRY, br#"{"format":"something.else","format_version":1}"#),
+        Entry::stored(
+            MANIFEST_ENTRY,
+            br#"{"format":"something.else","format_version":1}"#,
+        ),
         Entry::stored(PLAN_ENTRY, plan),
     ]));
     assert_eq!(other, Err(BundleError::WrongFormat));
@@ -437,7 +444,11 @@ fn every_truncation_of_a_real_bundle_is_refused_and_never_panics() {
     let mut cut = 0;
     while cut < full.len() {
         let r = read(full[..cut].to_vec());
-        assert!(r.is_err(), "a bundle cut at {cut} of {} was accepted", full.len());
+        assert!(
+            r.is_err(),
+            "a bundle cut at {cut} of {} was accepted",
+            full.len()
+        );
         cut += step;
     }
 }
@@ -445,7 +456,10 @@ fn every_truncation_of_a_real_bundle_is_refused_and_never_panics() {
 #[test]
 fn garbage_and_empty_files_are_not_bundles() {
     assert_eq!(read(Vec::new()), Err(BundleError::NotABundle));
-    assert_eq!(read(b"hello, this is a text file".to_vec()), Err(BundleError::NotABundle));
+    assert_eq!(
+        read(b"hello, this is a text file".to_vec()),
+        Err(BundleError::NotABundle)
+    );
 }
 
 fn valid_entries() -> Vec<Entry> {
@@ -497,8 +511,14 @@ fn malformed_plans_are_refused_naming_the_item_and_never_partially_returned() {
         (r#"{"kind":"hymn","title":"A"}"#, Invalid::Kind),
         (r#"{"kind":"song","title":"   "}"#, Invalid::Label),
         (r#"{"kind":"song","title":"A\u0007"}"#, Invalid::Label),
-        (r#"{"kind":"section","title":"S","owner":"Bob"}"#, Invalid::Divider),
-        (r#"{"kind":"section","title":"S","planned_secs":5}"#, Invalid::Divider),
+        (
+            r#"{"kind":"section","title":"S","owner":"Bob"}"#,
+            Invalid::Divider,
+        ),
+        (
+            r#"{"kind":"section","title":"S","planned_secs":5}"#,
+            Invalid::Divider,
+        ),
         (
             r#"{"kind":"scripture","title":"R","link":{"type":"scripture","reference":"Hezekiah 99"}}"#,
             Invalid::Reference,
@@ -523,7 +543,10 @@ fn malformed_plans_are_refused_naming_the_item_and_never_partially_returned() {
     // A manifest whose count disagrees with the plan.
     let err = read(zip(&[
         Entry::stored(MANIFEST_ENTRY, manifest_json(1, 3).as_bytes()),
-        Entry::stored(PLAN_ENTRY, br#"{"name":"P","items":[{"kind":"song","title":"A"}]}"#),
+        Entry::stored(
+            PLAN_ENTRY,
+            br#"{"name":"P","items":[{"kind":"song","title":"A"}]}"#,
+        ),
     ]))
     .unwrap_err();
     assert_eq!(
@@ -538,7 +561,8 @@ fn malformed_plans_are_refused_naming_the_item_and_never_partially_returned() {
 #[test]
 fn over_long_lyrics_are_refused_on_import_and_on_export() {
     let lyrics = "a".repeat(MAX_IMPORT_STANZA_BYTES + 1);
-    let plan = format!(r#"{{"name":"P","items":[{{"kind":"song","title":"S","lyrics":"{lyrics}"}}]}}"#);
+    let plan =
+        format!(r#"{{"name":"P","items":[{{"kind":"song","title":"S","lyrics":"{lyrics}"}}]}}"#);
     assert_eq!(
         read(zip(&[
             Entry::stored(MANIFEST_ENTRY, manifest_json(1, 1).as_bytes()),
@@ -612,7 +636,8 @@ fn an_over_size_bundle_is_refused_before_a_single_byte_is_read() {
 fn a_plan_entry_that_inflates_past_the_bundle_cap_is_refused_and_never_held() {
     // Pinned so a cap change cannot silently make this test vacuous: the generic reader would
     // admit this entry, so only the bundle's own budget can refuse it.
-    const _: () = assert!(MAX_BUNDLE_ENTRY_BYTES + 1 < selahcue_import::limits::MAX_ENTRY_INFLATED_BYTES);
+    const _: () =
+        assert!(MAX_BUNDLE_ENTRY_BYTES + 1 < selahcue_import::limits::MAX_ENTRY_INFLATED_BYTES);
     let over = MAX_BUNDLE_ENTRY_BYTES + 1;
     let bomb = |n: usize| {
         zip(&[
@@ -621,7 +646,10 @@ fn a_plan_entry_that_inflates_past_the_bundle_cap_is_refused_and_never_held() {
         ])
     };
     let bytes = bomb(over);
-    assert!((bytes.len() as u64) < MAX_BUNDLE_BYTES, "the FILE is small; only its output is big");
+    assert!(
+        (bytes.len() as u64) < MAX_BUNDLE_BYTES,
+        "the FILE is small; only its output is big"
+    );
     assert_eq!(
         read(bytes),
         Err(BundleError::Unsafe(RefusalReason::EntryTooLarge))
@@ -644,7 +672,10 @@ fn the_item_count_is_capped_at_the_plan_cap() {
         let items = vec![item; n].join(",");
         zip(&[
             Entry::stored(MANIFEST_ENTRY, manifest_json(1, n).as_bytes()),
-            Entry::stored(PLAN_ENTRY, format!(r#"{{"name":"P","items":[{items}]}}"#).as_bytes()),
+            Entry::stored(
+                PLAN_ENTRY,
+                format!(r#"{{"name":"P","items":[{items}]}}"#).as_bytes(),
+            ),
         ])
     };
     assert_eq!(
@@ -654,7 +685,10 @@ fn the_item_count_is_capped_at_the_plan_cap() {
         })
     );
     // Positive control: exactly the cap is accepted.
-    assert_eq!(read(build(MAX_BUNDLE_ITEMS)).unwrap().items.len(), MAX_BUNDLE_ITEMS);
+    assert_eq!(
+        read(build(MAX_BUNDLE_ITEMS)).unwrap().items.len(),
+        MAX_BUNDLE_ITEMS
+    );
 }
 
 #[test]
