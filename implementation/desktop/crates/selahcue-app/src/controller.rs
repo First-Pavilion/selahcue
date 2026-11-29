@@ -158,6 +158,10 @@ pub struct LiveController {
     /// replayed by `redo_plan`. Cleared whenever a fresh plan edit is recorded (a new edit
     /// invalidates the redo branch). Bounded by [`MAX_PLAN_UNDO`].
     plan_redo: Vec<ServicePlan>,
+    /// The ONE plan-bundle import in flight (FR-139), between `BeginPlanBundleImport` and
+    /// `CommitPlanBundleImport`. Never visible in the plan or the view; a new `Begin` replaces it
+    /// and any refused append discards it.
+    pending_bundle: Option<PendingBundleImport>,
     /// Monotonic revision of the plan DOCUMENT (FR-006 publish / hand-off). Bumped exactly
     /// where an undo snapshot is recorded — that block is already this file's single
     /// definition of "a plan edit really happened and really changed the plan", and deriving
@@ -968,6 +972,91 @@ fn content_link_view(
     }
 }
 
+/// A wire link as the plan stores it, or `None` when it must be refused: [`item_content_from_link`]
+/// plus the scripture rule. ONE definition for `SetItemContent` and the plan-bundle import
+/// (FR-139), so an imported link is held to exactly the rule an edited one is.
+fn link_content_for_plan(link: &ContentLinkView) -> Option<selahcue_core::plan::ItemContent> {
+    let mut c = item_content_from_link(link)?;
+    // A scripture link must reference a passage that parses (FR-026) — reject an unparseable
+    // ref rather than store a dangling link.
+    if let selahcue_core::plan::ItemContent::Scripture {
+        reference,
+        translation,
+        ..
+    } = &mut c
+    {
+        let parsed = selahcue_core::scripture::parse_one(reference).ok()?;
+        // Store the passage that EXISTS: a whole chapter becomes its explicit range and a range
+        // past the chapter's end is cut back to the real last verse, so the slide count the core
+        // derives from the reference is exact. A passage that already fits (or is not in the
+        // corpus — reported Missing, not rejected) still uses the parser's canonical spelling.
+        if let Some(fitted) = fitted_scripture_reference(reference, translation.as_deref()) {
+            *reference = fitted;
+            pin_fitted_translation(translation);
+        } else {
+            *reference = parsed.to_string();
+        }
+    }
+    Some(c)
+}
+
+/// The wire form of every item of `plan`, in order — [`ServerMessage::PlanDocument`]'s rows
+/// (FR-139 export). Links carry no `status`: this is the document, not a resolution report.
+pub fn plan_document_items(
+    plan: &ServicePlan,
+) -> Vec<selahcue_lan::protocol::PlanDocumentItemView> {
+    plan.items()
+        .iter()
+        .map(|it| selahcue_lan::protocol::PlanDocumentItemView {
+            kind: it.kind.as_tag().to_string(),
+            title: it.title.clone(),
+            planned_secs: it.planned_secs,
+            owner: it.owner.clone(),
+            theme: it.theme.clone(),
+            lyrics: (!it.stanzas.is_empty())
+                .then(|| selahcue_core::plan::stanzas_to_text(&it.stanzas)),
+            link: it.content.as_ref().map(|c| {
+                content_link_view(c, selahcue_core::plan::LinkResolution::Resolved)
+            }),
+        })
+        .collect()
+}
+
+/// Rebuild a plan from its document rows ([`ServerMessage::PlanDocument`]), for the operator's
+/// bundle export. `None` when a row cannot be represented (an unknown kind or malformed link),
+/// so an export never silently drops part of the plan.
+pub fn plan_from_document(
+    name: &str,
+    items: &[selahcue_lan::protocol::PlanDocumentItemView],
+) -> Option<ServicePlan> {
+    let mut plan = ServicePlan::new(name);
+    for item in items {
+        let kind = selahcue_core::plan::ItemKind::from_tag(&item.kind)?;
+        let id = plan.add_item(kind, item.title.clone());
+        plan.set_item_owner(id, item.owner.clone()).ok()?;
+        plan.set_item_planned_secs(id, item.planned_secs).ok()?;
+        plan.set_item_theme(id, item.theme.clone()).ok()?;
+        if let Some(text) = &item.lyrics {
+            plan.get_mut(id)?.stanzas = selahcue_core::plan::stanzas_from_text(text);
+        }
+        let content = match &item.link {
+            Some(l) => Some(item_content_from_link(l)?),
+            None => None,
+        };
+        plan.set_item_content(id, content).ok()?;
+    }
+    Some(plan)
+}
+
+/// A pending plan-bundle import (FR-139): items received so far, invisible until committed.
+/// Bounded: at most `total` items (itself at most `MAX_PLAN_ITEMS`), each validated on arrival.
+#[derive(Debug, Clone)]
+struct PendingBundleImport {
+    import_id: u64,
+    total: usize,
+    plan: ServicePlan,
+}
+
 /// Parse a wire [`ContentLinkView`] into a domain `ItemContent`, or `None` if it is
 /// malformed — an unknown `kind`, a blank/absent scripture reference, or a missing
 /// deck/media id. The `SetItemContent` handler rejects a `None` here (the plan is
@@ -1140,6 +1229,7 @@ impl LiveController {
             plan_dirty: plan_fitted,
             plan_undo: Vec::new(),
             plan_redo: Vec::new(),
+            pending_bundle: None,
             plan_revision: 0,
             published_revision: None,
             published_plan: None,
@@ -2983,6 +3073,12 @@ impl LiveController {
             | Command::DiscardSermonNoteRegeneration { .. }
             // Merging saved transcripts (17tnw2bm3y3) edits the same separate durable store.
             | Command::MergeTranscripts { .. }
+            // The plan bundle's export and the first two steps of its import change nothing
+            // visible: the pending import is not part of the session or the plan until Commit,
+            // which falls through to the arm below like every other plan replacement.
+            | Command::ExportPlan
+            | Command::BeginPlanBundleImport { .. }
+            | Command::AppendPlanBundleItems { .. }
             | Command::DismissDetection { .. } => {}
             _ => {
                 self.state_dirty = true;
@@ -3912,6 +4008,20 @@ impl LiveController {
                 None => ControllerReply::Deny(DenyReason::BadRequest),
             },
             Command::ImportPlan { name, items } => self.import_plan(name, items),
+            // The plan bundle (FR-139).
+            Command::ExportPlan => ControllerReply::Message(ServerMessage::PlanDocument {
+                name: self.plan.name.clone(),
+                items: plan_document_items(&self.plan),
+            }),
+            Command::BeginPlanBundleImport {
+                import_id,
+                name,
+                total,
+            } => self.begin_bundle_import(*import_id, name, *total),
+            Command::AppendPlanBundleItems { import_id, items } => {
+                self.append_bundle_items(*import_id, items)
+            }
+            Command::CommitPlanBundleImport { import_id } => self.commit_bundle_import(*import_id),
 
             // Item Undo (86ajy0hxg): thin wire wrappers over the existing whole-plan undo
             // history, previously reachable only from the local Tauri operator shell
@@ -4121,6 +4231,7 @@ impl LiveController {
                 | Command::TemplatePlan { .. }
                 | Command::DuplicatePlan { .. }
                 | Command::ImportPlan { .. }
+                | Command::CommitPlanBundleImport { .. }
         )
     }
 
@@ -4273,37 +4384,10 @@ impl LiveController {
         };
         let content = match link {
             None => None,
-            Some(l) => {
-                let Some(mut c) = item_content_from_link(l) else {
-                    return ControllerReply::Deny(DenyReason::BadRequest);
-                };
-                // A scripture link must reference a passage that parses (FR-026) —
-                // reject an unparseable ref rather than store a dangling link.
-                if let selahcue_core::plan::ItemContent::Scripture {
-                    reference,
-                    translation,
-                    ..
-                } = &mut c
-                {
-                    let Ok(parsed) = selahcue_core::scripture::parse_one(reference) else {
-                        return ControllerReply::Deny(DenyReason::BadRequest);
-                    };
-                    // Store the passage that EXISTS: a whole chapter becomes its explicit range
-                    // and a range past the chapter's end is cut back to the real last verse, so
-                    // the slide count the core derives from the reference is exact. A passage
-                    // that already fits (or is not in the corpus — reported Missing, not
-                    // rejected) still uses the parser's canonical spelling.
-                    if let Some(fitted) =
-                        fitted_scripture_reference(reference, translation.as_deref())
-                    {
-                        *reference = fitted;
-                        pin_fitted_translation(translation);
-                    } else {
-                        *reference = parsed.to_string();
-                    }
-                }
-                Some(c)
-            }
+            Some(l) => match link_content_for_plan(l) {
+                Some(c) => Some(c),
+                None => return ControllerReply::Deny(DenyReason::BadRequest),
+            },
         };
         // Propagated, not dropped: a divider refuses a content link, and silently acking a
         // refused edit would leave the operator believing the link had been made.
@@ -4526,6 +4610,106 @@ impl LiveController {
         ControllerReply::Ack
     }
 
+    /// Open a plan-bundle import (FR-139). Replaces any earlier pending one; changes nothing
+    /// visible.
+    fn begin_bundle_import(&mut self, import_id: u64, name: &str, total: u32) -> ControllerReply {
+        self.pending_bundle = None;
+        let Some(name) = valid_plan_label(name) else {
+            return ControllerReply::Deny(DenyReason::BadRequest);
+        };
+        let Ok(total) = usize::try_from(total) else {
+            return ControllerReply::Deny(DenyReason::BadRequest);
+        };
+        if total > selahcue_core::plan::MAX_PLAN_ITEMS {
+            return ControllerReply::Deny(DenyReason::BadRequest);
+        }
+        self.pending_bundle = Some(PendingBundleImport {
+            import_id,
+            total,
+            plan: ServicePlan::new(name),
+        });
+        ControllerReply::Ack
+    }
+
+    /// Validate and append items to the pending import. Any refusal discards the pending import
+    /// whole, so a partly received bundle can never be committed.
+    fn append_bundle_items(
+        &mut self,
+        import_id: u64,
+        items: &[selahcue_lan::protocol::PlanDocumentItemView],
+    ) -> ControllerReply {
+        let Some(mut pending) = self.pending_bundle.take() else {
+            return ControllerReply::Deny(DenyReason::BadRequest);
+        };
+        if pending.import_id != import_id {
+            return ControllerReply::Deny(DenyReason::BadRequest);
+        }
+        for item in items {
+            if pending.plan.len() >= pending.total
+                || self.add_bundle_item(&mut pending.plan, item).is_none()
+            {
+                return ControllerReply::Deny(DenyReason::BadRequest);
+            }
+        }
+        self.pending_bundle = Some(pending);
+        ControllerReply::Ack
+    }
+
+    /// One imported row, held to the rules each field's own edit command applies.
+    fn add_bundle_item(
+        &self,
+        plan: &mut ServicePlan,
+        item: &selahcue_lan::protocol::PlanDocumentItemView,
+    ) -> Option<()> {
+        let kind = selahcue_core::plan::ItemKind::from_tag(&item.kind)?;
+        let title = valid_plan_label(&item.title)?;
+        let owner = match item.owner.as_deref().map(str::trim) {
+            Some(o) if !o.is_empty() => Some(valid_plan_label(o)?.to_string()),
+            _ => None,
+        };
+        let stanzas = match &item.lyrics {
+            Some(t) if t.len() > selahcue_core::plan::MAX_IMPORT_STANZA_BYTES => return None,
+            Some(t) => selahcue_core::plan::stanzas_from_text(t),
+            None => Vec::new(),
+        };
+        // A theme this host does not have is dropped (the item uses the global theme), never a
+        // reason to refuse the whole plan: themes are per-install and not part of the bundle.
+        let theme = item
+            .theme
+            .as_deref()
+            .filter(|t| plan_label_ok(t) && self.resolve_theme(t).is_some())
+            .map(str::to_string);
+        let content = match &item.link {
+            Some(l) => Some(link_content_for_plan(l)?),
+            None => None,
+        };
+        let id = plan.add_item(kind, title);
+        plan.set_item_owner(id, owner).ok()?;
+        plan.set_item_planned_secs(id, item.planned_secs).ok()?;
+        plan.set_item_theme(id, theme).ok()?;
+        plan.get_mut(id)?.stanzas = stanzas;
+        plan.set_item_content(id, content).ok()?;
+        Some(())
+    }
+
+    /// Install the pending import whole, or refuse with nothing changed.
+    fn commit_bundle_import(&mut self, import_id: u64) -> ControllerReply {
+        let Some(pending) = self.pending_bundle.take() else {
+            return ControllerReply::Deny(DenyReason::BadRequest);
+        };
+        if pending.import_id != import_id || pending.plan.len() != pending.total {
+            return ControllerReply::Deny(DenyReason::BadRequest);
+        }
+        self.install_plan(pending.plan);
+        ControllerReply::Ack
+    }
+
+    /// Whether a bundle import is pending, and how many items it holds — a read-only test seam
+    /// for the "nothing is visible until Commit" and "a refusal discards it" guarantees.
+    pub fn pending_bundle_items(&self) -> Option<usize> {
+        self.pending_bundle.as_ref().map(|p| p.plan.len())
+    }
+
     /// The plan's publish / hand-off state for the operator view (FR-006).
     ///
     /// `changed` reports whether the plan DIFFERS from the published baseline, not merely
@@ -4564,6 +4748,10 @@ impl LiveController {
 /// checks one predicate instead of three that drift apart.
 fn valid_plan_label(name: &str) -> Option<&str> {
     selahcue_core::plan::plan_label_valid(name).then(|| name.trim())
+}
+
+fn plan_label_ok(name: &str) -> bool {
+    valid_plan_label(name).is_some()
 }
 
 /// Build a [`ControlServer`](selahcue_lan::ControlServer) handler that drives a

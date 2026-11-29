@@ -199,6 +199,26 @@ pub(crate) fn expect_ack_or_denied(reply: ServerMessage) -> Result<(), Transport
     }
 }
 
+/// An Ack (`true`) or a Denied (`false`) — for a multi-step command sequence that must stop at
+/// the first refusal (the plan-bundle import, FR-139).
+pub(crate) fn expect_ack(reply: ServerMessage) -> Result<bool, TransportError> {
+    match reply {
+        ServerMessage::Ack { .. } => Ok(true),
+        ServerMessage::Denied { .. } => Ok(false),
+        other => Err(unexpected_reply("ack or denied", other)),
+    }
+}
+
+/// The whole plan document (FR-139 export).
+pub(crate) fn expect_plan_document(
+    reply: ServerMessage,
+) -> Result<(String, Vec<selahcue_lan::protocol::PlanDocumentItemView>), TransportError> {
+    match reply {
+        ServerMessage::PlanDocument { name, items } => Ok((name, items)),
+        other => Err(unexpected_reply("plan_document", other)),
+    }
+}
+
 pub(crate) fn expect_operator_state(
     reply: ServerMessage,
 ) -> Result<OperatorStateView, TransportError> {

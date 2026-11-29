@@ -20,11 +20,15 @@ pub mod transcript_sink;
 
 pub use autosave_store::{AutosaveSlotSummary, AutosaveStore, NullAutosaveStore};
 pub use controller::{
-    ControllerReply, ControllerSnapshot, CrashDecision, LiveController, Screen, ScreenRegistry,
-    ScreenRole, AUDIENCE_SCREENS, IDENTIFY_TTL, MAX_SAVED_THEMES, MAX_SCREENS, MAX_THEME_NAME_LEN,
+    plan_document_items, plan_from_document, ControllerReply, ControllerSnapshot, CrashDecision,
+    LiveController, Screen, ScreenRegistry, ScreenRole, AUDIENCE_SCREENS, IDENTIFY_TTL,
+    MAX_SAVED_THEMES, MAX_SCREENS, MAX_THEME_NAME_LEN,
 };
 pub use keymap::{CanonicalAction, KeyPress, Keymap};
-pub use operator::{ItemView, OperatorShell, OperatorView, RecallLists, RecallRefused};
+pub use operator::{
+    bundle_import_chunks, BundleImportRefused, ItemView, OperatorShell, OperatorView, RecallLists,
+    RecallRefused,
+};
 pub use scripture_recall_store::{
     FavouriteAdded, MemoryScriptureRecallStore, RecallEntry, ScriptureRecallStore,
 };
