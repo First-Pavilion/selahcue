@@ -437,6 +437,18 @@ pub enum Command {
     /// consistency, even though discarding cannot itself alter accepted content, because
     /// the whole regenerate lifecycle is one operator-console-only feature.
     DiscardSermonNoteRegeneration { transcript_id: i64 },
+    /// Fold saved transcript `from_transcript_id` into `into_transcript_id` (17tnw2bm3y3): the
+    /// repair for one sermon saved as two transcripts because listening stopped and restarted.
+    /// `from` must be the transcript immediately after `into` by start time, and neither may
+    /// still be recording. The merged-in transcript is deleted and its sermon-note draft, if any,
+    /// is discarded; `into` keeps its own label, plan and draft (see
+    /// `selahcue_data::transcript_repo::merge`). Reply: [`ServerMessage::TranscriptsMerged`];
+    /// [`ServerMessage::Denied`] with [`DenyReason::BadRequest`] when the desktop refuses it
+    /// (nothing changed). Requires [`crate::rbac::Permission::EditTranscripts`] — Operator only.
+    MergeTranscripts {
+        into_transcript_id: i64,
+        from_transcript_id: i64,
+    },
     /// Approve a queued scripture detection by id (R4): stage its verse in Preview (the
     /// operator Goes Live when ready — detections never auto-display, FR-115) and remove
     /// it from the queue. Requires `SearchScripture` (stages scripture).
@@ -874,6 +886,16 @@ pub enum ServerMessage {
     },
     /// A protocol-level or transport-level error not tied to a single request.
     Error { message: String },
+    /// Reply to [`Command::MergeTranscripts`] (17tnw2bm3y3): the merge happened. `transcript_id`
+    /// is the surviving transcript; `gap_ms` is how long listening was off between the two halves;
+    /// `discarded_note` says the merged-in transcript's sermon-note draft was deleted. Ids and
+    /// counts only, never transcript text (FR-082).
+    TranscriptsMerged {
+        transcript_id: i64,
+        gap_ms: i64,
+        moved_segments: i64,
+        discarded_note: bool,
+    },
 }
 
 impl ServerMessage {
@@ -902,6 +924,7 @@ impl ServerMessage {
             ServerMessage::AutosaveSlots { .. } => "autosave_slots",
             ServerMessage::ScriptureRecall { .. } => "scripture_recall",
             ServerMessage::Error { .. } => "error",
+            ServerMessage::TranscriptsMerged { .. } => "transcripts_merged",
         }
     }
 }
