@@ -72,11 +72,6 @@ fn make_sink(_name: &str, _w: u32, _h: u32, _fps: u16) -> Option<Box<dyn VideoSi
     None
 }
 
-/// The real NDI backend (grafton-ndi 3.x → NDI SDK 6). Compiled ONLY under `--features ndi`,
-/// so the default build never references the native runtime. grafton-ndi 3 loads the NDI
-/// runtime dynamically when [`Ndi::new`] runs (executable directory, then
-/// `NDI_RUNTIME_DIR_V6`, then the platform loader path), so a missing runtime is a `None`
-/// here — NDI stays off — rather than a launch failure.
 /// Where a packaged app keeps its own NDI runtime, relative to the running executable's
 /// directory, on `os` (`std::env::consts::OS`). `None` where nothing is bundled (Linux ships
 /// without NDI, and dev builds in `target/` have no bundle).
@@ -97,6 +92,11 @@ fn bundled_runtime(exe_dir: &std::path::Path, os: &str) -> Option<std::path::Pat
     }
 }
 
+/// The real NDI backend (grafton-ndi 3.x → NDI SDK 6). Compiled ONLY under `--features ndi`,
+/// so the default build never references the native runtime. The runtime library is loaded
+/// when the first sender starts — the packaged app's bundled copy by absolute path, otherwise
+/// grafton-ndi's default search — so a missing runtime is a logged `None` here (NDI stays
+/// off) rather than a launch failure.
 #[cfg(feature = "ndi")]
 mod ndi_backend {
     use super::VideoSink;
@@ -119,7 +119,15 @@ mod ndi_backend {
                 let dir = exe.parent()?;
                 super::bundled_runtime(dir, std::env::consts::OS)
             })
-            .and_then(|path| path.canonicalize().ok())
+            // macOS needs the `..` resolved; on Windows the path is already absolute, and
+            // `canonicalize` would add a `\\?\` verbatim prefix the loader need not handle.
+            .and_then(|path| {
+                if cfg!(windows) {
+                    Some(path)
+                } else {
+                    path.canonicalize().ok()
+                }
+            })
             .filter(|path| path.is_file());
         match bundled {
             Some(path) => Runtime::select(&RuntimeOptions::new().library_path(path))?.initialize(),
