@@ -2157,6 +2157,9 @@ EXPECTED_MIN_CHECKS = 3168
 # rendered, a refused bundle opens nothing), Export in the Plan Summary (sent, reported, a failure
 # is an alert), and the deck-0 card wording with its deleted-deck control.
 EXPECTED_MIN_CHECKS = 3182
+# 3182 -> 3183 (86ak0qn15 review round 1): +1, the preview says a theme the host lacks is not
+# kept (the host drops it), never that it "falls back".
+EXPECTED_MIN_CHECKS = 3183
 
 
 def find_chrome():
@@ -13545,7 +13548,7 @@ DRIVER = r"""
         name: "Christmas Eve", item_count: 3, kinds: [["slide_group", 1], ["song", 1], ["media", 1]],
         decks: [{ item: 1, title: "Nativity slides", label: "Nativity", in_library: false }],
         media_not_carried: [{ item: 3, title: "Countdown", name: "countdown.mp4" }],
-        themed_items: 0, format_version: 1, app_version: "0.1.0" } };
+        themed_items: 2, format_version: 1, app_version: "0.1.0" } };
       window.__bundlePreviewReply = BUNDLE_PREVIEW;
       var bcBefore = plCalls("confirm_plan_bundle").length;
       el("plan-empty-bundle").click();
@@ -13558,6 +13561,9 @@ DRIVER = r"""
          "FR-139: a presentation the library lacks is named as 'not in this library', never as deleted or removed");
       ok(/countdown\.mp4/.test(bText) && /not carried/.test(bText),
          "FR-139: media the bundle does not carry is listed by name, so the relink is explicit, never a silent broken item");
+      ok(/2 items name its own theme/.test(bText) && /isn't in this library is not kept/.test(bText) &&
+         /use the default theme/.test(bText) && !/falls back/.test(bText),
+         "FR-139 (review): a theme the host lacks is said to be NOT KEPT (the host drops it), never to 'fall back'");
       ok(/3 items/.test(bText) && el("pm-prompt-input").value === "Christmas Eve",
          "FR-139: the preview says what will be created, with the bundle's own name prefilled");
       ok(plCalls("confirm_plan_bundle").length === bcBefore,

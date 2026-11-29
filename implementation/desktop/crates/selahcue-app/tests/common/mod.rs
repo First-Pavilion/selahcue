@@ -181,6 +181,9 @@ pub fn every_reply(marker: &str) -> Vec<ServerMessage> {
         },
         ServerMessage::PlanDocument {
             name: format!("{marker}-plan"),
+            revision: 3,
+            total: 1,
+            from: 0,
             items: vec![selahcue_lan::protocol::PlanDocumentItemView {
                 kind: "song".into(),
                 title: format!("{marker}-title"),

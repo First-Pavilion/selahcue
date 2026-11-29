@@ -1005,22 +1005,153 @@ fn link_content_for_plan(link: &ContentLinkView) -> Option<selahcue_core::plan::
 pub fn plan_document_items(
     plan: &ServicePlan,
 ) -> Vec<selahcue_lan::protocol::PlanDocumentItemView> {
-    plan.items()
-        .iter()
-        .map(|it| selahcue_lan::protocol::PlanDocumentItemView {
-            kind: it.kind.as_tag().to_string(),
-            title: it.title.clone(),
-            planned_secs: it.planned_secs,
-            owner: it.owner.clone(),
-            theme: it.theme.clone(),
-            lyrics: (!it.stanzas.is_empty())
-                .then(|| selahcue_core::plan::stanzas_to_text(&it.stanzas)),
-            link: it
-                .content
-                .as_ref()
-                .map(|c| content_link_view(c, selahcue_core::plan::LinkResolution::Resolved)),
+    plan.items().iter().map(plan_document_item).collect()
+}
+
+fn plan_document_item(
+    it: &selahcue_core::plan::PlanItem,
+) -> selahcue_lan::protocol::PlanDocumentItemView {
+    selahcue_lan::protocol::PlanDocumentItemView {
+        kind: it.kind.as_tag().to_string(),
+        title: it.title.clone(),
+        planned_secs: it.planned_secs,
+        owner: it.owner.clone(),
+        theme: it.theme.clone(),
+        lyrics: (!it.stanzas.is_empty()).then(|| selahcue_core::plan::stanzas_to_text(&it.stanzas)),
+        link: it
+            .content
+            .as_ref()
+            .map(|c| content_link_view(c, selahcue_core::plan::LinkResolution::Resolved)),
+    }
+}
+
+/// One page of `plan`'s document from item `from` ([`ServerMessage::PlanDocument`], FR-139):
+/// as many items as keep the whole serialized message within `cap` bytes. `None` when `from` is
+/// past the end, or the item at `from` alone does not fit (the export cannot be sent, so it is
+/// refused rather than sent over the cap). An empty plan is one empty page.
+///
+/// Only the items on the page are serialized, so reading a page costs that page, not the plan.
+pub fn plan_document_page(
+    plan: &ServicePlan,
+    revision: u64,
+    from: u32,
+    cap: usize,
+) -> Option<ServerMessage> {
+    use selahcue_lan::protocol::to_json;
+    let total = u32::try_from(plan.len()).ok()?;
+    if from > total {
+        return None;
+    }
+    let mut page = ServerMessage::PlanDocument {
+        name: plan.name.clone(),
+        revision,
+        total,
+        from,
+        items: Vec::new(),
+    };
+    let mut len = to_json(&page).ok()?.len();
+    let mut items = Vec::new();
+    for it in plan.items().iter().skip(from as usize) {
+        let row = plan_document_item(it);
+        // `[a,b]`: every row after the first adds a comma.
+        let row_len = to_json(&row).ok()?.len() + usize::from(!items.is_empty());
+        if len + row_len > cap {
+            break;
+        }
+        len += row_len;
+        items.push(row);
+    }
+    if items.is_empty() && from < total {
+        return None;
+    }
+    if let ServerMessage::PlanDocument { items: slot, .. } = &mut page {
+        *slot = items;
+    }
+    // Belt to the arithmetic above: measure the real frame.
+    (to_json(&page).ok()?.len() <= cap).then_some(page)
+}
+
+/// Why a paged plan export (FR-139) could not be reassembled. Never carries plan content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanExportError {
+    /// The plan changed between two pages (its name, revision or length moved).
+    Changed,
+    /// A page that does not continue the export (wrong start, no progress, too many items),
+    /// or a plan over [`selahcue_core::plan::MAX_PLAN_ITEMS`].
+    Malformed,
+    /// The host refused a page (an item too large for one frame).
+    Refused,
+}
+
+impl std::fmt::Display for PlanExportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            PlanExportError::Changed => {
+                "the plan changed while it was being exported. Export it again"
+            }
+            PlanExportError::Malformed => "the host sent a plan that could not be read",
+            PlanExportError::Refused => "the plan has an item too large to export",
         })
-        .collect()
+    }
+}
+
+/// Reassembles the pages of a [`Command::ExportPlan`] export into one plan document. Bounded:
+/// at most [`selahcue_core::plan::MAX_PLAN_ITEMS`] items, and every accepted page of a non-empty
+/// plan must add at least one, so a client asks for at most that many pages.
+#[derive(Debug, Default)]
+pub struct PlanDocumentPages {
+    header: Option<(String, u64, u32)>,
+    items: Vec<selahcue_lan::protocol::PlanDocumentItemView>,
+}
+
+impl PlanDocumentPages {
+    /// The `from` to ask for next, or `None` once the whole document is held.
+    pub fn next_from(&self) -> Option<u32> {
+        let held = u32::try_from(self.items.len()).ok()?;
+        match &self.header {
+            None => Some(0),
+            Some((_, _, total)) if held < *total => Some(held),
+            Some(_) => None,
+        }
+    }
+
+    /// Take one page. On any error the export is over (the caller starts again from scratch).
+    pub fn accept(&mut self, page: ServerMessage) -> Result<(), PlanExportError> {
+        let expected = self.next_from().ok_or(PlanExportError::Malformed)?;
+        let ServerMessage::PlanDocument {
+            name,
+            revision,
+            total,
+            from,
+            items,
+        } = page
+        else {
+            return Err(PlanExportError::Malformed);
+        };
+        if total as usize > selahcue_core::plan::MAX_PLAN_ITEMS || from != expected {
+            return Err(PlanExportError::Malformed);
+        }
+        match &self.header {
+            None => self.header = Some((name, revision, total)),
+            Some((n, r, t)) if *n == name && *r == revision && *t == total => {}
+            Some(_) => return Err(PlanExportError::Changed),
+        }
+        let held = self.items.len() + items.len();
+        if (items.is_empty() && total > 0) || held > total as usize {
+            return Err(PlanExportError::Malformed);
+        }
+        self.items.extend(items);
+        Ok(())
+    }
+
+    /// The whole document `(name, items)`, once [`next_from`](Self::next_from) is `None`.
+    pub fn finish(self) -> Option<(String, Vec<selahcue_lan::protocol::PlanDocumentItemView>)> {
+        if self.next_from().is_some() {
+            return None;
+        }
+        let (name, _, _) = self.header?;
+        Some((name, self.items))
+    }
 }
 
 /// Rebuild a plan from its document rows ([`ServerMessage::PlanDocument`]), for the operator's
@@ -3077,7 +3208,7 @@ impl LiveController {
             // The plan bundle's export and the first two steps of its import change nothing
             // visible: the pending import is not part of the session or the plan until Commit,
             // which falls through to the arm below like every other plan replacement.
-            | Command::ExportPlan
+            | Command::ExportPlan { .. }
             | Command::BeginPlanBundleImport { .. }
             | Command::AppendPlanBundleItems { .. }
             | Command::DismissDetection { .. } => {}
@@ -4010,10 +4141,15 @@ impl LiveController {
             },
             Command::ImportPlan { name, items } => self.import_plan(name, items),
             // The plan bundle (FR-139).
-            Command::ExportPlan => ControllerReply::Message(ServerMessage::PlanDocument {
-                name: self.plan.name.clone(),
-                items: plan_document_items(&self.plan),
-            }),
+            Command::ExportPlan { from } => match plan_document_page(
+                &self.plan,
+                self.plan_revision,
+                *from,
+                selahcue_lan::protocol::MAX_PLAN_DOCUMENT_PAGE_BYTES,
+            ) {
+                Some(page) => ControllerReply::Message(page),
+                None => ControllerReply::Deny(DenyReason::BadRequest),
+            },
             Command::BeginPlanBundleImport {
                 import_id,
                 name,

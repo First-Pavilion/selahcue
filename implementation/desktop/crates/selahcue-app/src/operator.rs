@@ -462,12 +462,21 @@ impl OperatorShell {
     }
 
     /// The whole plan document for a plan-bundle export (FR-139): `(name, items)`. Read-only.
-    pub fn export_plan(&self) -> Option<(String, Vec<PlanDocumentItemView>)> {
-        self.with(|c| match c.apply(&Command::ExportPlan) {
-            crate::ControllerReply::Message(
-                selahcue_lan::protocol::ServerMessage::PlanDocument { name, items },
-            ) => Some((name, items)),
-            _ => None,
+    ///
+    /// Read page by page, exactly as a remote operator reads it, under ONE controller lock (so
+    /// no page can come from a different plan).
+    pub fn export_plan(
+        &self,
+    ) -> Result<(String, Vec<PlanDocumentItemView>), crate::PlanExportError> {
+        self.with(|c| {
+            let mut pages = crate::PlanDocumentPages::default();
+            while let Some(from) = pages.next_from() {
+                match c.apply(&Command::ExportPlan { from }) {
+                    crate::ControllerReply::Message(page) => pages.accept(page)?,
+                    _ => return Err(crate::PlanExportError::Refused),
+                }
+            }
+            pages.finish().ok_or(crate::PlanExportError::Malformed)
         })
     }
 
@@ -1391,11 +1400,29 @@ impl RemoteOperator {
         self.act(Command::DuplicatePlan { name: name.into() }).await
     }
 
-    /// The host's whole plan document for a plan-bundle export (FR-139).
+    /// The host's whole plan document for a plan-bundle export (FR-139), read in pages
+    /// ([`Command::ExportPlan`]) of at most one frame each, so no reply exceeds the control
+    /// link's cap however long the plan is. `Ok(Err(_))` is an export that cannot complete (the
+    /// plan changed between pages, or the host refused one); `Err(_)` is a transport failure.
     pub async fn export_plan(
         &mut self,
-    ) -> Result<(String, Vec<PlanDocumentItemView>), selahcue_lan::TransportError> {
-        reply::expect_plan_document(self.client.command(Command::ExportPlan).await?)
+    ) -> Result<
+        Result<(String, Vec<PlanDocumentItemView>), crate::PlanExportError>,
+        selahcue_lan::TransportError,
+    > {
+        let mut pages = crate::PlanDocumentPages::default();
+        while let Some(from) = pages.next_from() {
+            let Some(page) = reply::expect_plan_document(
+                self.client.command(Command::ExportPlan { from }).await?,
+            )?
+            else {
+                return Ok(Err(crate::PlanExportError::Refused));
+            };
+            if let Err(e) = pages.accept(page) {
+                return Ok(Err(e));
+            }
+        }
+        Ok(pages.finish().ok_or(crate::PlanExportError::Malformed))
     }
 
     /// Install a bound plan bundle (FR-139) on the host as the plan, whole.

@@ -745,7 +745,7 @@ fn plan_edit_cmds() -> Vec<Command> {
         Command::Resume,
         Command::StartClean,
         // The plan bundle (FR-139): export hands out the whole document, import replaces it.
-        Command::ExportPlan,
+        Command::ExportPlan { from: 0 },
         Command::BeginPlanBundleImport {
             import_id: 1,
             name: "Imported".into(),

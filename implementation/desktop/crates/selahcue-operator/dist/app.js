@@ -10657,8 +10657,11 @@
               const t = document.createElement("p");
               t.className = "plan-import-kinds";
               t.id = "plan-bundle-themes";
-              t.textContent = p.themed_items + (p.themed_items === 1 ? " item uses" : " items use") +
-                " its own theme; a theme this machine doesn't have falls back to the default.";
+              // The host DROPS an override naming a theme it does not hold (86ak0qn15 review):
+              // the item uses the default and the setting is gone, so "falls back" (which
+              // suggests it comes back once the theme is installed) would be untrue.
+              t.textContent = p.themed_items + (p.themed_items === 1 ? " item names" : " items name") +
+                " its own theme. A theme that isn't in this library is not kept: those items use the default theme.";
               extra.appendChild(t);
             }
           },

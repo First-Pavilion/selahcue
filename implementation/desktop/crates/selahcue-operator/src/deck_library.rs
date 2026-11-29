@@ -21,7 +21,7 @@
 
 use crate::deck_workspace::deck_image_paths;
 use selahcue_core::deck_ref::{
-    export_deck_link, import_deck_link, DeckLinkMatch, DeckUid, LocalDeck, PortableDeckLink,
+    import_deck_link, DeckLinkMatch, DeckUid, LocalDeck, PortableDeckLink,
 };
 use selahcue_core::plan::ItemContent;
 use selahcue_data::deck_repo::MAX_DECK_NUMBER;
@@ -591,8 +591,14 @@ impl DeckLibrary {
 
     /// A deck link as it may leave this machine: this library's identity for the deck, never its
     /// local number ([`export_deck_link`]). `None` for anything but a deck link.
+    ///
+    /// Test-only since the FR-139 review: the export composes the same two pieces
+    /// ([`uid_of`](Self::uid_of) copied out under the lock, then [`export_deck_link`] with no
+    /// lock held, `plan_bundle_io::ExportIdentities`), and a test there pins that composition
+    /// to this function deck by deck.
+    #[cfg(test)]
     pub fn export_link(&self, content: &ItemContent) -> Option<PortableDeckLink> {
-        export_deck_link(content, |id| self.uid_of(DeckId(id)))
+        selahcue_core::deck_ref::export_deck_link(content, |id| self.uid_of(DeckId(id)))
     }
 
     /// Bind a deck link that arrived from another machine to THIS library: the saved deck with the

@@ -209,12 +209,14 @@ pub(crate) fn expect_ack(reply: ServerMessage) -> Result<bool, TransportError> {
     }
 }
 
-/// The whole plan document (FR-139 export).
+/// One page of the plan document (FR-139 export), kept whole for `PlanDocumentPages`, or
+/// `None` when the host refused the page.
 pub(crate) fn expect_plan_document(
     reply: ServerMessage,
-) -> Result<(String, Vec<selahcue_lan::protocol::PlanDocumentItemView>), TransportError> {
+) -> Result<Option<ServerMessage>, TransportError> {
     match reply {
-        ServerMessage::PlanDocument { name, items } => Ok((name, items)),
+        page @ ServerMessage::PlanDocument { .. } => Ok(Some(page)),
+        ServerMessage::Denied { .. } => Ok(None),
         other => Err(unexpected_reply("plan_document", other)),
     }
 }
@@ -346,7 +348,7 @@ mod tests {
             Branch {
                 name: "expect_plan_document",
                 expected_label: "plan_document",
-                accepts: &["plan_document"],
+                accepts: &["plan_document", "denied"],
                 call: |r| expect_plan_document(r).map(|_| ()),
             },
         ]
@@ -419,8 +421,8 @@ mod tests {
         }
         // Every (branch, variant) pair was either accepted or checked as an error: none skipped.
         // (The accepted count is the sum of the rows' `accepts`:
-        // 1+1+1+2+1+1+2+2+2+1+1+1+2+1+2+1 = 22.)
-        assert_eq!(accepted_pairs, 22);
+        // 1+1+1+2+1+1+2+2+2+1+1+1+2+1+2+2 = 23; expect_plan_document takes a refused page too.)
+        assert_eq!(accepted_pairs, 23);
         assert_eq!(
             errors_checked + accepted_pairs,
             branches().len() * VARIANT_COUNT

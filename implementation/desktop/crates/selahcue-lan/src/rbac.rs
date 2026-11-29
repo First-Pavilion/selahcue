@@ -224,7 +224,7 @@ pub fn required_permission(cmd: &Command) -> Permission {
         // The plan bundle (FR-139). Importing replaces the plan, exactly like ImportPlan. EXPORT
         // edits nothing but hands out the whole document (lyrics included) as a portable file,
         // which is a plan-lifecycle action and not a monitoring read, so it is the same tier.
-        | Command::ExportPlan
+        | Command::ExportPlan { .. }
         | Command::BeginPlanBundleImport { .. }
         | Command::AppendPlanBundleItems { .. }
         | Command::CommitPlanBundleImport { .. }

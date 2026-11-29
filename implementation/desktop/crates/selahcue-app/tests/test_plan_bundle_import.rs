@@ -7,6 +7,7 @@
 
 use selahcue_app::{
     bundle_import_chunks, plan_document_items, plan_from_document, ControllerReply, LiveController,
+    PlanDocumentPages, PlanExportError,
 };
 use selahcue_core::deck_ref::{DeckLinkMatch, PortableDeckLink};
 use selahcue_core::plan::{
@@ -29,11 +30,34 @@ fn ack(c: &mut LiveController, cmd: Command) -> bool {
     matches!(c.apply(&cmd), ControllerReply::Ack)
 }
 
-fn export_doc(c: &mut LiveController) -> (String, Vec<PlanDocumentItemView>) {
-    match c.apply(&Command::ExportPlan) {
-        ControllerReply::Message(ServerMessage::PlanDocument { name, items }) => (name, items),
-        _ => panic!("ExportPlan must reply with the plan document"),
+/// Export page by page, as an operator does, asserting every page fits one frame. Returns the
+/// document and the number of pages it took.
+fn export_paged(c: &mut LiveController) -> ((String, Vec<PlanDocumentItemView>), usize) {
+    let mut pages = PlanDocumentPages::default();
+    let mut n = 0;
+    while let Some(from) = pages.next_from() {
+        let page = match c.apply(&Command::ExportPlan { from }) {
+            ControllerReply::Message(m @ ServerMessage::PlanDocument { .. }) => m,
+            _ => panic!("ExportPlan must reply with a plan document page"),
+        };
+        let frame = selahcue_lan::protocol::to_json(&page).unwrap();
+        assert!(
+            frame.len() <= FRAME_CAP,
+            "an export page is {} bytes, over the frame cap",
+            frame.len()
+        );
+        pages.accept(page).unwrap();
+        n += 1;
+        assert!(
+            n <= MAX_PLAN_ITEMS,
+            "an export must make progress on every page"
+        );
     }
+    (pages.finish().unwrap(), n)
+}
+
+fn export_doc(c: &mut LiveController) -> (String, Vec<PlanDocumentItemView>) {
+    export_paged(c).0
 }
 
 /// No presentation is in any library here: every deck link binds as missing.
@@ -379,4 +403,124 @@ fn an_item_too_large_for_one_frame_cannot_be_sent_at_all() {
         bundle_import_chunks(1, items, 1000).is_none(),
         "an item that alone exceeds the cap must refuse the send, not truncate"
     );
+}
+
+/// A full-size plan: `MAX_PLAN_ITEMS` songs, each with lyrics at the per-item cap.
+fn full_plan() -> ServicePlan {
+    let mut p = ServicePlan::new("Conference week");
+    let line = "Great is thy faithfulness morning by morning new mercies I see\n";
+    let mut lyrics = line.repeat(MAX_IMPORT_STANZA_BYTES / line.len());
+    lyrics.truncate(MAX_IMPORT_STANZA_BYTES - 1);
+    for i in 0..MAX_PLAN_ITEMS {
+        let s = p.add_item(ItemKind::Song, format!("Hymn {i}"));
+        p.set_item_owner(s, Some("Worship team".into())).unwrap();
+        p.get_mut(s).unwrap().stanzas = stanzas_from_text(&lyrics);
+    }
+    p
+}
+
+#[test]
+fn a_500_item_plan_with_full_lyrics_exports_in_pages_that_each_fit_one_frame() {
+    let plan = full_plan();
+    let whole = plan_document_items(&plan);
+    let whole_len: usize = whole
+        .iter()
+        .map(|r| selahcue_lan::protocol::to_json(r).unwrap().len())
+        .sum();
+    assert!(
+        whole_len > 60 * FRAME_CAP,
+        "premise: the document is many frames long ({whole_len} bytes)"
+    );
+    let mut c = controller(plan);
+    let ((name, items), pages) = export_paged(&mut c);
+    assert_eq!(name, "Conference week");
+    assert_eq!(items.len(), MAX_PLAN_ITEMS);
+    assert_eq!(
+        items, whole,
+        "the pages reassemble the document exactly, in order"
+    );
+    assert!(
+        pages >= whole_len / FRAME_CAP,
+        "it really was paged ({pages} pages)"
+    );
+}
+
+#[test]
+fn an_empty_plan_exports_as_one_empty_page() {
+    let mut c = controller(ServicePlan::new("Blank"));
+    let ((name, items), pages) = export_paged(&mut c);
+    assert_eq!((name.as_str(), items.len(), pages), ("Blank", 0, 1));
+}
+
+#[test]
+fn an_export_whose_plan_changes_between_pages_is_refused_not_spliced() {
+    let mut c = controller(full_plan());
+    let mut pages = PlanDocumentPages::default();
+    let first = match c.apply(&Command::ExportPlan { from: 0 }) {
+        ControllerReply::Message(m) => m,
+        _ => panic!("first page"),
+    };
+    pages.accept(first).unwrap();
+    // Someone edits the plan between the two pages.
+    let id = c.plan().items()[0].id;
+    assert!(ack(
+        &mut c,
+        Command::RenameItem {
+            item_id: id.0,
+            title: "Changed".into(),
+        }
+    ));
+    let next = pages.next_from().unwrap();
+    let second = match c.apply(&Command::ExportPlan { from: next }) {
+        ControllerReply::Message(m) => m,
+        _ => panic!("second page"),
+    };
+    assert_eq!(pages.accept(second), Err(PlanExportError::Changed));
+}
+
+#[test]
+fn pages_that_do_not_continue_the_export_are_refused() {
+    let mut c = controller(full_plan());
+    let page_at = |c: &mut LiveController, from: u32| match c.apply(&Command::ExportPlan { from }) {
+        ControllerReply::Message(m) => m,
+        _ => panic!("page"),
+    };
+    // A page that does not start where the export is.
+    let mut pages = PlanDocumentPages::default();
+    assert_eq!(
+        pages.accept(page_at(&mut c, 3)),
+        Err(PlanExportError::Malformed)
+    );
+    // The same page twice.
+    let mut pages = PlanDocumentPages::default();
+    let first = page_at(&mut c, 0);
+    pages.accept(first.clone()).unwrap();
+    assert_eq!(pages.accept(first), Err(PlanExportError::Malformed));
+    // A page claiming more items than its total.
+    let mut pages = PlanDocumentPages::default();
+    let bogus = ServerMessage::PlanDocument {
+        name: "x".into(),
+        revision: 0,
+        total: 1,
+        from: 0,
+        items: plan_document_items(&source_plan())[..2].to_vec(),
+    };
+    assert_eq!(pages.accept(bogus), Err(PlanExportError::Malformed));
+    // A page of a non-empty plan that makes no progress.
+    let mut pages = PlanDocumentPages::default();
+    let stalled = ServerMessage::PlanDocument {
+        name: "x".into(),
+        revision: 0,
+        total: 4,
+        from: 0,
+        items: Vec::new(),
+    };
+    assert_eq!(pages.accept(stalled), Err(PlanExportError::Malformed));
+    // The host refuses a page past the end.
+    assert!(matches!(
+        c.apply(&Command::ExportPlan {
+            from: MAX_PLAN_ITEMS as u32 + 1
+        }),
+        ControllerReply::Deny(_)
+    ));
 }

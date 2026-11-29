@@ -607,11 +607,18 @@ pub enum Command {
     /// Delete the whole scripture history (favourites stay). Replies
     /// [`ServerMessage::ScriptureRecall`].
     ClearScriptureHistory,
-    /// Read the WHOLE plan document — every item with its stanza text, theme, owner, duration
-    /// and content link — for a portable plan-bundle export (FR-139, 86ak0qn15). Replies
-    /// [`ServerMessage::PlanDocument`]. Changes nothing. The operator turns deck links into
-    /// identities (ADR-0031) before anything leaves the machine; this reply is local wire only.
-    ExportPlan,
+    /// Read ONE PAGE of the whole plan document — items with their stanza text, theme, owner,
+    /// duration and content link — for a portable plan-bundle export (FR-139, 86ak0qn15),
+    /// starting at item `from` (0 for the first page). Replies [`ServerMessage::PlanDocument`]
+    /// with as many items as fit one reply frame of [`MAX_PLAN_DOCUMENT_PAGE_BYTES`]: a 500-item
+    /// plan with lyrics is several MiB, so the whole document never travels in one message. The
+    /// client asks again from the next index until it holds `total` items, and refuses the
+    /// export if `name`, `revision` or `total` changed between pages. Changes nothing. Refused
+    /// when `from` is past the end, or when the item at `from` alone does not fit a frame.
+    ///
+    /// The operator turns deck links into identities (ADR-0031) before anything leaves the
+    /// machine; this reply is local wire only.
+    ExportPlan { from: u32 },
     /// Begin a plan-bundle import (FR-139): open ONE pending import of `total` items under
     /// `name`, identified by the client-chosen `import_id`. Nothing is visible until
     /// [`Command::CommitPlanBundleImport`]; a new `Begin` discards any earlier pending import.
@@ -638,6 +645,11 @@ pub enum Command {
     /// [`Command::ImportPlan`], with an undo snapshot, and never changes the live output.
     CommitPlanBundleImport { import_id: u64 },
 }
+
+/// The most bytes one serialized [`ServerMessage::PlanDocument`] page may take: the control
+/// link's frame cap (`selahcue_lan::MAX_MESSAGE_BYTES`, asserted equal at compile time in the
+/// crate root), so an export page is always a frame the link can carry, in either direction.
+pub const MAX_PLAN_DOCUMENT_PAGE_BYTES: usize = 64 * 1024;
 
 /// One plan item as a whole document row: [`ServerMessage::PlanDocument`] (export) and
 /// [`Command::AppendPlanBundleItems`] (import) of a plan bundle (FR-139).
@@ -956,9 +968,16 @@ pub enum ServerMessage {
         moved_segments: i64,
         discarded_note: bool,
     },
-    /// Reply to [`Command::ExportPlan`] (FR-139): the whole plan document, in run-sheet order.
+    /// Reply to [`Command::ExportPlan`] (FR-139): one page of the plan document, in run-sheet
+    /// order — `items` are the document's items `from..from + items.len()` of `total`. The whole
+    /// serialized message is at most [`MAX_PLAN_DOCUMENT_PAGE_BYTES`]. `revision` is the host's
+    /// plan-document revision when the page was read, so a client can tell that pages from
+    /// different moments do not belong to one plan.
     PlanDocument {
         name: String,
+        revision: u64,
+        total: u32,
+        from: u32,
         items: Vec<PlanDocumentItemView>,
     },
 }

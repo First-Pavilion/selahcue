@@ -370,8 +370,9 @@ pub struct ImportPreview {
     pub kinds: Vec<(&'static str, usize)>,
     pub decks: Vec<DeckBinding>,
     pub media_not_carried: Vec<MediaNotCarried>,
-    /// Items carrying a per-item theme override (a theme the receiving machine lacks falls back
-    /// to the global theme).
+    /// Items carrying a per-item theme override. The receiving HOST drops an override naming a
+    /// theme it does not hold (the item then uses the default theme, and the setting is not
+    /// kept: a later install of that theme does not bring it back).
     pub themed_items: usize,
     pub format_version: u32,
     pub app_version: String,

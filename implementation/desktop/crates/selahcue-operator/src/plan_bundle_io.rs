@@ -3,13 +3,20 @@
 //!
 //! The FORMAT lives in `selahcue_import::plan_bundle` (pure, workspace-tested). This shell only:
 //!
-//! - **exports**: asks the host for the whole plan document, turns every deck link into its
-//!   identity with [`DeckLibrary::export_link`] (ADR-0031: never the local deck number), names
-//!   media by the local library's display name, and writes the file through the same hardened
-//!   save path the sermon-note PDF uses;
+//! - **exports**: asks the host for the plan document (in frame-sized pages), turns every deck
+//!   link into its identity (ADR-0031: never the local deck number), names media by the local
+//!   library's display name, and writes the file through the same hardened save path the
+//!   sermon-note PDF uses;
 //! - **previews**: reads the picked file through `safe_import::read_picked_file` (bounded,
 //!   single handle), parses it through the FR-138 extractor, binds each deck link with
 //!   [`DeckLibrary::import_link`], and parks the result in ONE pending slot. Nothing changes;
+//!
+//! **No library lock is held while a bundle is parsed or built** (NFR-024: a deck command such
+//! as fetching slides for Go Live must never wait on a 9 MiB file). The export takes the deck
+//! and library locks only to copy out the identities and names its links need
+//! ([`ExportIdentities`]); the preview takes the library lock only for [`bind`]. Parsing
+//! ([`parse_bundle`]) and building ([`bundle_bytes`]) take no library at all, by signature, and
+//! run on a blocking thread, never on an async worker.
 //! - **confirms**: on the operator's explicit confirmation, sends the parked plan to the host,
 //!   which installs it whole or not at all.
 //!
@@ -20,12 +27,16 @@
 use crate::deck_library::DeckLibrary;
 use crate::{AppState, Backend};
 use selahcue_app::OperatorView;
+use selahcue_core::deck_ref::DeckUid;
 use selahcue_core::media::MediaId;
 use selahcue_import::plan_bundle::{
-    bind, read_bundle, write_bundle, BoundPlan, ImportPreview, BUNDLE_EXTENSION, MAX_BUNDLE_BYTES,
+    bind, read_bundle, write_bundle, BoundPlan, ImportPreview, ParsedBundle, BUNDLE_EXTENSION,
+    MAX_BUNDLE_BYTES,
 };
 use selahcue_import::MemorySource;
 use selahcue_lan::protocol::PlanDocumentItemView;
+use selahcue_present::DeckId;
+use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::State;
 
@@ -38,10 +49,9 @@ impl Backend {
                 .await
                 .export_plan()
                 .await
+                .map_err(|e| e.to_string())?
                 .map_err(|e| e.to_string()),
-            Backend::Local(s) => s
-                .export_plan()
-                .ok_or_else(|| "the plan could not be read".to_string()),
+            Backend::Local(s) => s.export_plan().map_err(|e| e.to_string()),
         }
     }
 
@@ -72,19 +82,57 @@ impl Backend {
 
 // --- export ------------------------------------------------------------------------------------
 
-/// Build the bundle bytes for the host's current plan, with this machine's libraries.
+/// What an export needs from this machine's libraries, copied out under their locks so that
+/// building the bundle holds none: each linked deck's identity (`None` when the library has no
+/// identity for it, so the link travels unidentified) and each linked media asset's name.
+/// Bounded by the plan: one entry per distinct linked id, at most `MAX_PLAN_ITEMS` of each.
+#[derive(Debug, Default)]
+pub(crate) struct ExportIdentities {
+    deck_uids: HashMap<u64, Option<DeckUid>>,
+    media_names: HashMap<u64, Option<String>>,
+}
+
+impl ExportIdentities {
+    /// Look up every link in `items`. The caller holds the locks for exactly this call.
+    pub(crate) fn collect(
+        items: &[PlanDocumentItemView],
+        deck_uid: impl Fn(u64) -> Option<DeckUid>,
+        media_name: impl Fn(u64) -> Option<String>,
+    ) -> Self {
+        let mut ids = ExportIdentities::default();
+        for link in items.iter().filter_map(|it| it.link.as_ref()) {
+            let Some(id) = link.id else { continue };
+            match link.kind.as_str() {
+                "deck" => {
+                    ids.deck_uids.entry(id).or_insert_with(|| deck_uid(id));
+                }
+                "media" => {
+                    ids.media_names.entry(id).or_insert_with(|| media_name(id));
+                }
+                _ => {}
+            }
+        }
+        ids
+    }
+}
+
+/// Build the bundle bytes for the host's current plan from identities already copied out of
+/// this machine's libraries. Takes no library: it runs with no lock held.
 pub(crate) fn bundle_bytes(
     name: &str,
     items: &[PlanDocumentItemView],
-    library: &DeckLibrary,
-    media_name: impl Fn(u64) -> Option<String>,
+    ids: &ExportIdentities,
 ) -> Result<(Vec<u8>, usize), String> {
     let plan = selahcue_app::plan_from_document(name, items)
         .ok_or_else(|| "the plan has an item this version can't export".to_string())?;
     let bytes = write_bundle(
         &plan,
-        |c| library.export_link(c),
-        media_name,
+        |c| {
+            selahcue_core::deck_ref::export_deck_link(c, |id| {
+                ids.deck_uids.get(&id).cloned().flatten()
+            })
+        },
+        |id| ids.media_names.get(&id).cloned().flatten(),
         env!("CARGO_PKG_VERSION"),
     )
     .map_err(|e| e.to_string())?;
@@ -130,18 +178,26 @@ pub(crate) async fn export_plan_bundle(
 ) -> Result<ExportOutcome, String> {
     use tauri_plugin_dialog::DialogExt;
     let (name, items) = state.backend.export_plan().await?;
-    let (bytes, count) = {
+    // The locks are held only to copy out what the links name (deck before library, the
+    // order used everywhere both are held), never while the bundle is built.
+    let ids = {
         let ws = state.deck.lock().map_err(|e| format!("deck lock: {e}"))?;
         let library = state
             .library
             .lock()
             .map_err(|e| format!("library lock: {e}"))?;
         let media = ws.media();
-        bundle_bytes(&name, &items, &library, |id| {
-            media.get(MediaId(id)).and_then(|a| a.name.clone())
-        })?
+        ExportIdentities::collect(
+            &items,
+            |id| library.uid_of(DeckId(id)),
+            |id| media.get(MediaId(id)).and_then(|a| a.name.clone()),
+        )
     };
     let file_name = suggested_file_name(&name);
+    let (bytes, count) =
+        tauri::async_runtime::spawn_blocking(move || bundle_bytes(&name, &items, &ids))
+            .await
+            .map_err(|e| format!("internal error building the plan bundle: {e}"))??;
     tauri::async_runtime::spawn_blocking(move || {
         let Some(path) = app
             .dialog()
@@ -195,11 +251,17 @@ pub(crate) enum PreviewOutcome {
     },
 }
 
-/// Parse and bind bundle bytes against `library`. Pure apart from the library read.
-pub(crate) fn preview_bytes(bytes: Vec<u8>, library: &DeckLibrary) -> Result<BoundPlan, String> {
-    let parsed =
-        read_bundle(&mut MemorySource::new(bytes), &|| false).map_err(|e| e.to_string())?;
-    bind(&parsed, |l| library.import_link(l)).map_err(|e| e.to_string())
+/// Parse bundle bytes through the FR-138 extractor. Takes no library: it runs with no lock held.
+pub(crate) fn parse_bundle(bytes: Vec<u8>) -> Result<ParsedBundle, String> {
+    read_bundle(&mut MemorySource::new(bytes), &|| false).map_err(|e| e.to_string())
+}
+
+/// Bind a parsed bundle's deck links against `library`: the only step that needs the lock.
+pub(crate) fn bind_parsed(
+    parsed: &ParsedBundle,
+    library: &DeckLibrary,
+) -> Result<BoundPlan, String> {
+    bind(parsed, |l| library.import_link(l)).map_err(|e| e.to_string())
 }
 
 /// Park a bound plan for confirmation, returning its token.
@@ -252,12 +314,20 @@ pub(crate) async fn preview_plan_bundle(
             })
         }
     };
-    let bound = {
-        let library = state
-            .library
-            .lock()
-            .map_err(|e| format!("library lock: {e}"))?;
-        preview_bytes(bytes, &library)
+    // Parse with no lock held, off the async workers (NFR-024): a deck command must not wait
+    // on a 9 MiB file. Only the bind below takes the library lock.
+    let parsed = tauri::async_runtime::spawn_blocking(move || parse_bundle(bytes))
+        .await
+        .map_err(|e| format!("internal error reading the plan bundle: {e}"))?;
+    let bound = match parsed {
+        Ok(parsed) => {
+            let library = state
+                .library
+                .lock()
+                .map_err(|e| format!("library lock: {e}"))?;
+            bind_parsed(&parsed, &library)
+        }
+        Err(reason) => Err(reason),
     };
     match bound {
         Ok(bound) => {
@@ -299,7 +369,15 @@ mod tests {
     use super::*;
     use selahcue_core::deck_ref::UNRESOLVED_DECK_ID;
     use selahcue_core::plan::{ItemContent, ItemKind, ServicePlan};
-    use selahcue_present::DeckId;
+
+    fn preview_bytes(bytes: Vec<u8>, library: &DeckLibrary) -> Result<BoundPlan, String> {
+        bind_parsed(&parse_bundle(bytes)?, library)
+    }
+
+    fn bundle_with(name: &str, items: &[PlanDocumentItemView], lib: &DeckLibrary) -> Vec<u8> {
+        let ids = ExportIdentities::collect(items, |id| lib.uid_of(DeckId(id)), |_| None);
+        bundle_bytes(name, items, &ids).unwrap().0
+    }
 
     fn library_with(names: &[&str]) -> DeckLibrary {
         let mut lib = DeckLibrary::load(None);
@@ -329,8 +407,7 @@ mod tests {
             plan.set_item_content(id, Some(link(a, n))).unwrap();
         }
         let items = selahcue_app::plan_document_items(&plan);
-        let (bytes, _) = bundle_bytes("Sunday", &items, a, |_| None).unwrap();
-        preview_bytes(bytes, b).unwrap()
+        preview_bytes(bundle_with("Sunday", &items, a), b).unwrap()
     }
 
     fn deck_no(c: &Option<ItemContent>) -> u64 {
@@ -381,6 +458,103 @@ mod tests {
         let third = park(move_plan(&["Welcome"], &a, &a));
         assert!(take_parked(third).is_some());
         assert!(take_parked(third).is_none(), "a parked plan is taken once");
+    }
+
+    /// The non-test source of this module.
+    fn module_source() -> &'static str {
+        let src = include_str!("plan_bundle_io.rs");
+        &src[..src.find("#[cfg(test)]").unwrap()]
+    }
+
+    /// The body of `fn name` (up to the next top-level item), with its signature.
+    fn fn_text<'a>(src: &'a str, name: &str) -> &'a str {
+        let start = src.find(&format!("fn {name}(")).unwrap();
+        let rest = &src[start..];
+        let end = rest.find("\n}\n").map_or(rest.len(), |e| e + 3);
+        &rest[..end]
+    }
+
+    #[test]
+    fn no_library_lock_is_held_while_a_bundle_is_parsed_or_built() {
+        // NFR-024 (86ak0qn15 review): structural, because a lock held across a parse is
+        // invisible to a functional test. The ONLY parse and the ONLY build are in functions
+        // that take no library and no guard, and both run on a blocking thread.
+        let src = module_source();
+        assert_eq!(src.matches("read_bundle(").count(), 1, "one parse site");
+        assert_eq!(src.matches("write_bundle(").count(), 1, "one build site");
+        let parse = fn_text(src, "parse_bundle");
+        let build = fn_text(src, "bundle_bytes");
+        assert!(parse.contains("read_bundle(") && build.contains("write_bundle("));
+        for (name, body) in [("parse_bundle", parse), ("bundle_bytes", build)] {
+            let signature = &body[..body.find('{').unwrap()];
+            for forbidden in [
+                "DeckLibrary",
+                "DeckWorkspace",
+                "MediaLibrary",
+                "Guard",
+                "AppState",
+                "State<",
+            ] {
+                assert!(
+                    !signature.contains(forbidden),
+                    "{name} must not take {forbidden}: it would run under a library lock"
+                );
+            }
+        }
+        let preview = fn_text(src, "preview_plan_bundle");
+        let export = fn_text(src, "export_plan_bundle");
+        assert!(preview.contains("spawn_blocking(move || parse_bundle(bytes))"));
+        assert!(export.contains("spawn_blocking(move || bundle_bytes("));
+        // And the lock in each command comes AFTER the parse / is released BEFORE the build.
+        let parse_at = preview.find("parse_bundle(bytes)").unwrap();
+        assert!(
+            preview.find(".library").unwrap() > parse_at,
+            "the preview locks only after parsing"
+        );
+        let build_at = export.find("bundle_bytes(").unwrap();
+        assert!(
+            export.rfind(".lock()").unwrap() < build_at,
+            "the export unlocks before building"
+        );
+    }
+
+    #[test]
+    fn export_identities_copy_only_what_the_links_name() {
+        let a = library_with(&["Welcome", "Songs"]);
+        let mut plan = ServicePlan::new("Sunday");
+        let d = plan.add_item(ItemKind::SlideGroup, "Songs");
+        plan.set_item_content(d, Some(link(&a, "Songs"))).unwrap();
+        let d2 = plan.add_item(ItemKind::SlideGroup, "Songs again");
+        plan.set_item_content(d2, Some(link(&a, "Songs"))).unwrap();
+        plan.add_item(ItemKind::Song, "Opening");
+        let items = selahcue_app::plan_document_items(&plan);
+        let asked = std::cell::Cell::new(0);
+        let ids = ExportIdentities::collect(
+            &items,
+            |id| {
+                asked.set(asked.get() + 1);
+                a.uid_of(DeckId(id))
+            },
+            |_| None,
+        );
+        assert_eq!(
+            asked.get(),
+            1,
+            "one lookup per distinct linked deck, none for unlinked items"
+        );
+        assert_eq!(ids.deck_uids.len(), 1);
+        assert!(ids.deck_uids.values().all(|u| u.is_some()));
+        assert!(ids.media_names.is_empty());
+        // The lock-free composition is the library's own export rule, deck by deck.
+        for it in plan.items() {
+            let Some(c) = it.content.as_ref() else {
+                continue;
+            };
+            let composed = selahcue_core::deck_ref::export_deck_link(c, |id| {
+                ids.deck_uids.get(&id).cloned().flatten()
+            });
+            assert_eq!(composed, a.export_link(c));
+        }
     }
 
     #[test]
