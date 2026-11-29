@@ -127,6 +127,26 @@ pub(crate) fn expect_regeneration_state(
     }
 }
 
+/// A `MergeTranscripts` reply (17tnw2bm3y3): a host refusal fails soft to `Ok(None)`.
+pub(crate) fn expect_transcripts_merged_or_denied(
+    reply: ServerMessage,
+) -> Result<Option<crate::MergeSummary>, TransportError> {
+    match reply {
+        ServerMessage::TranscriptsMerged {
+            gap_ms,
+            moved_segments,
+            discarded_note,
+            ..
+        } => Ok(Some(crate::MergeSummary {
+            gap_ms,
+            moved_segments,
+            discarded_note,
+        })),
+        ServerMessage::Denied { .. } => Ok(None),
+        other => Err(unexpected_reply("transcripts_merged", other)),
+    }
+}
+
 pub(crate) fn expect_scripture_results(
     reply: ServerMessage,
 ) -> Result<Vec<ScriptureHitView>, TransportError> {
@@ -262,6 +282,12 @@ mod tests {
                 call: |r| expect_regeneration_state(r).map(|_| ()),
             },
             Branch {
+                name: "expect_transcripts_merged_or_denied",
+                expected_label: "transcripts_merged",
+                accepts: &["transcripts_merged", "denied"],
+                call: |r| expect_transcripts_merged_or_denied(r).map(|_| ()),
+            },
+            Branch {
                 name: "expect_scripture_results",
                 expected_label: "scripture_results",
                 accepts: &["scripture_results"],
@@ -296,10 +322,10 @@ mod tests {
 
     #[test]
     fn the_matrix_covers_every_branch_and_every_reply_variant() {
-        // 13 `expect_*` functions; one sample reply per `ServerMessage` variant (the fixture
+        // 14 `expect_*` functions; one sample reply per `ServerMessage` variant (the fixture
         // refuses to build unless its list covers an exhaustive `match` over the enum, so a new
         // variant cannot slip past this matrix).
-        assert_eq!(branches().len(), 13, "one row per expect_* function");
+        assert_eq!(branches().len(), 14, "one row per expect_* function");
         let kinds: std::collections::BTreeSet<_> = every_reply(SECRET)
             .iter()
             .map(ServerMessage::kind)
@@ -360,8 +386,8 @@ mod tests {
             }
         }
         // Every (branch, variant) pair was either accepted or checked as an error: none skipped.
-        // (The accepted count is the sum of the rows' `accepts`: 1+1+1+2+1+1+2+2+1+1+1+2+1 = 17.)
-        assert_eq!(accepted_pairs, 17);
+        // (The accepted count is the sum of the rows' `accepts`: 1+1+1+2+1+1+2+2+2+1+1+1+2+1 = 19.)
+        assert_eq!(accepted_pairs, 19);
         assert_eq!(
             errors_checked + accepted_pairs,
             branches().len() * VARIANT_COUNT
@@ -608,5 +634,36 @@ mod tests {
             reason: DenyReason::Forbidden,
         })
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod merge_reply_tests {
+    use super::*;
+    use crate::MergeSummary;
+    use selahcue_lan::protocol::DenyReason;
+
+    #[test]
+    fn a_merged_reply_decodes_to_its_summary_and_a_refusal_to_none() {
+        let merged = ServerMessage::TranscriptsMerged {
+            transcript_id: 7,
+            gap_ms: 30_000,
+            moved_segments: 2,
+            discarded_note: true,
+        };
+        assert_eq!(
+            expect_transcripts_merged_or_denied(merged).unwrap(),
+            Some(MergeSummary {
+                gap_ms: 30_000,
+                moved_segments: 2,
+                discarded_note: true,
+            })
+        );
+        let denied = ServerMessage::Denied {
+            request_id: 1,
+            reason: DenyReason::BadRequest,
+        };
+        assert_eq!(expect_transcripts_merged_or_denied(denied).unwrap(), None);
     }
 }

@@ -457,6 +457,11 @@ fn every_command_round_trips() {
         },
         Command::ConfirmSermonNoteRegeneration { transcript_id: 7 },
         Command::DiscardSermonNoteRegeneration { transcript_id: 7 },
+        // Merging a cut-off transcript into the one before it (17tnw2bm3y3).
+        Command::MergeTranscripts {
+            into_transcript_id: 7,
+            from_transcript_id: 8,
+        },
         // 86ajy0hxg: item Undo/Redo, autosave slots + restore, crash-loop Resume/StartClean.
         Command::UndoPlan,
         Command::RedoPlan,
@@ -2350,7 +2355,7 @@ fn the_publish_viewer_and_template_view_fields_have_a_pinned_wire_shape() {
 /// `match` in [`variant_index`]: adding a variant stops this file compiling until it has an arm;
 /// bump this with it, and [`every_server_message_with_marker`] then refuses to build until its
 /// sample list has an entry for the new variant too.
-const VARIANT_COUNT: usize = 16;
+const VARIANT_COUNT: usize = 17;
 
 fn variant_index(m: &ServerMessage) -> usize {
     match m {
@@ -2370,6 +2375,7 @@ fn variant_index(m: &ServerMessage) -> usize {
         ServerMessage::AutosaveSlots { .. } => 13,
         ServerMessage::Error { .. } => 14,
         ServerMessage::ScriptureRecall { .. } => 15,
+        ServerMessage::TranscriptsMerged { .. } => 16,
     }
 }
 
@@ -2474,6 +2480,12 @@ fn every_server_message_with_marker(marker: &str) -> Vec<ServerMessage> {
         },
         M::Error {
             message: format!("{marker}-error"),
+        },
+        M::TranscriptsMerged {
+            transcript_id: 7,
+            gap_ms: 30_000,
+            moved_segments: 2,
+            discarded_note: true,
         },
         M::ScriptureRecall {
             history: vec![ScriptureRecallView {
@@ -2583,4 +2595,32 @@ fn operator_state_cleared_layers_is_additive() {
     assert!(json.contains(r#""cleared_layers":["text"]"#), "{json}");
     let back: OperatorStateView = serde_json::from_str(&json).unwrap();
     assert_eq!(back.cleared_layers, vec!["text".to_string()]);
+}
+
+/// Merging a cut-off transcript into the one before it (17tnw2bm3y3): the command and its reply
+/// are operator-console-only (the mobile controller never sends them), pinned here so their wire
+/// shape cannot drift silently.
+#[test]
+fn merge_transcripts_wire_is_stable() {
+    assert_eq!(
+        to_json(&Command::MergeTranscripts {
+            into_transcript_id: 7,
+            from_transcript_id: 8,
+        })
+        .unwrap(),
+        r#"{"cmd":"merge_transcripts","into_transcript_id":7,"from_transcript_id":8}"#
+    );
+    let reply = ServerMessage::TranscriptsMerged {
+        transcript_id: 7,
+        gap_ms: 30_000,
+        moved_segments: 2,
+        discarded_note: true,
+    };
+    let json = to_json(&reply).unwrap();
+    assert_eq!(
+        json,
+        r#"{"event":"transcripts_merged","transcript_id":7,"gap_ms":30000,"moved_segments":2,"discarded_note":true}"#
+    );
+    assert_eq!(from_json::<ServerMessage>(&json).unwrap(), reply);
+    assert_eq!(reply.kind(), "transcripts_merged");
 }

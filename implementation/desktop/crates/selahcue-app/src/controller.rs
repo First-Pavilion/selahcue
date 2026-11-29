@@ -11,6 +11,7 @@ use crate::scripture_recall_store::{
     FavouriteAdded, MemoryScriptureRecallStore, RecallEntry, ScriptureRecallStore,
 };
 use crate::sermon_note_store::{NullSermonNoteStore, SermonNoteStore};
+use crate::transcript_editor::{NullTranscriptEditor, TranscriptEditor};
 use crate::transcript_sink::{NullTranscriptSink, TranscriptSink};
 use selahcue_core::detection::TranscriptEngine;
 use selahcue_core::plan::{ItemId, ServicePlan};
@@ -308,6 +309,9 @@ pub struct LiveController {
     /// caller with a real store (the desktop binary) wires one in via
     /// [`set_sermon_note_store`](Self::set_sermon_note_store).
     sermon_notes: Box<dyn SermonNoteStore>,
+    /// Edits to saved transcripts (17tnw2bm3y3: merge) — the same host-wired seam as
+    /// `sermon_notes`. Defaults to [`NullTranscriptEditor`], which refuses every edit.
+    transcript_editor: Box<dyn TranscriptEditor>,
     /// The autosave-slot store (FR-005 "last-3"; 86ajy0hxg) — the sibling seam to
     /// `transcript_sink`/`sermon_notes` above, for the identical reason: `selahcue-app` must
     /// not depend on `selahcue-data`. Defaults to [`NullAutosaveStore`], matching both
@@ -1168,6 +1172,7 @@ impl LiveController {
             transcript_sink: Box::new(NullTranscriptSink),
             transcript_requested: false,
             sermon_notes: Box::new(NullSermonNoteStore),
+            transcript_editor: Box::new(NullTranscriptEditor),
             autosave_store: Box::new(NullAutosaveStore),
             scripture_recall: Box::new(MemoryScriptureRecallStore::new()),
             pending_crash_decision: None,
@@ -1188,6 +1193,12 @@ impl LiveController {
     /// store was previously set.
     pub fn set_sermon_note_store(&mut self, store: Box<dyn SermonNoteStore>) {
         self.sermon_notes = store;
+    }
+
+    /// Wire a real [`TranscriptEditor`] (17tnw2bm3y3) — e.g. one backed by
+    /// `selahcue_data::transcript_repo::merge` — in place of the default, which refuses.
+    pub fn set_transcript_editor(&mut self, editor: Box<dyn TranscriptEditor>) {
+        self.transcript_editor = editor;
     }
 
     /// Wire a real durable [`AutosaveStore`] (FR-005 "last-3"; 86ajy0hxg) — e.g. one backed by
@@ -2970,6 +2981,8 @@ impl LiveController {
             | Command::StageSermonNoteRegeneration { .. }
             | Command::ConfirmSermonNoteRegeneration { .. }
             | Command::DiscardSermonNoteRegeneration { .. }
+            // Merging saved transcripts (17tnw2bm3y3) edits the same separate durable store.
+            | Command::MergeTranscripts { .. }
             | Command::DismissDetection { .. } => {}
             _ => {
                 self.state_dirty = true;
@@ -3789,6 +3802,25 @@ impl LiveController {
                     Err(_) => ControllerReply::Deny(DenyReason::BadRequest),
                 }
             }
+            // Merge a cut-off transcript into the one before it (17tnw2bm3y3). The store is the
+            // single judge of what may merge: it refuses a transcript that has not ended, which
+            // covers the live session (the writer sets `ended_at` only after its final flush).
+            // Every refusal is the same `BadRequest`, carrying no store text (FR-082).
+            Command::MergeTranscripts {
+                into_transcript_id,
+                from_transcript_id,
+            } => match self
+                .transcript_editor
+                .merge(*into_transcript_id, *from_transcript_id)
+            {
+                Ok(summary) => ControllerReply::Message(ServerMessage::TranscriptsMerged {
+                    transcript_id: *into_transcript_id,
+                    gap_ms: summary.gap_ms,
+                    moved_segments: summary.moved_segments,
+                    discarded_note: summary.discarded_note,
+                }),
+                Err(_) => ControllerReply::Deny(DenyReason::BadRequest),
+            },
             Command::DiscardSermonNoteRegeneration { transcript_id } => {
                 match self.sermon_notes.discard_regeneration(*transcript_id) {
                     Ok(slot) => {

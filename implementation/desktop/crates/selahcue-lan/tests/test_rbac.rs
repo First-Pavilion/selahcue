@@ -843,3 +843,19 @@ fn clear_layer_is_clear_live_privilege_producer_and_up() {
     assert!(!authorize(Role::Assistant, &cmd), "assistant");
     assert!(!authorize(Role::Viewer, &cmd), "viewer");
 }
+
+#[test]
+fn merging_transcripts_is_operator_only() {
+    // Merging deletes one transcript and discards its notes draft (17tnw2bm3y3): a destructive
+    // edit of saved congregation speech, so a paired Producer phone (which holds Transcribe) must
+    // not be able to do it.
+    let cmd = Command::MergeTranscripts {
+        into_transcript_id: 7,
+        from_transcript_id: 8,
+    };
+    assert!(authorize(Role::Operator, &cmd));
+    assert!(!authorize(Role::Producer, &cmd));
+    assert!(!authorize(Role::Assistant, &cmd));
+    assert!(!authorize(Role::Viewer, &cmd));
+    assert_eq!(required_permission(&cmd), Permission::EditTranscripts);
+}

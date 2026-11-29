@@ -827,6 +827,31 @@ impl OperatorShell {
         })
     }
 
+    /// Merge saved transcript `from_id` into `into_id` (17tnw2bm3y3). `None` when the store
+    /// refuses (not consecutive, still recording) or none is configured.
+    pub fn merge_transcripts(&self, into_id: i64, from_id: i64) -> Option<crate::MergeSummary> {
+        self.with(|c| {
+            match c.apply(&Command::MergeTranscripts {
+                into_transcript_id: into_id,
+                from_transcript_id: from_id,
+            }) {
+                crate::ControllerReply::Message(
+                    selahcue_lan::protocol::ServerMessage::TranscriptsMerged {
+                        gap_ms,
+                        moved_segments,
+                        discarded_note,
+                        ..
+                    },
+                ) => Some(crate::MergeSummary {
+                    gap_ms,
+                    moved_segments,
+                    discarded_note,
+                }),
+                _ => None,
+            }
+        })
+    }
+
     /// Accept the pending regeneration for `transcript_id` (FR-129), replacing the accepted
     /// draft with it. `None` on refusal (nothing pending, a would-be AI-generated-label
     /// downgrade, or no store configured).
@@ -1871,6 +1896,23 @@ impl RemoteOperator {
             ),
             None => reply::expect_regeneration_state(self.client.command(command).await?),
         }
+    }
+
+    /// Merge saved transcript `from_id` into `into_id` on the host (17tnw2bm3y3). `Ok(None)`
+    /// when the host refuses; `Err` only for a transport/protocol failure.
+    pub async fn merge_transcripts(
+        &mut self,
+        into_id: i64,
+        from_id: i64,
+    ) -> Result<Option<crate::MergeSummary>, selahcue_lan::TransportError> {
+        reply::expect_transcripts_merged_or_denied(
+            self.client
+                .command(Command::MergeTranscripts {
+                    into_transcript_id: into_id,
+                    from_transcript_id: from_id,
+                })
+                .await?,
+        )
     }
 
     /// Accept the pending regeneration for `transcript_id` on the host (FR-129), replacing

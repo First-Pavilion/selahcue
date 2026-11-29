@@ -606,6 +606,26 @@ impl selahcue_app::TranscriptStoreWriter for RealTranscriptStore {
     }
 }
 
+/// Adapts `selahcue_data::transcript_repo::merge` to `selahcue_app::TranscriptEditor`
+/// (17tnw2bm3y3) — the sibling of [`RealSermonNoteStore`] below, for the same reason. The merge
+/// time is this binary's own clock read ([`now_ms`]). The store's error is reduced to a fixed
+/// message (it carries no transcript text, but nothing downstream needs its detail either).
+struct RealTranscriptEditor {
+    db: Database,
+}
+
+impl selahcue_app::TranscriptEditor for RealTranscriptEditor {
+    fn merge(&mut self, into_id: i64, from_id: i64) -> Result<selahcue_app::MergeSummary, String> {
+        transcript_repo::merge(&self.db, into_id, from_id, now_ms())
+            .map(|o| selahcue_app::MergeSummary {
+                gap_ms: o.gap_ms,
+                moved_segments: o.moved_segments,
+                discarded_note: o.discarded_note,
+            })
+            .map_err(|_| "transcript merge refused".to_owned())
+    }
+}
+
 /// Adapts `selahcue_data::sermon_note_repo` + `transcript_repo::most_recent_id` to
 /// `selahcue_app::SermonNoteStore` (86akgqdv0; PR #33 review, Sana F1 remediation) — the exact
 /// sibling of [`RealTranscriptStore`] just above, for the identical reason: `selahcue-app` must
@@ -1179,6 +1199,16 @@ impl SessionStore {
         let path = dir.join("selahcue.db3");
         let db = Self::open_db(&path, &dir).ok()?;
         Some(Box::new(RealSermonNoteStore { db }))
+    }
+
+    /// The saved-transcript editor (17tnw2bm3y3: merge), opened exactly like
+    /// [`Self::open_sermon_note_store`] and with the same best-effort degradation: `None` keeps
+    /// the controller's default, which refuses every edit.
+    fn open_transcript_editor() -> Option<Box<dyn selahcue_app::TranscriptEditor>> {
+        let dir = data_dir()?;
+        let path = dir.join("selahcue.db3");
+        let db = Self::open_db(&path, &dir).ok()?;
+        Some(Box::new(RealTranscriptEditor { db }))
     }
 
     /// Load the persisted session: the plan + the live-state snapshot. `None` on a
@@ -3040,6 +3070,10 @@ impl App {
             // sibling seam, not a dependency of it.
             if let Some(store) = SessionStore::open_sermon_note_store() {
                 c.set_sermon_note_store(store);
+            }
+            // Saved-transcript edits (17tnw2bm3y3: merge): same best-effort degradation.
+            if let Some(editor) = SessionStore::open_transcript_editor() {
+                c.set_transcript_editor(editor);
             }
             // Autosave-slot store (FR-005 "last-3"; 86ajy0hxg): same best-effort degradation.
             if let Some(store) = SessionStore::open_autosave_store() {
@@ -5988,6 +6022,104 @@ mod transcript_durability_tests {
             Some(9_999),
             "a normally-ended transcript's ended_at must be left exactly as it was"
         );
+    }
+}
+
+/// The transcript-merge adapter (17tnw2bm3y3) end to end: a real controller over a real SQLite
+/// store, through the `MergeTranscripts` command the operator sends.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod transcript_editor_tests {
+    use super::RealTranscriptEditor;
+    use selahcue_app::{ControllerReply, LiveController};
+    use selahcue_core::plan::ServicePlan;
+    use selahcue_data::transcript_repo::{self, NewTranscript};
+    use selahcue_data::Database;
+    use selahcue_lan::protocol::{Command, DenyReason, ServerMessage};
+    use selahcue_present::Theme;
+
+    fn open(dir_name: &str) -> (std::path::PathBuf, Database) {
+        let dir = std::env::temp_dir().join(format!("{dir_name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("selahcue.db3");
+        let db = Database::open(&path).unwrap();
+        (path, db)
+    }
+
+    fn transcript(db: &Database, label: &str, started_at_ms: i64) -> i64 {
+        transcript_repo::create(
+            db,
+            &NewTranscript {
+                label: label.into(),
+                provider: "manual".into(),
+                plan_id: None,
+                started_at_ms,
+            },
+        )
+        .unwrap()
+    }
+
+    fn controller(path: &std::path::Path) -> LiveController {
+        let mut c = LiveController::new(ServicePlan::new("Sunday"), 320, 180, Theme::dark());
+        c.set_transcript_editor(Box::new(RealTranscriptEditor {
+            db: Database::open(path).unwrap(),
+        }));
+        c
+    }
+
+    #[test]
+    fn merging_through_the_controller_folds_b_into_a_in_the_real_store() {
+        let (path, db) = open("selahcue-transcript-merge");
+        let a = transcript(&db, "Part 1", 1_000_000);
+        transcript_repo::append_segment(&db, a, 0, 900, "first").unwrap();
+        transcript_repo::end(&db, a, 1_060_000).unwrap();
+        let b = transcript(&db, "Part 2", 1_090_000);
+        transcript_repo::append_segment(&db, b, 0, 800, "second").unwrap();
+        transcript_repo::end(&db, b, 1_150_000).unwrap();
+
+        let reply = controller(&path).apply(&Command::MergeTranscripts {
+            into_transcript_id: a,
+            from_transcript_id: b,
+        });
+
+        assert_eq!(
+            reply,
+            ControllerReply::Message(ServerMessage::TranscriptsMerged {
+                transcript_id: a,
+                gap_ms: 30_000,
+                moved_segments: 1,
+                discarded_note: false,
+            })
+        );
+        let listed: Vec<i64> = transcript_repo::list(&db)
+            .unwrap()
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(listed, [a]);
+        let merged = transcript_repo::load(&db, a).unwrap();
+        assert_eq!(merged.segments.len(), 2);
+        assert!(
+            merged.gaps[0].merged_at_ms > 0,
+            "stamped from the host clock"
+        );
+    }
+
+    #[test]
+    fn merging_a_transcript_that_is_still_recording_is_denied_and_changes_nothing() {
+        let (path, db) = open("selahcue-transcript-merge-live");
+        let a = transcript(&db, "Part 1", 1_000_000);
+        transcript_repo::end(&db, a, 1_060_000).unwrap();
+        let b = transcript(&db, "Part 2", 1_090_000); // never ended: still recording
+
+        let reply = controller(&path).apply(&Command::MergeTranscripts {
+            into_transcript_id: a,
+            from_transcript_id: b,
+        });
+
+        assert_eq!(reply, ControllerReply::Deny(DenyReason::BadRequest));
+        assert_eq!(transcript_repo::list(&db).unwrap().len(), 2);
     }
 }
 

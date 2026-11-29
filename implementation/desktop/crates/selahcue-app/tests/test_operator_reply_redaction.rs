@@ -100,6 +100,11 @@ const METHODS: &[Method] = &[
         ],
     },
     Method {
+        name: "merge_transcripts",
+        expected: "transcripts_merged",
+        accepts: &[("transcripts_merged", "some"), ("denied", "none")],
+    },
+    Method {
         name: "scripture_search",
         expected: "scripture_results",
         accepts: &[("scripture_results", "ok")],
@@ -196,6 +201,7 @@ async fn call(op: &mut RemoteOperator, method: &str) -> Result<&'static str, Tra
             .discard_sermon_note_regeneration(1)
             .await
             .map(|s| shape(&s)),
+        "merge_transcripts" => op.merge_transcripts(1, 2).await.map(|m| shape(&m)),
         "scripture_search" => op.scripture_search("grace", None).await.map(|_| "ok"),
         "console_thumbnails" => op.console_thumbnails(8, 8).await.map(|_| "ok"),
         "screen_frame" => op.screen_frame("main", 8, 8).await.map(|f| shape(&f)),

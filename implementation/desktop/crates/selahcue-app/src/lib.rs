@@ -14,6 +14,7 @@ mod operator;
 mod operator_reply;
 pub mod scripture_recall_store;
 pub mod sermon_note_store;
+pub mod transcript_editor;
 pub mod transcript_pump;
 pub mod transcript_sink;
 
@@ -28,6 +29,7 @@ pub use scripture_recall_store::{
     FavouriteAdded, MemoryScriptureRecallStore, RecallEntry, ScriptureRecallStore,
 };
 pub use sermon_note_store::{NullSermonNoteStore, RegenerationSlot, SermonNoteStore};
+pub use transcript_editor::{MergeSummary, NullTranscriptEditor, TranscriptEditor};
 pub use transcript_pump::pump_transcript;
 pub use transcript_sink::{
     BackgroundTranscriptWriter, BatchingTranscriptWriter, EpochClock, MonotonicClock,

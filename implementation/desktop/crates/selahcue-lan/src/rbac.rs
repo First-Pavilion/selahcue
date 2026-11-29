@@ -78,6 +78,11 @@ pub enum Permission {
     /// only legitimate caller today is the operator console's own `transcript_generate_notes`
     /// flow, through `persist_generated_draft` (the same is true of Stage/Confirm/Discard).
     SaveSermonNotes,
+    /// Change a SAVED transcript: today, merge one transcript into another (17tnw2bm3y3), which
+    /// deletes the merged-in transcript and discards its sermon-note draft. Operator-only: a
+    /// destructive edit of saved congregation speech, so it is narrower than `Transcribe` (which a
+    /// paired Producer phone holds), on the same reasoning as `SaveSermonNotes`.
+    EditTranscripts,
 }
 
 impl Role {
@@ -98,6 +103,7 @@ impl Role {
                 EditPlan,
                 ConfigureOutputs,
                 SaveSermonNotes,
+                EditTranscripts,
             ],
             Role::Producer => &[
                 GoLive,
@@ -186,6 +192,7 @@ pub fn required_permission(cmd: &Command) -> Permission {
         | Command::StageSermonNoteRegeneration { .. }
         | Command::ConfirmSermonNoteRegeneration { .. }
         | Command::DiscardSermonNoteRegeneration { .. } => SaveSermonNotes,
+        Command::MergeTranscripts { .. } => EditTranscripts,
         Command::GetState
         | Command::GetOperatorState
         | Command::GetConsoleThumbnails { .. }
