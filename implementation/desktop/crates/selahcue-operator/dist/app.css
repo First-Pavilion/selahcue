@@ -9041,6 +9041,33 @@
   font-size: 13px;
   line-height: 20px;
 }
+/* 17tnw2bm3y3: a gap marker where listening was off inside a merged transcript. It sits INSIDE
+   the first row after the gap (so the virtualised log's measured row height includes it), on
+   its own full-width line above the timestamp and text. */
+.tr-line-has-gap { flex-wrap: wrap; }
+.tr-gap {
+  flex: 0 0 100%;
+  margin: 6px 0 4px;
+  padding: 2px 0;
+  border-top: 1px dashed var(--sc-border-strong);
+  color: var(--sc-text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+}
+.tr-merge-confirm {
+  margin: 12px 28px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--sc-border-strong);
+  border-radius: 8px;
+  background: var(--sc-elevated);
+  flex: none;
+}
+.tr-merge-confirm[hidden], .tr-merge-next[hidden], .tr-merge-error[hidden], .tr-notes-partial[hidden] { display: none; }
+.tr-merge-text { margin: 6px 0 12px; color: var(--sc-text); font-size: 13px; line-height: 20px; }
+.tr-merge-actions { display: flex; gap: 10px; align-items: center; }
+.tr-merge-go { width: auto; }
+.tr-merge-error { margin: 10px 0 0; color: var(--sc-text); font-size: 13px; }
+.tr-notes-partial { margin: 12px 28px 0; }
 .tr-line-t {
   flex: none;
   color: var(--sc-text-secondary);

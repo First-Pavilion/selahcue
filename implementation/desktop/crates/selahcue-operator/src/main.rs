@@ -1065,6 +1065,23 @@ impl Backend {
             Backend::Local(s) => Ok(s.discard_sermon_note_regeneration(transcript_id)),
         }
     }
+    /// Merge saved transcript `from_id` into `into_id` on the host (17tnw2bm3y3). `Ok(None)`
+    /// when the host refuses it (not consecutive, still recording, or no store configured).
+    async fn merge_transcripts(
+        &self,
+        into_id: i64,
+        from_id: i64,
+    ) -> Result<Option<selahcue_app::MergeSummary>, String> {
+        match self {
+            Backend::Remote(m) => m
+                .lock()
+                .await
+                .merge_transcripts(into_id, from_id)
+                .await
+                .map_err(|e| e.to_string()),
+            Backend::Local(s) => Ok(s.merge_transcripts(into_id, from_id)),
+        }
+    }
     /// Open a durable transcript session (86akcfftu) — the session-boundary sibling of
     /// [`ingest_transcript`](Self::ingest_transcript), same dispatch shape. Only called from
     /// the `stt`-gated `listening` module today (there is no webview affordance to open a
@@ -2823,6 +2840,19 @@ struct TranscriptDetailView {
     ai_label: Option<&'static str>,
     disclosure: Option<String>,
     notes_provider: Option<String>,
+    /// Where listening was off inside a merged transcript (17tnw2bm3y3; FR-170), in order.
+    gaps: Vec<TranscriptGapView>,
+    /// The saved draft was generated before a merge added more transcript, so it covers only
+    /// part of it (17tnw2bm3y3). `false` with no draft.
+    notes_partial: bool,
+}
+
+/// One gap marker (17tnw2bm3y3): drawn before segment `before_segment_id` (`None` when the
+/// merged-in transcript had no segments). Ids and a duration only — no text.
+#[derive(serde::Serialize)]
+struct TranscriptGapView {
+    before_segment_id: Option<u64>,
+    gap_ms: i64,
 }
 
 /// Pure mapping from a loaded `TranscriptDetail` (+ the two independently-fetched notes signals)
@@ -2851,6 +2881,21 @@ fn build_transcript_detail_view(
             }
             None => (None, None, None, None, None, None),
         };
+    // A draft is partial when some merge happened after it was generated. `created_at` is the
+    // generation time: a regeneration resets it, an operator edit does not.
+    let notes_partial = draft_view.is_some_and(|view| {
+        t.gaps
+            .iter()
+            .any(|gap| gap.merged_at_ms > view.created_at_ms)
+    });
+    let gaps = t
+        .gaps
+        .iter()
+        .map(|gap| TranscriptGapView {
+            before_segment_id: gap.before_segment_id,
+            gap_ms: gap.gap_ms,
+        })
+        .collect();
     TranscriptDetailView {
         id: t.id,
         label: t.label,
@@ -2875,6 +2920,8 @@ fn build_transcript_detail_view(
         ai_label,
         disclosure,
         notes_provider,
+        gaps,
+        notes_partial,
     }
 }
 
@@ -2996,6 +3043,39 @@ async fn transcript_get(
     ))
 }
 
+/// Merge saved transcript `from_id` into the one before it, `into_id` (17tnw2bm3y3): the repair
+/// for one sermon saved as two transcripts because listening stopped and restarted. The write
+/// happens on the host (`MergeTranscripts`), never through this process's read-only
+/// `transcript_db`. `{ok: true, transcript_id, gap_ms, moved_segments, discarded_note}` on
+/// success; `{ok: false, error: "refused" | "storage_error", message}` otherwise, with fixed
+/// messages only, because `message` is shown on the operator's screen (FR-082).
+#[tauri::command]
+async fn transcript_merge(
+    into_id: i64,
+    from_id: i64,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    match state.backend.merge_transcripts(into_id, from_id).await {
+        Ok(Some(summary)) => Ok(serde_json::json!({
+            "ok": true,
+            "transcript_id": into_id,
+            "gap_ms": summary.gap_ms,
+            "moved_segments": summary.moved_segments,
+            "discarded_note": summary.discarded_note,
+        })),
+        Ok(None) => Ok(serde_json::json!({
+            "ok": false, "error": "refused",
+            "message": "The host refused this merge. Only the transcript recorded right after \
+                this one can be merged into it, and neither may still be recording.",
+        })),
+        Err(_) => Ok(serde_json::json!({
+            "ok": false, "error": "storage_error",
+            "message": "The host reported a connection or protocol problem while merging. \
+                Check the connection and try again.",
+        })),
+    }
+}
+
 #[cfg(test)]
 mod transcript_view_tests {
     use super::*;
@@ -3077,6 +3157,8 @@ mod transcript_view_tests {
             "ai_label",
             "disclosure",
             "notes_provider",
+            "gaps",
+            "notes_partial",
         ];
         expected.sort_unstable();
         assert_eq!(got, expected, "the detail view contract changed; transcripts.js must change in the SAME merge request");
@@ -3263,6 +3345,71 @@ mod transcript_view_tests {
         assert!(view.ai_label.is_none());
         assert!(view.disclosure.is_none());
         assert!(view.notes_provider.is_none());
+    }
+
+    // --- 17tnw2bm3y3: a merged transcript's gap markers and partial-notes flag ---
+
+    /// `fixture_db`'s transcript (A: started 1_000, ended 9_000) with a second one (B: started
+    /// 20_000) merged into it at `merged_at_ms`. Returns the loaded merged transcript and B's
+    /// first segment id.
+    fn merged_fixture(merged_at_ms: i64) -> (transcript_repo::TranscriptDetail, u64) {
+        let db = fixture_db();
+        let a = transcript_repo::list(&db).expect("list")[0].id;
+        let b = transcript_repo::create(
+            &db,
+            &transcript_repo::NewTranscript {
+                label: "Sunday Service — Aug 4 (continued)".to_string(),
+                provider: "manual".to_string(),
+                plan_id: None,
+                started_at_ms: 20_000,
+            },
+        )
+        .expect("create b");
+        let b_first =
+            transcript_repo::append_segment(&db, b, 0, 2_000, "And so, church.").expect("append b");
+        transcript_repo::end(&db, b, 30_000).expect("end b");
+        transcript_repo::merge(&db, a, b, merged_at_ms).expect("merge");
+        (transcript_repo::load(&db, a).expect("load"), b_first as u64)
+    }
+
+    #[test]
+    fn a_merged_transcript_view_carries_its_gap_marker() {
+        let (t, b_first) = merged_fixture(50_000);
+        let view = build_transcript_detail_view(t, false, None);
+        let v = serde_json::to_value(&view).expect("view serialises");
+        assert_eq!(
+            v["gaps"],
+            serde_json::json!([{"before_segment_id": b_first, "gap_ms": 11_000}]),
+            "listening was off from A's end (9_000) to B's start (20_000)"
+        );
+    }
+
+    #[test]
+    fn notes_generated_before_the_merge_are_flagged_partial() {
+        // The fixture draft was generated at created_at_ms = 1_000, before the merge at 50_000.
+        let (t, _) = merged_fixture(50_000);
+        let draft = fixture_draft_view();
+        let view = build_transcript_detail_view(t, true, Some(&draft));
+        assert!(view.notes_partial);
+    }
+
+    #[test]
+    fn notes_regenerated_after_the_merge_are_not_partial() {
+        let (t, _) = merged_fixture(500);
+        let draft = fixture_draft_view(); // created_at_ms 1_000, after the merge at 500
+        let view = build_transcript_detail_view(t, true, Some(&draft));
+        assert!(!view.notes_partial);
+    }
+
+    #[test]
+    fn a_never_merged_transcript_has_no_gaps_and_no_partial_notes() {
+        let db = fixture_db();
+        let rows = transcript_repo::list(&db).expect("list");
+        let t = transcript_repo::load(&db, rows[0].id).expect("load");
+        let draft = fixture_draft_view();
+        let view = build_transcript_detail_view(t, true, Some(&draft));
+        assert!(view.gaps.is_empty());
+        assert!(!view.notes_partial);
     }
 }
 
@@ -9964,6 +10111,72 @@ mod regenerate_with_retention_tests {
         (app, id)
     }
 
+    // --- 17tnw2bm3y3: the `transcript_merge` command ---
+
+    struct FakeEditor(Option<selahcue_app::MergeSummary>);
+    impl selahcue_app::TranscriptEditor for FakeEditor {
+        fn merge(
+            &mut self,
+            _into_id: i64,
+            _from_id: i64,
+        ) -> Result<selahcue_app::MergeSummary, String> {
+            self.0
+                .ok_or_else(|| "secret words from the sermon".to_string())
+        }
+    }
+
+    fn state_with_editor(editor: FakeEditor) -> tauri::App<tauri::test::MockRuntime> {
+        let mut c = LiveController::new(ServicePlan::new("Test Service"), 320, 180, Theme::dark());
+        c.set_transcript_editor(Box::new(editor));
+        let app = tauri::test::mock_app();
+        app.handle().manage(AppState {
+            backend: Backend::Local(OperatorShell::new(Arc::new(Mutex::new(c)))),
+            deck: Mutex::new(crate::DeckWorkspace::demo()),
+            library: Mutex::new(crate::DeckLibrary::load(None)),
+            providers: Mutex::new(selahcue_core::providers::ProvidersConfig::default()),
+            providers_db: None,
+            transcript_db: None,
+            secrets: make_secret_store(),
+            link_status: Mutex::new(selahcue_lan::LinkStatus::local()),
+            link_next_attempt: Mutex::new(None),
+            media_store: None,
+        });
+        app
+    }
+
+    #[tokio::test]
+    async fn transcript_merge_reports_what_the_host_merged() {
+        let app = state_with_editor(FakeEditor(Some(selahcue_app::MergeSummary {
+            gap_ms: 30_000,
+            moved_segments: 4,
+            discarded_note: true,
+        })));
+        let result = transcript_merge(7, 8, app.state::<AppState>())
+            .await
+            .expect("command returns Ok(json)");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "ok": true,
+                "transcript_id": 7,
+                "gap_ms": 30_000,
+                "moved_segments": 4,
+                "discarded_note": true,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn transcript_merge_refusal_is_a_fixed_message() {
+        let app = state_with_editor(FakeEditor(None));
+        let result = transcript_merge(7, 8, app.state::<AppState>())
+            .await
+            .expect("command returns Ok(json) even on refusal");
+        assert_eq!(result["ok"], serde_json::json!(false));
+        assert_eq!(result["error"], serde_json::json!("refused"));
+        assert!(!result.to_string().contains("secret"));
+    }
+
     fn sample_draft(
         title: &str,
         ai_generated: bool,
@@ -13081,6 +13294,7 @@ fn main() {
             discard_sermon_note_regeneration,
             transcript_list,
             transcript_get,
+            transcript_merge,
             transcript_generate_notes,
             note_generation_limits,
             security_status

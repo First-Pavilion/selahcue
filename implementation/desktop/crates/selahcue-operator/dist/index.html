@@ -2498,6 +2498,20 @@
             <p id="tr-detail-meta" class="tr-detail-meta"></p>
           </div>
           <span id="tr-detail-notes" class="tr-notes-badge"></span>
+          <!-- 17tnw2bm3y3: fold the transcript recorded right after this one back into it (one
+               sermon saved as two because listening stopped and restarted). Shown only when
+               both are finished; transcripts.js decides from the loaded list. -->
+          <button id="tr-merge-next" class="tr-back tr-merge-next" type="button" hidden>Merge next transcript in…</button>
+        </div>
+        <div id="tr-merge-confirm" class="tr-merge-confirm" role="alertdialog" aria-labelledby="tr-merge-confirm-title"
+             aria-describedby="tr-merge-confirm-text" hidden>
+          <h3 id="tr-merge-confirm-title" class="tr-panel-h">Merge transcripts?</h3>
+          <p id="tr-merge-confirm-text" class="tr-merge-text"></p>
+          <div class="tr-merge-actions">
+            <button id="tr-merge-go" class="pp-generate tr-merge-go" type="button">Merge</button>
+            <button id="tr-merge-cancel" class="tr-back" type="button">Cancel</button>
+          </div>
+          <p id="tr-merge-error" class="tr-merge-error" role="alert" hidden></p>
         </div>
         <div id="tr-detail-error" class="tr-error" role="alert" hidden><span>Couldn't load this
             transcript.</span> <button id="tr-detail-retry" class="tr-error-retry"
@@ -2542,6 +2556,9 @@
              `.pp-gen-result` classes — with its own honest disclosure copy (transcripts.js).
              `#tr-gen-result` is ALSO where an EXISTING saved draft renders (view/edit,
              86akgqdxr), not only a freshly generated one — one panel, one render path. -->
+        <!-- 17tnw2bm3y3: the saved draft predates a merge, so it covers only the first part. -->
+        <p id="tr-notes-partial" class="pp-gen-info tr-notes-partial" role="status" hidden>These notes were written
+          before this transcript was merged, so they cover only the first part. Regenerate to include the rest.</p>
         <div id="tr-gen" class="tr-gen">
           <button id="tr-generate" class="pp-generate" type="button">✦   Generate Sermon Notes</button>
           <div id="tr-gen-preview" class="pp-gen-preview" hidden></div>

@@ -27,3 +27,12 @@ When speech-to-text stops mid-sermon (operator stops it by mistake, a crash, a d
 
 Approved by the owner on 2026-11-29. ClickUp: 17tnw2bm3y3.
 
+
+## As built (differences from the plan)
+
+- **Schema v27, not v26.** `main` had already reached v26 (scripture history), so `transcript_gap` is v26 → v27.
+- **No Dart fixture change.** The mobile controller never sends transcript or sermon-note commands. `MergeTranscripts` and `TranscriptsMerged` are pinned in `selahcue-lan/tests/test_protocol.rs` only, like the other operator-only commands.
+- **New permission `EditTranscripts`** (Operator only), rather than reusing `SaveSermonNotes`.
+- **No separate "still recording" check in the controller.** `transcript_repo::merge` refuses any transcript without `ended_at`, and the host writer sets `ended_at` only after its final flush. A controller check against the session's last confirmed id would wrongly block the most common case (stop, restart, stop, merge), because that id stays set after the session ends.
+- **Gap marker placement.** The marker is drawn inside the first row after the gap, as a full-width line above it, so the virtualised log's measured row height includes it (ADR-0026). It is not a separate row.
+- **The next transcript is found in the webview,** from the already-loaded list. No new list command was needed.

@@ -82,6 +82,7 @@
   var rowsHost = document.getElementById("tr-log-rows");
   var bottomSpacer = document.getElementById("tr-log-bottom-spacer");
   var liveEl = document.getElementById("tr-detail-live");
+  var pendingAnnounce = null; // 17tnw2bm3y3: prefixed to the next "Opened …" announcement
 
   // Detected scripture (86akgqdxr) — see the "Detected scripture" section below.
   var detEmptyEl = document.getElementById("tr-detections-empty");
@@ -269,11 +270,12 @@
     }
     return Math.min(pos, fenN - 1);
   }
-  function estRowHeight(text) {
+  function estRowHeight(text, hasGap) {
     var len = (text || "").length || 1;
     var lines = Math.max(1, Math.ceil(len / CHARS_PER_LINE));
-    return lines * LINE_HEIGHT_PX + ROW_VPAD;
+    return lines * LINE_HEIGHT_PX + ROW_VPAD + (hasGap ? GAP_MARKER_PX : 0);
   }
+  var GAP_MARKER_PX = 30; // .tr-gap: 18px line + 4px padding + 10px margin, less a little
   // D4's "free improvement" (ADR-0026): calibrate CHARS_PER_LINE ONCE per transcript, from the
   // REAL rendered column width, before the first row is placed — safe under I1/I2, since it runs
   // before any row exists and only sets the STARTING baseline every future estimate is computed
@@ -323,7 +325,7 @@
     heights = new Int32Array(fenN);
     fenwick = new Int32Array(fenN + 1);
     for (var i = 0; i < fenN; i++) {
-      heights[i] = estRowHeight(segs[i].text);
+      heights[i] = estRowHeight(segs[i].text, segs[i].gapBeforeMs != null);
       fenAdd(i, heights[i]);
     }
     measuredIds = Object.create(null);
@@ -445,6 +447,13 @@
     var row = el("div", "tr-line");
     row.dataset.segId = String(s.id);
     row._idx = idx;
+    // 17tnw2bm3y3: listening was off just before this segment (a merged transcript's seam).
+    if (s.gapBeforeMs != null) {
+      row.classList.add("tr-line-has-gap");
+      var gap = el("div", "tr-gap", "Listening paused for " + fmtTimestamp(s.gapBeforeMs).replace(/^0/, ""));
+      gap.setAttribute("role", "separator");
+      row.appendChild(gap);
+    }
     row.appendChild(el("span", "tr-line-t", fmtTimestamp(s.start_ms)));
     // 86akgqdxr: the "editable correction layer" 86ajtxzrn's schema reserved, made REACHABLE
     // from this screen — read-only in this ticket (see the linked follow-up for actual editing).
@@ -903,8 +912,17 @@
         segs.forEach(function (s) {
           if (Object.prototype.hasOwnProperty.call(corrById, s.id)) s.correctedText = corrById[s.id];
         });
+        // 17tnw2bm3y3: a merged transcript's gap markers, placed on the segment after each gap.
+        var gapBefore = {};
+        (Array.isArray(t.gaps) ? t.gaps : []).forEach(function (g) {
+          if (g.before_segment_id != null) gapBefore[g.before_segment_id] = g.gap_ms;
+        });
+        segs.forEach(function (s) {
+          if (Object.prototype.hasOwnProperty.call(gapBefore, s.id)) s.gapBeforeMs = gapBefore[s.id];
+        });
         buildHeights();
         renderDetailHeader(t);
+        renderMergeControls(t);
         // 86akgqdxr: detections + the saved draft's real content, alongside the transcript — one
         // workspace, not three separate places to piece together.
         renderDetections(t);
@@ -912,8 +930,11 @@
         renderWindow(0, Math.min(segs.length, WINDOW_ROWS));
         logEl.scrollTop = 0; // D5-exempt(init): before any scroll/animation can exist on this container
         logEl.focus();
-        liveEl.textContent = "Opened " + (t.label || "transcript") + ", " + fmtSegCount(segs.length) +
+        // 17tnw2bm3y3: an action that reopened this transcript (a merge) leads the announcement.
+        liveEl.textContent = (pendingAnnounce ? pendingAnnounce + " " : "") +
+          "Opened " + (t.label || "transcript") + ", " + fmtSegCount(segs.length) +
           ", " + (Array.isArray(t.detections) ? t.detections.length : 0) + " detected reference(s).";
+        pendingAnnounce = null;
       })
       .catch(function (e) {
         console.error("[SelahCue] transcript_get failed", e);
@@ -932,6 +953,82 @@
     // (always present) rather than leaving focus on a now-hidden element.
     var focusTarget = listEl.querySelector(".tr-card-open") || retryBtn;
     if (focusTarget) focusTarget.focus();
+  });
+
+  // ---------- Merge the next transcript in (17tnw2bm3y3) ----------
+  // One sermon saved as two transcripts because listening stopped and restarted: fold the one
+  // recorded right after this one back into it. The host does the merge and is the judge of
+  // what may merge; this only offers it when the loaded list says it can work (both finished,
+  // and the other is the very next transcript by start time).
+  var mergeBtn = document.getElementById("tr-merge-next");
+  var mergeBox = document.getElementById("tr-merge-confirm");
+  var mergeText = document.getElementById("tr-merge-confirm-text");
+  var mergeGo = document.getElementById("tr-merge-go");
+  var mergeCancel = document.getElementById("tr-merge-cancel");
+  var mergeErr = document.getElementById("tr-merge-error");
+  var notesPartialEl = document.getElementById("tr-notes-partial");
+  var mergeInto = null, mergeFrom = null, merging = false;
+  function nextTranscriptAfter(t) {
+    var ordered = transcripts.slice().sort(function (a, b) {
+      return (a.started_at_ms - b.started_at_ms) || (a.id - b.id);
+    });
+    for (var i = 0; i < ordered.length; i++) {
+      if (ordered[i].id === t.id) return ordered[i + 1] || null;
+    }
+    return null;
+  }
+  function closeMergeConfirm() {
+    if (mergeBox) mergeBox.hidden = true;
+    if (mergeErr) { mergeErr.hidden = true; mergeErr.textContent = ""; }
+  }
+  function renderMergeControls(t) {
+    closeMergeConfirm();
+    if (notesPartialEl) notesPartialEl.hidden = !t.notes_partial;
+    var next = t.ended_at_ms != null ? nextTranscriptAfter(t) : null;
+    mergeInto = next && next.ended_at_ms != null ? t : null;
+    mergeFrom = mergeInto ? next : null;
+    if (mergeBtn) mergeBtn.hidden = !mergeFrom;
+  }
+  if (mergeBtn) mergeBtn.addEventListener("click", function () {
+    if (!mergeFrom || !mergeInto) return;
+    var gapMs = Math.max(0, mergeFrom.started_at_ms - mergeInto.ended_at_ms);
+    var text = "\u201c" + (mergeFrom.label || "Untitled transcript") + "\u201d (" + fmtDate(mergeFrom.started_at_ms) +
+      ") will be added to the end of this transcript, after a " + fmtDuration(0, gapMs) +
+      " gap marker, and then removed from the list. This cannot be undone.";
+    if (mergeFrom.notes_generated) text += " Its sermon notes will be discarded; this transcript\u2019s notes are kept.";
+    mergeText.textContent = text;
+    mergeErr.hidden = true;
+    mergeBox.hidden = false;
+    mergeGo.focus();
+  });
+  if (mergeCancel) mergeCancel.addEventListener("click", function () {
+    closeMergeConfirm();
+    if (mergeBtn) mergeBtn.focus();
+  });
+  if (mergeGo) mergeGo.addEventListener("click", function () {
+    if (merging || !mergeFrom || !mergeInto) return;
+    merging = true;
+    mergeGo.disabled = true;
+    var intoId = mergeInto.id, fromId = mergeFrom.id;
+    invoke("transcript_merge", { intoId: intoId, fromId: fromId })
+      .then(function (r) {
+        if (!r || !r.ok) {
+          mergeErr.textContent = (r && r.message) || "The merge did not happen.";
+          mergeErr.hidden = false;
+          return;
+        }
+        closeMergeConfirm();
+        return loadList().then(function () {
+          if (openId === intoId) { pendingAnnounce = "Transcripts merged."; openTranscript(intoId); }
+          else liveEl.textContent = "Transcripts merged.";
+        });
+      })
+      .catch(function (e) {
+        console.error("[SelahCue] transcript_merge failed", e);
+        mergeErr.textContent = "The merge did not happen. Check the connection and try again.";
+        mergeErr.hidden = false;
+      })
+      .then(function () { merging = false; mergeGo.disabled = false; });
   });
 
   // ---------- Generate Sermon Notes from this stored transcript (86akcffy0; FR-122/130) --------
