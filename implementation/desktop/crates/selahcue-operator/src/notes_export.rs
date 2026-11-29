@@ -209,9 +209,8 @@ pub(crate) fn render_with_limits(
     if !warnings.is_empty() {
         return Err(ExportError::InvalidDraft);
     }
-    let font_ref = harfrust::FontRef::new(FONT).map_err(|_| ExportError::InvalidDraft)?;
-    let shaper_data = harfrust::ShaperData::new(&font_ref);
-    let face = shaper_data.shaper(&font_ref).build();
+    let shaping_font = harfrust::Font::new(FONT, 0).ok_or(ExportError::InvalidDraft)?;
+    let face = harfrust::ShaperFont::new(&shaping_font);
     let mut doc = PdfDocument::new("Saved sermon notes");
     let handle = PdfFontHandle::External(doc.add_font(&font));
     let mut layout = Layout {
@@ -334,7 +333,7 @@ struct Cluster {
 }
 struct Layout<'a> {
     font: &'a ParsedFont,
-    face: harfrust::Shaper<'a>,
+    face: harfrust::ShaperFont<'a, 'a>,
     handle: PdfFontHandle,
     pages: Vec<PdfPage>,
     ops: Vec<Op>,
@@ -354,10 +353,11 @@ impl Layout<'_> {
         {
             return Err(ExportError::InvalidDraft);
         }
-        let mut buffer = harfrust::UnicodeBuffer::new();
-        buffer.push_str(text);
-        buffer.guess_segment_properties();
-        let shaped = self.face.shape(buffer, harfrust::ShapeOptions::default());
+        let mut shaped = harfrust::Buffer::new();
+        shaped.push_str(text);
+        shaped.guess_segment_properties();
+        harfrust::shape(&self.face, &mut shaped, harfrust::ShapeOptions::default())
+            .map_err(|_| ExportError::InvalidDraft)?;
         let scale = size / self.face.units_per_em() as f32;
         let mut x = 0.0;
         let mut glyphs = Vec::new();

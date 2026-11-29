@@ -69,14 +69,15 @@ fn make_sink(_name: &str, _w: u32, _h: u32, _fps: u16) -> Option<Box<dyn VideoSi
     None
 }
 
-/// The real NDI backend (grafton-ndi 1.x → NDI SDK 6). Compiled ONLY under `--features ndi`,
-/// so the default build never references the native runtime. Written against grafton-ndi's
-/// documented 1.0 send API; a developer building the feature verifies it against the installed
-/// SDK (same contract as the feature-gated STT whisper backend).
+/// The real NDI backend (grafton-ndi 3.x → NDI SDK 6). Compiled ONLY under `--features ndi`,
+/// so the default build never references the native runtime. grafton-ndi 3 loads the NDI
+/// runtime dynamically when [`Ndi::new`] runs (executable directory, then
+/// `NDI_RUNTIME_DIR_V6`, then the platform loader path), so a missing runtime is a `None`
+/// here — NDI stays off — rather than a launch failure.
 #[cfg(feature = "ndi")]
 mod ndi_backend {
     use super::VideoSink;
-    use grafton_ndi::{PixelFormat, Sender, SenderOptions, VideoFrame, NDI};
+    use grafton_ndi::{FrameRate, Ndi, PixelFormat, Sender, SenderOptions, VideoFrame};
 
     /// A live NDI video source. SelahCue's RGBA8 frames go out as NDIlib RGBA (no conversion).
     /// The source closes when this is dropped (RAII).
@@ -84,26 +85,22 @@ mod ndi_backend {
         // Field order matters for drop order: the frame + sender drop before the NDI runtime.
         frame: VideoFrame,
         sender: Sender,
-        _ndi: NDI,
-        // Broadcast frame rate (numerator over 1), kept so a mid-stream resolution change can
-        // rebuild the frame without silently dropping back to a default rate.
-        fps: i32,
+        _ndi: Ndi,
+        // Broadcast frame rate, kept so a mid-stream resolution change can rebuild the frame
+        // without silently dropping back to grafton-ndi's 60 fps default.
+        fps: FrameRate,
     }
 
     impl NdiSink {
         pub fn new(name: &str, w: u32, h: u32, fps: u16) -> Option<Self> {
-            let ndi = NDI::new().ok()?;
-            // `SenderOptions::builder(..).build()` returns the options by value (NOT a `Result`),
-            // so it must not be `?`-unwrapped — doing so was a compile error that kept the whole
-            // `ndi` feature from ever building, which is why an "enabled" NDI output never
-            // appeared on the network.
-            let opts = SenderOptions::builder(name).clock_video(true).build();
+            let ndi = Ndi::new().ok()?;
+            let opts = SenderOptions::new(name).clock_video(true);
             let sender = Sender::new(&ndi, &opts).ok()?;
-            let fps = fps.max(1) as i32;
+            let fps = FrameRate::new(u32::from(fps.max(1)), 1).ok()?;
             let frame = VideoFrame::builder()
-                .resolution(w as i32, h as i32)
-                .frame_rate(fps, 1)
-                .pixel_format(PixelFormat::RGBA)
+                .resolution(w, h)
+                .frame_rate(fps)
+                .pixel_format(PixelFormat::Rgba)
                 .build()
                 .ok()?;
             Some(NdiSink {
@@ -119,11 +116,11 @@ mod ndi_backend {
         fn send_frame(&mut self, w: u32, h: u32, rgba: &[u8]) {
             // A resolution drift (rare) rebuilds the frame; a build failure keeps the old size
             // and simply skips this frame rather than panicking (never-blank discipline).
-            if self.frame.width() != w as i32 || self.frame.height() != h as i32 {
+            if self.frame.width() != w || self.frame.height() != h {
                 match VideoFrame::builder()
-                    .resolution(w as i32, h as i32)
-                    .frame_rate(self.fps, 1)
-                    .pixel_format(PixelFormat::RGBA)
+                    .resolution(w, h)
+                    .frame_rate(self.fps)
+                    .pixel_format(PixelFormat::Rgba)
                     .build()
                 {
                     Ok(f) => self.frame = f,
@@ -133,7 +130,8 @@ mod ndi_backend {
             let dst = self.frame.data_mut();
             let n = dst.len().min(rgba.len());
             dst[..n].copy_from_slice(&rgba[..n]);
-            self.sender.send_video(&self.frame);
+            // A failed send drops this one frame; the next frame tries again (never-blank).
+            let _ = self.sender.send_video(&self.frame);
         }
     }
 }

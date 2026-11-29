@@ -242,10 +242,16 @@ else
 NDI_OS := windows
 endif
 NDI_DIR := $(abspath $(DESKTOP)/vendor/ndi/$(NDI_OS))
+# grafton-ndi 3 loads the runtime with dlopen when the sink starts, searching the executable's
+# directory, then NDI_RUNTIME_DIR_V6, then @rpath/DYLD_LIBRARY_PATH (macOS) or the native loader
+# path (Linux). A dev build in target/ has neither the runtime beside it nor an rpath, and
+# DYLD_FALLBACK_LIBRARY_PATH is NOT in that search, so without NDI_RUNTIME_DIR_V6 the dev run
+# silently comes up with NDI off. The packaged apps find it on their own (next to the .exe on
+# Windows, Contents/Frameworks via the installer's rpath on macOS).
 ifeq ($(UNAME),Darwin)
-NDI_LOADER := DYLD_FALLBACK_LIBRARY_PATH="$(NDI_DIR)/lib"
+NDI_LOADER := DYLD_FALLBACK_LIBRARY_PATH="$(NDI_DIR)/lib" NDI_RUNTIME_DIR_V6="$(NDI_DIR)/lib"
 else ifeq ($(UNAME),Linux)
-NDI_LOADER := LD_LIBRARY_PATH="$(NDI_DIR)/lib/x86_64-linux-gnu"
+NDI_LOADER := LD_LIBRARY_PATH="$(NDI_DIR)/lib/x86_64-linux-gnu" NDI_RUNTIME_DIR_V6="$(NDI_DIR)/lib/x86_64-linux-gnu"
 else
 NDI_LOADER :=
 endif
