@@ -58,6 +58,7 @@ pub mod limits;
 pub mod model;
 mod ooxml;
 mod pkgpath;
+pub mod plan_bundle;
 pub mod pptx;
 pub mod report;
 pub mod safe_extract;
@@ -75,7 +76,8 @@ pub use report::{
     ImportReport, LimitKind, Notice, Severity, SkipKind, SkippedItem, TruncatedField, Truncation,
 };
 pub use safe_extract::{
-    safe_extract_zip, ExtractedFile, RefusalReason, RefusedEntry, SafeExtractResult,
+    safe_extract_zip, safe_extract_zip_within, ExtractLimits, ExtractedFile, RefusalReason,
+    RefusedEntry, SafeExtractResult,
 };
 pub use sink::{ImageProbe, MediaSink, RecordingSink, RefusingSink};
 pub use source::{ByteSource, MemorySource};

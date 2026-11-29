@@ -122,8 +122,44 @@ pub fn safe_extract_zip(
     src: &mut dyn ByteSource,
     cancel: &dyn Fn() -> bool,
 ) -> Result<SafeExtractResult, ImportError> {
+    safe_extract_zip_within(src, ExtractLimits::DEFAULT, cancel)
+}
+
+/// Tighter-than-default output budgets for one [`safe_extract_zip_within`] pass, for a caller
+/// whose archive format is much smaller than a presentation (the plan bundle, FR-139). Both caps
+/// only ever TIGHTEN the reader's own: an entry is still held to `MAX_ENTRY_INFLATED_BYTES`, the
+/// archive to the whole-archive bomb budget and every inflate to the ratio guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExtractLimits {
+    /// Most bytes any one admitted entry may produce. An entry past it is refused
+    /// ([`RefusalReason::EntryTooLarge`]) and its bytes are never handed back.
+    pub max_entry_bytes: usize,
+    /// Most bytes all admitted entries together may produce. Each entry is read with at most the
+    /// REMAINING budget, so the bytes one pass can hold are bounded by this figure however many
+    /// entries the archive names; an entry that would cross it is refused as `EntryTooLarge`.
+    pub max_total_bytes: usize,
+}
+
+impl ExtractLimits {
+    /// What [`safe_extract_zip`] has always used: each entry capped at
+    /// [`MAX_TOTAL_EXTRACTED_BYTES`] (and, inside the reader, `MAX_ENTRY_INFLATED_BYTES`), and no
+    /// running total beyond the reader's own budgets.
+    pub const DEFAULT: ExtractLimits = ExtractLimits {
+        max_entry_bytes: MAX_TOTAL_EXTRACTED_BYTES,
+        max_total_bytes: usize::MAX,
+    };
+}
+
+/// [`safe_extract_zip`] with caller-tightened output budgets ([`ExtractLimits`]). Same entry
+/// validation, same refusal mapping, same reader: only the amount of output admitted differs.
+pub fn safe_extract_zip_within(
+    src: &mut dyn ByteSource,
+    limits: ExtractLimits,
+    cancel: &dyn Fn() -> bool,
+) -> Result<SafeExtractResult, ImportError> {
     let mut archive = ZipArchive::open(src)?;
     let mut result = SafeExtractResult::default();
+    let mut produced: usize = 0;
     let count = archive.entries().len();
     for idx in 0..count {
         if cancel() {
@@ -164,11 +200,16 @@ pub fn safe_extract_zip(
             });
             continue;
         }
-        match archive.read_entry(idx, MAX_TOTAL_EXTRACTED_BYTES, cancel) {
-            Ok(bytes) => result.files.push(ExtractedFile {
-                relative_path,
-                bytes,
-            }),
+        let remaining = limits.max_total_bytes.saturating_sub(produced);
+        let max_out = limits.max_entry_bytes.min(remaining);
+        match archive.read_entry(idx, max_out, cancel) {
+            Ok(bytes) => {
+                produced = produced.saturating_add(bytes.len());
+                result.files.push(ExtractedFile {
+                    relative_path,
+                    bytes,
+                })
+            }
             // ArchiveTooLarge, Cancelled and Source escalate — past them nothing further in the
             // file can be trusted to be proportionate or even readable. Every other reason drops
             // just this entry and continues. The mapping mirrors `pptx.rs`'s own handling of the
