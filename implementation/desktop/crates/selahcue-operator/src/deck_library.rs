@@ -573,7 +573,6 @@ impl DeckLibrary {
     /// The globally unique identity of the saved deck `id`, or `None` if there is no such deck or it
     /// could not be given one (see [`mint_uid`](Self::mint_uid)). A deck in the undo-delete trash
     /// is not in the library and has no answer here.
-    #[allow(dead_code)] // consumed by the plan-bundle export (FR-139, 86ak0qn15)
     pub fn uid_of(&self, id: DeckId) -> Option<DeckUid> {
         self.decks.iter().find(|d| d.id() == id)?.uid().cloned()
     }
@@ -581,7 +580,6 @@ impl DeckLibrary {
     /// The saved deck that carries `uid`, as the facts an imported link is rebuilt from, or `None`.
     /// Only SAVED decks answer: a deleted deck is missing, even if "Undo delete" could bring it
     /// back, because a plan must not claim a presentation the library does not currently hold.
-    #[allow(dead_code)] // consumed by the plan-bundle import (FR-139, 86ak0qn15)
     pub fn find_by_uid(&self, uid: &DeckUid) -> Option<LocalDeck> {
         let d = self.decks.iter().find(|d| d.uid() == Some(uid))?;
         Some(LocalDeck {
@@ -593,7 +591,6 @@ impl DeckLibrary {
 
     /// A deck link as it may leave this machine: this library's identity for the deck, never its
     /// local number ([`export_deck_link`]). `None` for anything but a deck link.
-    #[allow(dead_code)] // consumed by the plan-bundle export (FR-139, 86ak0qn15)
     pub fn export_link(&self, content: &ItemContent) -> Option<PortableDeckLink> {
         export_deck_link(content, |id| self.uid_of(DeckId(id)))
     }
@@ -601,7 +598,6 @@ impl DeckLibrary {
     /// Bind a deck link that arrived from another machine to THIS library: the saved deck with the
     /// same identity, or the missing-content state ([`import_deck_link`]). Never a deck chosen by
     /// the sender's local number. Reads the library only -- it adds, removes and renumbers nothing.
-    #[allow(dead_code)] // consumed by the plan-bundle import (FR-139, 86ak0qn15)
     pub fn import_link(&self, link: &PortableDeckLink) -> (ItemContent, DeckLinkMatch) {
         import_deck_link(link, |uid| self.find_by_uid(uid))
     }

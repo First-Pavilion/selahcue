@@ -2150,6 +2150,13 @@ EXPECTED_MIN_CHECKS = 3166
 # retires its Merge, and clicking it sends nothing; reopening restores it (the old ok(true)
 # placeholder became the real assertion).
 EXPECTED_MIN_CHECKS = 3168
+# 3168 -> 3182 (86ak0qn15, FR-139 plan bundles): measured, 0 new FAIL. +15 -1: the disabled
+# "Import a plan bundle…" placeholder check became the live control's checks (preview says
+# presentations are not part of the bundle, "not in this library" never "deleted", media listed by
+# name, nothing sent before confirm or on cancel, confirm carries token + name, the host's view is
+# rendered, a refused bundle opens nothing), Export in the Plan Summary (sent, reported, a failure
+# is an alert), and the deck-0 card wording with its deleted-deck control.
+EXPECTED_MIN_CHECKS = 3182
 
 
 def find_chrome():
@@ -3178,6 +3185,24 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
         delete pv.summary;
       }
       return Promise.resolve(pv);
+    }
+    // Plan bundles (FR-139). Export replies with what the driver parked (default: saved); the
+    // preview replies with __bundlePreviewReply (default: the operator cancelled the picker);
+    // confirm is a plan replacement like import_plan, returning the host's new view.
+    if (cmd === "export_plan_bundle") {
+      if (window.__bundleExportRejectOnce) { window.__bundleExportRejectOnce = false; return Promise.reject("the plan bundle couldn't be saved there"); }
+      return Promise.resolve(JSON.parse(JSON.stringify(window.__bundleExportReply || { outcome: "saved", items: 2, bytes: 900 })));
+    }
+    if (cmd === "preview_plan_bundle") {
+      return Promise.resolve(JSON.parse(JSON.stringify(window.__bundlePreviewReply || { outcome: "cancelled" })));
+    }
+    if (cmd === "confirm_plan_bundle") {
+      if (window.__planRejectOnce) { window.__planRejectOnce = false; return Promise.reject(new Error("simulated host rejection")); }
+      var bv = JSON.parse(JSON.stringify(window.__planLifeReply || V));
+      if (args && typeof args.name === "string") bv.plan_name = args.name;
+      bv.items = [{ id: 900, kind: "song", title: "Bundled song", is_live: false, is_staged: false }];
+      delete bv.summary;
+      return Promise.resolve(bv);
     }
     // Blackout mirrors the host: it MUTATES the state and returns the new view. It used to fall
     // through to `Promise.resolve(null)`, so the engaged blackout state could never be exercised
@@ -13513,9 +13538,75 @@ DRIVER = r"""
       ok(el("plan-empty-duplicate").disabled && !!el("plan-empty-no-library") &&
          /saved-plan library/i.test(el("plan-empty-no-library").textContent),
          "PL AC-17: 'Duplicate previous' states its real reason — duplicate_plan copies the OPEN plan, and this build keeps exactly one, so there is no past service to choose from");
-      ok(el("plan-empty-bundle").disabled && !!el("plan-empty-no-bundle") &&
-         /media/i.test(el("plan-empty-no-bundle").textContent),
-         "PL AC-17: FR-139's plan BUNDLE is a named, disabled affordance — the run-sheet import must not stand in for it and silently drop every operator's media");
+      // --- FR-139: the plan BUNDLE import is live, previewed, and installs only on confirm -----
+      ok(!el("plan-empty-bundle").disabled && !el("plan-empty-no-bundle"),
+         "FR-139: 'Import a plan bundle…' is a live control with edit permission (it was a disabled placeholder)");
+      var BUNDLE_PREVIEW = { outcome: "ready", token: 41, preview: {
+        name: "Christmas Eve", item_count: 3, kinds: [["slide_group", 1], ["song", 1], ["media", 1]],
+        decks: [{ item: 1, title: "Nativity slides", label: "Nativity", in_library: false }],
+        media_not_carried: [{ item: 3, title: "Countdown", name: "countdown.mp4" }],
+        themed_items: 0, format_version: 1, app_version: "0.1.0" } };
+      window.__bundlePreviewReply = BUNDLE_PREVIEW;
+      var bcBefore = plCalls("confirm_plan_bundle").length;
+      el("plan-empty-bundle").click();
+      await sleep(30);
+      var bDlg = document.querySelector(".pm-confirm");
+      var bText = bDlg ? bDlg.textContent : "";
+      ok(!!bDlg && /Presentations are not part of the bundle/.test(bText),
+         "FR-139: the import preview states that presentations are not part of the bundle (owner decision 2026-11-29)");
+      ok(/not in this library/.test(bText) && /Nativity/.test(bText) && !/deleted|removed/i.test(bText),
+         "FR-139: a presentation the library lacks is named as 'not in this library', never as deleted or removed");
+      ok(/countdown\.mp4/.test(bText) && /not carried/.test(bText),
+         "FR-139: media the bundle does not carry is listed by name, so the relink is explicit, never a silent broken item");
+      ok(/3 items/.test(bText) && el("pm-prompt-input").value === "Christmas Eve",
+         "FR-139: the preview says what will be created, with the bundle's own name prefilled");
+      ok(plCalls("confirm_plan_bundle").length === bcBefore,
+         "FR-139: previewing installs nothing — no confirm is sent before the operator confirms");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await sleep(20);
+      ok(plCalls("confirm_plan_bundle").length === bcBefore && !document.querySelector(".pm-confirm"),
+         "FR-139: cancelling the preview sends nothing and changes nothing");
+      el("plan-empty-bundle").click();
+      await sleep(30);
+      el("pm-prompt-input").value = "Christmas Eve 2026";
+      dlgOk().click();
+      await sleep(40);
+      var bcCalls = plCalls("confirm_plan_bundle");
+      var bcLast = bcCalls.length ? bcCalls[bcCalls.length - 1].args || {} : {};
+      ok(bcCalls.length === bcBefore + 1 && bcLast.token === 41 && bcLast.name === "Christmas Eve 2026",
+         "FR-139: confirming sends exactly one confirm_plan_bundle carrying the preview's token and the chosen name");
+      ok(document.querySelectorAll("#plan-b-list .plan-b-row").length === 1,
+         "FR-139: ...and the run sheet re-renders from the view the HOST returned");
+      window.__bundlePreviewReply = { outcome: "rejected", reason: "this plan bundle was made by a newer version of SelahCue" };
+      openPlan(emptyLife({ publish: PUB_CLEAN }));
+      var bcRej = plCalls("confirm_plan_bundle").length;
+      el("plan-empty-bundle").click();
+      await sleep(30);
+      ok(!document.querySelector(".pm-confirm") && plCalls("confirm_plan_bundle").length === bcRej &&
+         /newer version/.test(el("plan-notice").textContent) && /Nothing was changed/.test(el("plan-notice").textContent),
+         "FR-139: a refused bundle (version too new) opens no dialog, installs nothing and says nothing changed");
+      window.__bundlePreviewReply = null;
+      // Export lives in the Plan Summary beside Duplicate, and reports that presentations stay.
+      openPlan(lifeView({ publish: PUB_CLEAN }));
+      var exBefore = plCalls("export_plan_bundle").length;
+      ok(!!el("plan-sum-export") && !el("plan-sum-export").disabled && !!el("plan-sum-import-bundle"),
+         "FR-139: the Plan Summary offers 'Export plan…' and 'Import plan bundle…'");
+      el("plan-sum-export").click();
+      await sleep(30);
+      ok(plCalls("export_plan_bundle").length === exBefore + 1 &&
+         /Exported 2 items/.test(el("plan-notice").textContent) && /not part of the bundle/.test(el("plan-notice").textContent),
+         "FR-139: export sends export_plan_bundle and the notice says presentations and media are not carried");
+      window.__bundleExportRejectOnce = true;
+      el("plan-sum-export").click();
+      await sleep(30);
+      ok(!!el("plan-notice").querySelector("p[role=alert]") && /couldn't be saved/.test(el("plan-notice").textContent),
+         "FR-139: a failed export is reported in the host's own words, as an alert");
+      var nilCard = planDeckCard({ kind: "deck", id: 0, label: "Nativity", status: "missing" });
+      ok(/not in this library/.test(nilCard.textContent) && !/deleted/.test(nilCard.textContent),
+         "FR-139: an imported link the library lacks (deck 0) reads 'not in this library', not 'deleted'");
+      var goneCard = planDeckCard({ kind: "deck", id: 987654, label: "Old deck", status: "missing" });
+      ok(/deleted from the library/.test(goneCard.textContent),
+         "FR-139 (control): a link to a deck this library really deleted still says so");
 
       // --- import: a run-sheet item list, typed per line ----------------------------------------
       openPlan(emptyLife({ publish: PUB_CLEAN }));
