@@ -790,11 +790,12 @@ fn operator_presentation_media_surface_is_wired() {
     for needle in [
         "pmOpenMediaModal",
         "pmCloseMediaModal",
-        "\"pm-confirm-back pm-media-back\"", // the global key-guard sentinel class
+        "backClass: \"pm-media-back\"", // on the shared scDialog, which adds the .pm-confirm-back sentinel
         "\"pm-media-grid\"",
         "\"pm-import\"",
         "\"pm-media-insert\"",
-        "\"pm-media-confirm\"", // the inline remove confirmation (pmConfirm cannot open over a modal)
+        "dlgId: \"pm-media-confirm\"", // the remove confirm, a pmConfirm STACKED over the modal (17tnw2bm4bd)
+        "stack: true,",
         "deck_add_image_elements",
         "deck_import_images",
         "media_thumbnail",

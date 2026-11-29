@@ -2150,6 +2150,20 @@ EXPECTED_MIN_CHECKS = 3166
 # retires its Merge, and clicking it sends nothing; reopening restores it (the old ok(true)
 # placeholder became the real assertion).
 EXPECTED_MIN_CHECKS = 3168
+# 3168 -> 3198 (dialogs, part 2, 17tnw2bm4bd, owner 2026-11-29): measured, 0 new FAIL. +30.
+# Consent "Review before sending" is a dialog (+6: modal on the shared scrim, scrim stops 56px up,
+# shared ×/lg width, the dlgKeyProbe never reaches Live, Esc = Cancel with nothing sent and focus
+# back on Generate, reopen). Regeneration decision is a dialog (+4: Keep focused, the key probe,
+# Esc = decide later leaving it pending, "Review new draft" reopens; the banner checks now assert
+# the dialog). Media remove is a confirm stacked over the library (+3: second layer above it, Tab
+# stays in the top layer, Esc returns focus into the library; the inline-bar un-hide-order check
+# became the alertdialog name/description check). New DLG block (+17): account setup as a dialog
+# on first run (modal, labelled by the visible heading, 56px scrim, BLACKOUT hit-testable, × says
+# what dismiss does, Tab trap, Ctrl+Shift+B pierces, the key probe on a card button, Esc = Skip),
+# the probe's no-dialog control, the Settings copy (opens as the dialog, Esc returns focus), and one
+# header/×/width/radius (every × identical with an aria-label, the confirm header + sm width +
+# 14px radius, Esc closes it, palette/search/shortcuts/account on md, the palette × by Tab).
+EXPECTED_MIN_CHECKS = 3198
 
 
 def find_chrome():
@@ -4277,6 +4291,7 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
     // --- Providers & Privacy (Settings 338:124) ---
     if (cmd === "pilot_access_status") return Promise.resolve(window.__task3PilotStatus || null);
     if (cmd === "account_view") return Promise.resolve(window.__acctView || null);
+    if (cmd === "account_skip_setup") return Promise.resolve(window.__acctSkipView || null);
     if (cmd === "providers_view") return Promise.resolve(ppView()); // the resync read is NEVER rejected
     // One-shot rejection hook for the PP MUTATION commands only (not providers_view): lets the driver
     // exercise the "host rejected a setting" path — the optimistic control must revert to the
@@ -4768,6 +4783,27 @@ DRIVER = r"""
     return !!b;
   }
   function openThenConfirm(btn){ openDialog(btn); return confirmModal(); }
+  // 17tnw2bm4bd: the live keys a dialog must hold back. Dispatches B, Enter, →, ←, Space, Backspace
+  // and "." at `target` (inside an open dialog), then Esc, Esc, and returns the Live commands that
+  // leaked. The transport keys only act while the console surface is active, so the probe makes it
+  // active for its own length: what it tests is the DIALOG guard, never the surface guard (a dialog
+  // on Transcripts would otherwise pass vacuously). A final Shift disarms any Esc it armed.
+  var DLG_LIVE_CMDS = ["next", "previous", "go_live", "present_authored", "clear", "blackout", "clear_layer"];
+  async function dlgKeyProbe(target){
+    var cons = document.getElementById("surface-console"), wasActive = cons.classList.contains("active");
+    cons.classList.add("active");
+    var from = window.__calls.length;
+    var key = function(t, k){ t.dispatchEvent(new KeyboardEvent("keydown", {key:k, bubbles:true, cancelable:true})); };
+    ["b", "Enter", "ArrowRight", "ArrowLeft", " ", "Backspace", "."].forEach(function(k){ key(target, k); });
+    var openAfterKeys = !!target.closest(".pm-confirm-back");
+    key(target, "Escape");
+    key(document.activeElement || document.body, "Escape");
+    await sleep(20);
+    var leaked = window.__calls.slice(from).filter(function(c){ return DLG_LIVE_CMDS.indexOf(c.cmd) >= 0; }).map(function(c){ return c.cmd; });
+    key(document.body, "Shift");
+    if (!wasActive) cons.classList.remove("active");
+    return { leaked: leaked, openAfterKeys: openAfterKeys };
+  }
   var sleep=(ms)=>new Promise(function(r){setTimeout(r,ms);});
   // Poll a predicate up to `tries`×20ms of virtual time instead of a fixed sleep (audit #11):
   // the gate then waits exactly as long as the boot render needs and stays deterministic
@@ -7835,34 +7871,47 @@ DRIVER = r"""
       Array.from(document.querySelectorAll('.pm-confirm .pm-btn-danger')).filter(function(b){ return /Delete slide/.test(b.textContent); })[0].click();
       ok(window.__calls.some(function(c){ return c.cmd === "deck_remove_slide"; }), "PM: confirming delete-slide drives deck_remove_slide");
 
-      // --- C-002 Remove-media confirmation, INLINE in the media modal, with the in-use warning ---
-      // (The shared confirm dialog refuses to open over another `.pm-confirm-back`, so the modal owns
-      // its own role=alert bar.)
+      // --- C-002 Remove-media confirmation, a pmConfirm STACKED over the media modal (17tnw2bm4bd;
+      // it used to be an inline role=alert bar because the shared confirm could not open over another
+      // `.pm-confirm-back`), with the in-use warning ---
       el("pm-open-media").click();
       await waitFor(function(){ return !!el("pm-media-back"); });
       var inUseCell = Array.from(document.querySelectorAll("#pm-media-grid .pm-asset")).filter(function(cell){
         var d = cell.querySelector(".pm-asset-del"); return d && /used on 2/i.test(d.getAttribute("aria-label") || ""); })[0];
       ok(!!inUseCell, "PM: an in-use asset cell has a remove affordance labelling its usage (C-002)");
-      inUseCell.querySelector(".pm-asset-del").click();
-      await waitFor(function(){ return !el("pm-media-confirm").hidden; });
-      ok(el("pm-media-confirm").getAttribute("role") === "alert" && !!el("pm-media-confirm").querySelector(".pm-media-confirm-warn")
-         && /2 slide/i.test(el("pm-media-confirm").querySelector(".pm-media-confirm-warn").textContent),
-         "PM: removing an in-use asset shows the inline role=alert bar warning 'Used on 2 slides'");
+      var inUseDel = inUseCell.querySelector(".pm-asset-del");
+      inUseDel.click();
+      await waitFor(function(){ return !!el("pm-media-confirm"); });
+      ok(el("pm-media-confirm").getAttribute("role") === "alertdialog" && !!el("pm-media-confirm").querySelector(".pm-confirm-warn")
+         && /2 slide/i.test(el("pm-media-confirm").querySelector(".pm-confirm-warn").textContent),
+         "PM: removing an in-use asset opens the remove confirm (role=alertdialog) warning 'Used on 2 slides'");
       ok(/can’t be undone/.test(el("pm-media-confirm").textContent) && !/You can undo/i.test(el("pm-media-confirm").textContent),
-         "PM: the bar says removal deletes SelahCue's copy and can't be undone (it used to claim 'You can undo it')");
-      ok(document.activeElement === el("pm-media-keep"), "PM: the inline confirmation focuses Keep (the safe default)");
+         "PM: the confirm says removal deletes SelahCue's copy and can't be undone (it used to claim 'You can undo it')");
+      ok(document.activeElement === el("pm-media-keep"), "PM: the remove confirm focuses Keep (the safe default)");
+      // Stacked: the confirm is its OWN dialog layer above the library, which stays open under it.
+      var stackBacks = document.querySelectorAll(".pm-confirm-back");
+      ok(stackBacks.length === 2 && stackBacks[0] === el("pm-media-back") && stackBacks[1].contains(el("pm-media-confirm")) &&
+         Number(getComputedStyle(stackBacks[1]).zIndex) > Number(getComputedStyle(stackBacks[0]).zIndex),
+         "PM stacked confirm (17tnw2bm4bd): the remove confirm is a second dialog layer ABOVE the library, which stays open beneath it");
+      // The Tab trap belongs to the TOP layer only: Tab from Keep stays in the confirm.
+      document.dispatchEvent(new KeyboardEvent("keydown", {key:"Tab", bubbles:true, cancelable:true}));
+      ok(el("pm-media-confirm").contains(document.activeElement),
+         "PM stacked confirm: Tab stays inside the top layer (the confirm), never into the library beneath it");
+      el("pm-media-keep").focus();
       var rmBefore = window.__calls.filter(function(c){ return c.cmd === "deck_remove_media"; }).length;
       document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
-      ok(el("pm-media-confirm").hidden && !!el("pm-media-back"),
-         "PM: Esc backs out ONE layer — it dismisses the remove bar and leaves the library open");
-      ok(window.__calls.filter(function(c){ return c.cmd === "deck_remove_media"; }).length === rmBefore, "PM: dismissing the bar removes nothing");
+      ok(!el("pm-media-confirm") && !!el("pm-media-back"),
+         "PM: Esc closes ONLY the top layer — it dismisses the remove confirm and leaves the library open");
+      ok(window.__calls.filter(function(c){ return c.cmd === "deck_remove_media"; }).length === rmBefore, "PM: dismissing the confirm removes nothing");
+      ok(el("pm-media-back").contains(document.activeElement) && document.activeElement !== document.body,
+         "PM stacked confirm: after Esc, focus returns INTO the media library (the tile's remove button), not behind the scrim");
       inUseCell = Array.from(document.querySelectorAll("#pm-media-grid .pm-asset")).filter(function(cell){
         var d = cell.querySelector(".pm-asset-del"); return d && /used on 2/i.test(d.getAttribute("aria-label") || ""); })[0];
       inUseCell.querySelector(".pm-asset-del").click();
-      await waitFor(function(){ return !el("pm-media-confirm").hidden; });
+      await waitFor(function(){ return !!el("pm-media-confirm"); });
       el("pm-media-remove").click();
       ok(window.__calls.some(function(c){ return c.cmd === "deck_remove_media" && c.args.id === 1; }), "PM: confirming remove-media drives deck_remove_media(id)");
-      ok(el("pm-media-confirm").hidden, "PM: the bar closes once removal is confirmed");
+      ok(!el("pm-media-confirm") && !!el("pm-media-back"), "PM: the confirm closes once removal is confirmed, and the library stays open");
       ok(document.activeElement === el("pm-media-q"), "PM: after Remove, focus goes to the search field (the confirming control is gone; focus must not fall to the page behind the modal)");
       document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
       ok(!el("pm-media-back"), "PM: a second Esc closes the library");
@@ -7877,21 +7926,19 @@ DRIVER = r"""
       var removeCell = function(re){ return Array.from(document.querySelectorAll("#pm-media-grid .pm-asset")).filter(function(c){ return re.test(c.textContent); })[0]; };
       var removeBar = async function(re){
         removeCell(re).querySelector(".pm-asset-del").click();
-        await waitFor(function(){ return !el("pm-media-confirm").hidden; });
+        await waitFor(function(){ return !!el("pm-media-confirm"); });
       };
       var removeCalls = function(id){ return window.__calls.filter(function(c){ return c.cmd === "deck_remove_media" && c.args.id === id; }).length; };
       // Control first: an asset NO other deck shows keeps today's wording — it deletes the copy.
-      // The bar is a role="alert" region, so it must be on the a11y tree BEFORE its text changes:
-      // the first thing that happens to it is the `hidden` attribute coming off, then it is filled.
-      var barRecs = [];
-      var barObs = new MutationObserver(function(rs){ rs.forEach(function(r){ barRecs.push(r.type === "attributes" ? "attr:" + r.attributeName : "child"); }); });
-      barObs.observe(el("pm-media-confirm"), {attributes:true, attributeFilter:["hidden"], childList:true});
+      // The confirm is a modal alertdialog: what it asks is announced from its accessible name and
+      // description (it replaced a role=alert bar whose un-hide-before-fill order this used to pin).
       await removeBar(/sunrise/);
-      barObs.takeRecords().forEach(function(r){ barRecs.push(r.type === "attributes" ? "attr:" + r.attributeName : "child"); });
-      barObs.disconnect();
-      ok(barRecs[0] === "attr:hidden" && barRecs.indexOf("child") > 0,
-         "PM remove: the alert bar is un-hidden BEFORE it is filled, so the announcement is not lost (mutation order: " + barRecs.join(",") + ")");
-      ok(/deletes SelahCue’s copy/.test(el("pm-media-confirm").textContent) && !el("pm-media-confirm").querySelector(".pm-media-confirm-warn"),
+      var rmDlg = el("pm-media-confirm");
+      var rmName = (document.getElementById(rmDlg.getAttribute("aria-labelledby") || "") || {}).textContent || "";
+      ok(rmDlg.getAttribute("aria-modal") === "true" && /Remove sunrise/.test(rmName) &&
+         (rmDlg.getAttribute("aria-describedby") || "").split(/\s+/).indexOf("pm-confirm-body") >= 0,
+         "PM remove: the remove confirm is a labelled modal alertdialog ('" + rmName + "') whose description carries what removal does");
+      ok(/deletes SelahCue’s copy/.test(el("pm-media-confirm").textContent) && !el("pm-media-confirm").querySelector(".pm-confirm-warn"),
          "PM remove: an asset no other deck shows still says it deletes SelahCue's copy, with no keep notice");
       el("pm-media-keep").click();
       // Now the same asset, shown by 2 other saved decks.
@@ -7902,15 +7949,16 @@ DRIVER = r"""
       ok(/also used in 2 other presentations/.test(removeCell(/sunrise/).querySelector(".pm-asset-del").getAttribute("aria-label")),
          "PM remove: the remove affordance names the other presentations that use the asset (not colour/position only)");
       await removeBar(/sunrise/);
-      var keepDesc = (el("pm-media-keep").getAttribute("aria-describedby") || "").split(/\s+/).map(function(i){ var n = document.getElementById(i); return n ? n.textContent : ""; }).join(" ");
-      ok(/Remove sunrise/.test(keepDesc) && /keeps its copy of the file/.test(keepDesc) && /2 other presentations/.test(keepDesc) && el("pm-media-confirm").getAttribute("role") === "alert",
-         "PM remove: focus lands on Keep, so the bar's own text is Keep's accessible description (what is being asked is read next to the button): " + keepDesc);
-      var keepWarn = (el("pm-media-confirm").querySelector(".pm-media-confirm-warn") || {}).textContent || "";
+      var keepDlg = el("pm-media-confirm");
+      var keepDesc = [keepDlg.getAttribute("aria-labelledby") || ""].concat((keepDlg.getAttribute("aria-describedby") || "").split(/\s+/)).map(function(i){ var n = document.getElementById(i); return n ? n.textContent : ""; }).join(" ");
+      ok(document.activeElement === el("pm-media-keep") && /Remove sunrise/.test(keepDesc) && /keeps its copy of the file/.test(keepDesc) && /2 other presentations/.test(keepDesc) && keepDlg.getAttribute("role") === "alertdialog",
+         "PM remove: focus lands on Keep inside an alertdialog whose name + description say what is being asked: " + keepDesc);
+      var keepWarn = (el("pm-media-confirm").querySelector(".pm-confirm-warn") || {}).textContent || "";
       var keepBody = el("pm-media-confirm").textContent;
       ok(/2 other presentations/.test(keepWarn) && /file is kept/.test(keepWarn) && !/missing media/.test(keepWarn),
-         "PM remove: the inline bar warns that 2 other presentations use it and that the file is kept: " + keepWarn);
+         "PM remove: the remove confirm warns that 2 other presentations use it and that the file is kept: " + keepWarn);
       ok(/keeps its copy of the file/.test(keepBody) && !/deletes SelahCue’s copy/.test(keepBody),
-         "PM remove: the bar no longer claims the copy is deleted when other presentations still need it");
+         "PM remove: the confirm no longer claims the copy is deleted when other presentations still need it");
       window.__removeReport = {removed:true, file_deleted:false, kept_for_decks:2, kept_for_deleted:0};
       el("pm-media-remove").click();
       await waitFor(function(){ return /file is kept/.test(el("pm-media-note").textContent); });
@@ -8888,6 +8936,25 @@ DRIVER = r"""
       ok(el("tr-generate").hidden === true, "TR F-5: the Generate button is hidden while its own review step is open (no double-fire path)");
       ok(document.activeElement === trPreview.querySelector(".pp-gen-preview-title"),
          "TR F-5 a11y: opening the review step moves focus into it");
+      // 17tnw2bm4bd (owner 2026-11-29): the consent step is a DIALOG on the shared pattern.
+      var trBack = trPreview.closest(".pm-confirm-back");
+      ok(trPreview.getAttribute("role") === "dialog" && trPreview.getAttribute("aria-modal") === "true" && !!trBack &&
+         trPreview.getAttribute("aria-labelledby") === "tr-gen-preview-title" && trBack.parentElement === document.body,
+         "DLG-1 consent: 'Review before sending' is a labelled modal dialog (role=dialog, aria-modal) on the shared .pm-confirm-back scrim, not an inline role=group");
+      ok(!!trBack && getComputedStyle(trBack).position === "fixed" && getComputedStyle(trBack).bottom === "56px",
+         "DLG-1 consent: its scrim stops 56px above the bottom, so the emergency bar stays clickable");
+      ok(!!el("tr-gen-preview-close") && el("tr-gen-preview-close").classList.contains("sc-dlg-x") &&
+         /send nothing/i.test(el("tr-gen-preview-close").getAttribute("aria-label") || "") && trPreview.classList.contains("sc-dlg-lg"),
+         "DLG-1 consent: the shared header × (its aria-label says nothing is sent) and the shared lg width");
+      var trProbe = await dlgKeyProbe(trPreview);
+      ok(trProbe.openAfterKeys && trProbe.leaked.length === 0,
+         "DLG-1 consent: B, Enter, arrows, Space, Backspace, '.' and Esc Esc inside the dialog never reach Live (leaked: " + JSON.stringify(trProbe.leaked) + ")");
+      ok(el("tr-gen-preview").hidden === true && !el("tr-gen-preview").closest(".pm-confirm-back") && !el("tr-gen-preview-back") &&
+         trCall("transcript_generate_notes").length === trGenBefore && document.activeElement === el("tr-generate"),
+         "DLG-1 consent: Esc means Cancel — the dialog and its scrim are gone, nothing was sent, focus is back on Generate");
+      trEntry().click();
+      await sleep(40);
+      ok(!el("tr-gen-preview").hidden && !!el("tr-gen-preview").closest(".pm-confirm-back"), "DLG-1 consent: Generate opens the dialog again");
 
       // (b) TR F-5 L-2 (AC3/AC4): the from-history disclosure is honest — it states the COMPLETE
       // stored transcript is being sent, in contrast to the live-tail flow's "recent window"
@@ -9076,11 +9143,17 @@ DRIVER = r"""
       var trRegenResult = el("tr-gen-result");
       ok(/From-History Sermon \(regenerated\)/.test(trRegenResult.textContent),
          "TR REGEN-1: the freshly regenerated draft's content is shown immediately");
-      var trRegenBanner = trRegenResult.querySelector(".pp-gen-regen-banner");
-      ok(!!trRegenBanner && getComputedStyle(trRegenBanner).display !== "none",
-         "TR REGEN-1: a pending-confirmation banner is rendered (computed display)");
-      ok(/From-History Sermon/.test(trRegenBanner.textContent) && !/\(regenerated\)/.test(trRegenBanner.textContent),
-         "TR REGEN-1: the banner names the STILL-SAVED prior draft's own title");
+      // 17tnw2bm4bd (owner 2026-11-29): the accept/discard decision is a DIALOG, not an inline banner.
+      var trRegenBanner = el("tr-gen-regen-dialog");
+      ok(!!trRegenBanner && getComputedStyle(trRegenBanner).display !== "none" && trRegenBanner.getAttribute("role") === "dialog" &&
+         trRegenBanner.getAttribute("aria-modal") === "true" && !!trRegenBanner.closest(".pm-confirm-back") &&
+         !trRegenResult.querySelector(".pp-gen-regen-banner, #tr-gen-regen-confirm"),
+         "TR REGEN-1 / DLG-2: a freshly staged regeneration opens the accept/discard decision as a modal dialog (computed display), not an inline banner");
+      ok(document.activeElement === el("tr-gen-regen-discard"),
+         "DLG-2 regen: 'Keep my current notes' (the safe default) has focus when the decision dialog opens");
+      ok(/From-History Sermon/.test(el("tr-gen-regen-desc").textContent) && !/\(regenerated\)/.test(el("tr-gen-regen-desc").textContent) &&
+         /\(regenerated\)/.test(el("tr-gen-regen-preview").textContent),
+         "TR REGEN-1: the dialog names the STILL-SAVED prior draft's own title, and previews the new draft");
       ok(!document.getElementById("tr-gen-edit"),
          "TR REGEN-1: Edit is hidden while a regeneration is pending, on this surface too");
       var c4PendingBefore = JSON.stringify(window.__TR.detail[1]);
@@ -9094,14 +9167,27 @@ DRIVER = r"""
          "TR REGEN-1 (AC): the prior draft is retrievable and UNCHANGED on the host immediately " +
          "after a regenerate is requested, before the operator confirms replacement");
 
+      // DLG-2: Esc (or ×, "Decide later") only closes the dialog: nothing is confirmed or discarded,
+      // the regeneration stays pending, and "Review new draft" reopens it. The live keys never leak.
+      var trRegenCalls = function(){ return trCall("confirm_sermon_note_regeneration").length + trCall("discard_sermon_note_regeneration").length; };
+      var trRegenCallsBefore = trRegenCalls();
+      var trRegenProbe = await dlgKeyProbe(el("tr-gen-regen-dialog"));
+      ok(trRegenProbe.openAfterKeys && trRegenProbe.leaked.length === 0,
+         "DLG-2 regen: B, Enter, arrows, Space, Backspace, '.' and Esc Esc inside the decision dialog never reach Live (leaked: " + JSON.stringify(trRegenProbe.leaked) + ")");
+      ok(!el("tr-gen-regen-dialog") && trRegenCalls() === trRegenCallsBefore && !!window.__TR.detail[1].pending &&
+         !!el("tr-gen-regen-review") && document.activeElement === el("tr-gen-regen-review"),
+         "DLG-2 regen: Esc closes the dialog only — nothing confirmed or discarded, still pending, focus on 'Review new draft'");
+      el("tr-gen-regen-review").click();
+      ok(!!el("tr-gen-regen-dialog") && document.activeElement === el("tr-gen-regen-discard"),
+         "DLG-2 regen: 'Review new draft' reopens the decision dialog, Keep focused");
       // Discard leaves the saved draft exactly as it was.
       el("tr-gen-regen-discard").click();
       await sleep(60);
       var trAfterDiscard = el("tr-gen-result");
       ok(/From-History Sermon/.test(trAfterDiscard.textContent) && !/regenerated/.test(trAfterDiscard.textContent),
          "TR REGEN-2: after Discard, the view shows the ORIGINAL saved draft");
-      ok(!trAfterDiscard.querySelector(".pp-gen-regen-banner"),
-         "TR REGEN-2: the pending-confirmation banner is gone after Discard");
+      ok(!el("tr-gen-regen-dialog") && !document.querySelector(".pp-gen-regen-banner") && !el("tr-gen-regen-review"),
+         "TR REGEN-2: the decision dialog is gone after Discard");
       ok(!!document.getElementById("tr-gen-edit"),
          "TR REGEN-2: Edit is offered again once nothing is pending");
 
@@ -9116,8 +9202,8 @@ DRIVER = r"""
       var trAfterConfirm = el("tr-gen-result");
       ok(/From-History Sermon \(regenerated\)/.test(trAfterConfirm.textContent),
          "TR REGEN-3: after Confirm, the view shows the NEW draft as the current one");
-      ok(!trAfterConfirm.querySelector(".pp-gen-regen-banner"),
-         "TR REGEN-3: the banner is gone once confirmed");
+      ok(!el("tr-gen-regen-dialog") && !document.querySelector(".pp-gen-regen-banner"),
+         "TR REGEN-3: the decision dialog is gone once confirmed");
       ok(window.__TR.detail[1].draft.title === "From-History Sermon (regenerated)",
          "TR REGEN-3: the CONFIRMED content is what the host now actually persists for this transcript");
 
@@ -9131,7 +9217,7 @@ DRIVER = r"""
       await sleep(60);
       var trRegenDegResult = el("tr-gen-result");
       ok(/Offline outline \(regenerated\)/.test(trRegenDegResult.textContent) &&
-         !!trRegenDegResult.querySelector(".pp-gen-regen-banner") &&
+         !!el("tr-gen-regen-dialog") &&
          !trRegenDegResult.querySelector(".pp-gen-ai-label"),
          "TR REGEN-4: a degraded regenerate stages and shows its (unlabelled) content, exactly like the original flow's degraded handling");
       el("tr-gen-regen-confirm").click();
@@ -9143,10 +9229,10 @@ DRIVER = r"""
       var trRegenDegAfterRefusal = el("tr-gen-result");
       ok(/Offline outline \(regenerated\)/.test(trRegenDegAfterRefusal.textContent),
          "TR REGEN-4: the pending draft's content is STILL shown after the refused confirm");
-      var trRegenDegInlineError = trRegenDegAfterRefusal.querySelector(".pp-gen-regen-error");
+      var trRegenDegInlineError = el("tr-gen-regen-dialog") && el("tr-gen-regen-dialog").querySelector(".pp-gen-regen-error");
       ok(!!trRegenDegInlineError && trRegenDegInlineError.getAttribute("role") === "alert" &&
          /AI-generated label/.test(trRegenDegInlineError.textContent),
-         "TR REGEN-4: the refusal reason renders INLINE on the banner, not as a separate message that replaces the draft view");
+         "TR REGEN-4: the refusal reason renders INLINE in the still-open decision dialog, not as a separate message that replaces the draft view");
       ok(!!document.getElementById("tr-gen-regen-discard") && !!document.getElementById("tr-gen-regen-confirm"),
          "TR REGEN-4: Confirm/Discard remain reachable after a refused confirm — no dead end");
       ok(window.__TR.detail[1].draft.title === "From-History Sermon (regenerated)",
@@ -9460,11 +9546,14 @@ DRIVER = r"""
             window.__rcDeferCommand = null;
             if (axMode === "reject") axPending.reject(new Error(axHostile));
             else axPending.resolve({ok:false,error:axMode === "unknown" ? axHostile : "refused",message:axHostile});
-            await settleMicro(function(){ return !!el("tr-gen-result").querySelector('[role="alert"]') || el("tr-gen-result").getAttribute("role") === "alert"; });
+            // A refused Use/Keep reports INSIDE the still-open decision dialog (17tnw2bm4bd); the
+            // other operations report in #tr-gen-result as before.
+            var axHost = function(){ return (axPath[0] === "confirm" || axPath[0] === "discard") ? (el("tr-gen-regen-dialog") || el("tr-gen-result")) : el("tr-gen-result"); };
+            await settleMicro(function(){ return !!axHost().querySelector('[role="alert"]') || axHost().getAttribute("role") === "alert"; });
             // Drain the observed promise chain, including its busy-state cleanup and the
             // MutationObserver delivery, without giving unrelated app poll timers an oracle.
             for (var axHop = 0; axHop < 16; axHop++) await Promise.resolve();
-            var axResult = el("tr-gen-result"), axAlert = axResult.querySelector('[role="alert"]') || axResult;
+            var axResult = axHost(), axAlert = axResult.querySelector('[role="alert"]') || axResult;
             ok(axAlert.getAttribute("role") === "alert" && axPath[3].test(axAlert.textContent),
                "AXPP3 feedback/" + axPath[0] + "/" + axMode + ": a meaningful operation-specific alert is rendered");
             ok(axSecrets.every(function(secret){ return axDomText().indexOf(secret) === -1; }),
@@ -19011,6 +19100,112 @@ DRIVER = r"""
       } catch (e) { NT.fail(e, "geometry 900x720"); }
       NT.reap();
       // NOTIF-BLOCK-END
+
+      // ---- Dialogs, part 2 (17tnw2bm4bd, owner 2026-11-29): account setup is a dialog, every dialog
+      // shares one header / × / width set / radius, and only the emergency chords pierce. Runs before
+      // the BETA block: the first account view the app ever receives decides whether first-run shows.
+      try {
+        document.querySelector('.nav-item[data-surface="console"]').click();
+        await sleep(20);
+        var dgCount = function (cmd, from) { return window.__calls.slice(from).filter(function (c) { return c.cmd === cmd; }).length; };
+        var dgNeeded = {revision: 50, setup_state: "needed", device_state: "unregistered", entitlement_state: "unavailable",
+          operation_state: "idle", pending_cleanup: false};
+        window.__acctSkipView = Object.assign({}, dgNeeded, {revision: 51, setup_state: "skipped"});
+        (window.__ev["account-state-changed"] || []).forEach(function (cb) { cb({payload: dgNeeded}); });
+        await waitFor(function () { return !el("account-card").hidden; }, 50);
+        var dgBack = el("account-first-run"), dgCard = el("account-card");
+        ok(!dgCard.hidden && dgCard.getAttribute("role") === "dialog" && dgCard.getAttribute("aria-modal") === "true" &&
+           dgBack.classList.contains("pm-confirm-back") && dgBack.parentElement === document.body && !el("surface-console").contains(dgCard),
+           "DLG-3 account: first-run setup opens as a modal dialog on the shared .pm-confirm-back scrim, outside the console");
+        var dgLabel = document.getElementById(dgCard.getAttribute("aria-labelledby") || "");
+        ok(!!dgLabel && /Activate SelahCue/.test(dgLabel.textContent) && !dgLabel.closest("[hidden]"),
+           "DLG-3 account: the dialog is labelled by the visible state's heading ('" + (dgLabel ? dgLabel.textContent : "") + "')");
+        ok(getComputedStyle(dgBack).position === "fixed" && getComputedStyle(dgBack).bottom === "56px",
+           "DLG-3 account: the scrim stops 56px above the bottom");
+        var dgB = el("blackout").getBoundingClientRect();
+        var dgHit = document.elementFromPoint(dgB.left + dgB.width / 2, dgB.top + dgB.height / 2);
+        ok(!!dgHit && el("blackout").contains(dgHit), "DLG-3 account: BLACKOUT is still the element under the pointer with the setup dialog open");
+        ok(el("account-close").classList.contains("sc-dlg-x") && el("account-close").getAttribute("aria-label") === el("account-dismiss").textContent &&
+           /Skip/.test(el("account-close").getAttribute("aria-label")),
+           "DLG-3 account: the shared × says exactly what the card's dismiss button does ('" + el("account-close").getAttribute("aria-label") + "')");
+        var dgBtn = dgCard.querySelector('[data-account-go="enroll"]');
+        dgBtn.focus();
+        var dgTabs = 0;
+        for (var dgi = 0; dgi < 12; dgi++) {
+          document.dispatchEvent(new KeyboardEvent("keydown", {key: "Tab", bubbles: true, cancelable: true}));
+          if (dgCard.contains(document.activeElement)) dgTabs++;
+        }
+        ok(dgTabs === 12, "DLG-3 account: Tab stays inside the setup dialog (" + dgTabs + "/12 presses)");
+        // The emergency chords DO pierce the dialog (owner decision): Ctrl+Shift+B blackouts, and again restores.
+        var dgFrom = window.__calls.length;
+        dgBtn.focus();
+        dgBtn.dispatchEvent(new KeyboardEvent("keydown", {key: "B", code: "KeyB", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true}));
+        await sleep(40);
+        dgBtn.dispatchEvent(new KeyboardEvent("keydown", {key: "B", code: "KeyB", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true}));
+        await sleep(40);
+        ok(dgCount("blackout", dgFrom) === 2 && !dgCard.hidden,
+           "DLG-3 account: the Ctrl/Cmd+Shift+B emergency chord still pierces the setup dialog (and leaves it open)");
+        // With focus on a card button, B / Esc Esc / Enter / arrows used to reach Live. They must not.
+        dgBtn.focus();
+        var dgProbe = await dlgKeyProbe(dgBtn);
+        ok(dgProbe.openAfterKeys && dgProbe.leaked.length === 0,
+           "DLG-3 account: B, Enter, arrows, Space, Backspace, '.' and Esc Esc on a setup-card button never reach Live (leaked: " + JSON.stringify(dgProbe.leaked) + ")");
+        await waitFor(function () { return dgCard.hidden; }, 50);
+        ok(dgCard.hidden && dgBack.hidden && !dgBack.classList.contains("pm-confirm-back") && dgCount("account_skip_setup", dgFrom) === 1,
+           "DLG-3 account: Esc does what the dismiss button says (Skip — set up later, once), and the dialog and its sentinel are gone");
+        // Control: with the dialog gone the same probe DOES reach Live (the checks above are not vacuous).
+        var dgCtl = await dlgKeyProbe(el("plan-wrap"));
+        ok(dgCtl.leaked.indexOf("blackout") >= 0 && dgCtl.leaked.indexOf("next") >= 0 && dgCtl.leaked.indexOf("go_live") + dgCtl.leaked.indexOf("present_authored") > -2,
+           "DLG keys (control): with no dialog open the same keys reach Live (" + JSON.stringify(dgCtl.leaked) + ")");
+        if (dgCtl.leaked.indexOf("blackout") >= 0) { el("plan-wrap").dispatchEvent(new KeyboardEvent("keydown", {key: "b", bubbles: true, cancelable: true})); await sleep(40); }
+
+        // The SAME dialog from Settings › Account › "Set up this device".
+        document.querySelector('.nav-item[data-surface="settings"]').click();
+        setSettingsPage("account");
+        await waitFor(function () { return !el("account-start-setup").hidden && !el("account-start-setup").disabled; }, 50);
+        var dgOpener = el("account-start-setup");
+        dgOpener.focus();
+        dgOpener.click();
+        await waitFor(function () { return !dgCard.hidden; }, 50);
+        ok(!dgCard.hidden && dgBack.classList.contains("pm-confirm-back") && el("account-close").getAttribute("aria-label") === "Back to Account" &&
+           dgCard.contains(document.activeElement),
+           "DLG-3 account: Settings › Account › Set up this device opens the same card as a dialog, focus inside, × = 'Back to Account'");
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}));
+        await waitFor(function () { return dgCard.hidden; }, 50);
+        ok(dgCard.hidden && !dgBack.classList.contains("pm-confirm-back") && document.activeElement === el("account-start-setup"),
+           "DLG-3 account: Esc closes the Settings copy and focus returns to 'Set up this device'");
+
+        // DLG-4: one header and one × across every dialog (and the notification popover's ×).
+        document.querySelector('.nav-item[data-surface="console"]').click();
+        await sleep(20);
+        pmConfirm({title: "Probe", body: "A probe confirm.", onConfirm: function () {}});
+        var dgConfirm = document.querySelector(".pm-confirm-back .pm-confirm");
+        var dgXs = [["confirm", dgConfirm && dgConfirm.querySelector(".sc-dlg-head > .sc-dlg-x")], ["palette", el("cmd-close")],
+          ["search", el("gsearch-close")], ["shortcuts", el("sc-close")], ["notifications", el("notif-close")],
+          ["download", el("dl-modal-x")], ["account", el("account-close")], ["consent", null]];
+        var dgSig = function (b) { var c = getComputedStyle(b); return [c.width, c.height, c.borderTopLeftRadius, c.borderTopWidth, c.fontSize, c.backgroundColor].join("|"); };
+        var dgRef = dgXs[0][1] ? dgSig(dgXs[0][1]) : "none";
+        var dgOdd = dgXs.filter(function (x) { return x[1] && (dgSig(x[1]) !== dgRef || !x[1].getAttribute("aria-label") || x[1].textContent.trim() !== "\u2715"); }).map(function (x) { return x[0]; });
+        ok(!!dgXs[0][1] && dgXs.filter(function (x) { return x[1]; }).length === 7 && dgOdd.length === 0 && /^28px\|28px\|8px/.test(dgRef),
+           "DLG-4: every dialog's × (confirm, palette, search, shortcuts, notifications, download, account) is the one shared 28px × with an aria-label (" + dgRef + "; odd: " + JSON.stringify(dgOdd) + ")");
+        var dgTitle = dgConfirm && dgConfirm.querySelector(".sc-dlg-head > .sc-dlg-title");
+        ok(!!dgTitle && dgTitle.id === "pm-confirm-title" && dgConfirm.classList.contains("sc-dlg-sm") &&
+           getComputedStyle(dgConfirm).borderTopLeftRadius === "14px" && Math.round(dgConfirm.getBoundingClientRect().width) === 420,
+           "DLG-4: the confirm uses the shared header (title + ×), the sm width (420px) and the shared 14px radius");
+        document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}));
+        ok(!document.querySelector(".pm-confirm-back"), "DLG-4: Esc closes the probe confirm");
+        var dgPal = el("cmd-palette").querySelector(".cmd-box");
+        ok(dgPal.classList.contains("sc-dlg-md") && getComputedStyle(dgPal).borderTopLeftRadius === "14px" &&
+           el("shortcuts").querySelector(".cmd-box").classList.contains("sc-dlg-md") && el("shortcuts").querySelector(".sc-dlg-head") &&
+           dgCard.classList.contains("sc-dlg-md"),
+           "DLG-4: the palette, search, shortcuts and account dialogs take widths from the fixed set (md) and the shared radius");
+        // The palette's × is reachable by Tab and closes it (it used to have no close control at all).
+        window.__cmdPalette.open();
+        el("cmd-input").dispatchEvent(new KeyboardEvent("keydown", {key: "Tab", bubbles: true, cancelable: true}));
+        var dgPalX = document.activeElement === el("cmd-close");
+        el("cmd-close").click();
+        ok(dgPalX && !window.__cmdPalette.isOpen(), "DLG-4: Tab reaches the palette's × and clicking it closes the palette");
+      } catch (e) { R.push("FAIL: DLG block threw " + e.message); }
 
       // ---- Beta licensing (17tnw2bhkd2): the Account page reads a signed plan end and shows dates in words.
       try {
