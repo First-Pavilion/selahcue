@@ -2146,6 +2146,10 @@ EXPECTED_MIN_CHECKS = 3160
 # a refusal re-reads the list, a double click sends one merge, a long gap row keeps timestamp and
 # text side by side, the height metric counts the gap row; the old notes-warning check folded in.
 EXPECTED_MIN_CHECKS = 3166
+# 3166 -> 3168 (17tnw2bm3y3 review round 2): measured, 0 new FAIL. +2: a refused confirm step
+# retires its Merge, and clicking it sends nothing; reopening restores it (the old ok(true)
+# placeholder became the real assertion).
+EXPECTED_MIN_CHECKS = 3168
 
 
 def find_chrome():
@@ -9983,11 +9987,20 @@ DRIVER = r"""
       ok(/could not merge these transcripts/.test(el("tr-merge-error").textContent) && el("tr-merge-error").getAttribute("role") === "alert",
          "TR merge: a host refusal shows the host's fixed message in an alert");
       await waitFor(function () { return window.__calls.filter(function (c) { return c.cmd === "transcript_list"; }).length > mListBeforeRefuse; });
-      ok(true, "TR merge: a refusal re-reads the list so a stale Merge button can update");
+      ok(el("tr-merge-go").hidden && !el("tr-merge-error").hidden,
+         "TR merge: after a refusal the stale confirm step cannot be sent again (its Merge is gone, the error stays)");
+      // A click that would have gone to a re-picked target sends nothing.
+      var mCallsAfterRefuse = window.__calls.filter(function (c) { return c.cmd === "transcript_merge"; }).length;
+      el("tr-merge-go").click();
+      ok(window.__calls.filter(function (c) { return c.cmd === "transcript_merge"; }).length === mCallsAfterRefuse,
+         "TR merge: the stale confirm step sends no merge (code review round 2)");
       ok(!!window.__TR.detail[12], "TR merge (setup): the refused merge left 12 in place");
       window.__trMergeRefuse = false;
       // The real merge: 11 gains 12's segment after a gap marker, and 12 leaves the list.
       window.__TR.detail[12].notes_generated = true;
+      el("tr-merge-next").click();
+      await waitFor(function () { return !el("tr-merge-confirm").hidden && !el("tr-merge-go").hidden && el("tr-merge-error").hidden; });
+      ok(true, "TR merge: reopening the confirm step after a refusal restores Merge and clears the error");
       el("tr-merge-go").click();
       el("tr-merge-go").click(); // a double click must not send a second merge
       await waitFor(function () { return /He is risen indeed/.test(el("tr-detail-log").textContent); });

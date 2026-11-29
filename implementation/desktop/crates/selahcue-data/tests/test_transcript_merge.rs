@@ -519,3 +519,20 @@ fn a_store_without_the_gap_table_still_loads() {
     assert_eq!(a.segments.len(), 2);
     assert!(a.gaps.is_empty());
 }
+
+#[test]
+fn a_merge_whose_clock_distance_would_overflow_is_refused() {
+    // Start/end times are host-stamped, but the startup sweep back-fills a crashed transcript's end
+    // from client-supplied segment times, so the arithmetic on them must not trust their range.
+    let db = db();
+    let a = transcript_repo::create(&db, &new_transcript("A", i64::MIN + 1)).unwrap();
+    transcript_repo::end(&db, a, i64::MIN + 2).unwrap();
+    let b = transcript_repo::create(&db, &new_transcript("B", i64::MAX - 1)).unwrap();
+    transcript_repo::append_segment(&db, b, 0, 1, "b").unwrap();
+    transcript_repo::end(&db, b, i64::MAX).unwrap();
+
+    assert!(matches!(
+        assert_refused_unchanged(&db, a, b),
+        DataError::Refused(_)
+    ));
+}

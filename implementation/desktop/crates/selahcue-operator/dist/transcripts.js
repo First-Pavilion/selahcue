@@ -973,6 +973,9 @@
   var mergeErr = document.getElementById("tr-merge-error");
   var notesPartialEl = document.getElementById("tr-notes-partial");
   var mergeInto = null, mergeFrom = null, merging = false;
+  // The exact pair the open confirm step names. Merge sends only this pair, so a re-read that
+  // re-picks the next transcript can never redirect a click to one the operator was not shown.
+  var confirmPair = null;
   function nextTranscriptAfter(t) {
     var ordered = transcripts.slice().sort(function (a, b) {
       return (a.started_at_ms - b.started_at_ms) || (a.id - b.id);
@@ -983,6 +986,8 @@
     return null;
   }
   function closeMergeConfirm() {
+    confirmPair = null;
+    if (mergeGo) mergeGo.hidden = false;
     if (mergeBox) mergeBox.hidden = true;
     if (mergeErr) { mergeErr.hidden = true; mergeErr.textContent = ""; }
   }
@@ -1006,12 +1011,17 @@
     // Re-read the list so the notes warning reflects the store now, not when the list loaded
     // (Shadow, review round 1). If B is no longer next (merged elsewhere, a new one started),
     // the button updates instead of opening a confirm step for a merge that would be refused.
+    var clickedId = openId;
     mergeBtn.disabled = true;
-    reloadList().then(function () {
-      mergeBtn.disabled = false;
-      syncMergeButton();
-      if (mergeFrom && mergeInto) openMergeConfirm();
-    });
+    reloadList()
+      .then(function () {
+        // Still the transcript the operator clicked on, and the list actually read (a failed read
+        // keeps the old list): only then offer the merge.
+        if (openId !== clickedId || !errorEl.hidden) return;
+        syncMergeButton();
+        if (mergeFrom && mergeInto) openMergeConfirm();
+      })
+      .then(function () { mergeBtn.disabled = false; }, function () { mergeBtn.disabled = false; });
   });
   function openMergeConfirm() {
     var gapMs = Math.max(0, mergeFrom.started_at_ms - mergeInto.ended_at_ms);
@@ -1022,6 +1032,8 @@
       ? " Its sermon notes will be discarded; this transcript\u2019s notes are kept."
       : " If it has sermon notes, they will be discarded; this transcript\u2019s notes are kept.";
     mergeText.textContent = text;
+    confirmPair = { intoId: mergeInto.id, fromId: mergeFrom.id };
+    mergeGo.hidden = false;
     mergeErr.hidden = true;
     mergeBox.hidden = false;
     mergeGo.focus();
@@ -1031,15 +1043,19 @@
     if (mergeBtn) mergeBtn.focus();
   });
   if (mergeGo) mergeGo.addEventListener("click", function () {
-    if (merging || !mergeFrom || !mergeInto) return;
+    if (merging || !confirmPair) return;
     merging = true;
     mergeGo.disabled = true;
-    var intoId = mergeInto.id, fromId = mergeFrom.id;
+    var intoId = confirmPair.intoId, fromId = confirmPair.fromId;
     invoke("transcript_merge", { intoId: intoId, fromId: fromId })
       .then(function (r) {
         if (!r || !r.ok) {
           mergeErr.textContent = (r && r.message) || "The merge did not happen.";
           mergeErr.hidden = false;
+          // This confirm step is now stale: retire its Merge so it cannot be sent again, and let
+          // the button (re-read below) open a fresh one if a merge is still possible.
+          confirmPair = null;
+          mergeGo.hidden = true;
           return reloadList().then(syncMergeButton);
         }
         closeMergeConfirm();

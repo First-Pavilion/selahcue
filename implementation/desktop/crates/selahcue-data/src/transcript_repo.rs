@@ -595,8 +595,13 @@ pub fn merge(db: &Database, into_id: i64, from_id: i64, merged_at_ms: i64) -> Re
         params![into_id, from_id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let ord_shift = a_max_ord + 1 - b_min_ord.unwrap_or(0);
-    let time_shift = b_started - a_started;
+    // Start/end times are host-stamped, but the startup sweep back-fills a crashed transcript's
+    // end from client-supplied segment times, so no arithmetic here trusts their range.
+    let out_of_range = || DataError::Refused("a segment time is out of range for merging".into());
+    let ord_shift = (a_max_ord + 1)
+        .checked_sub(b_min_ord.unwrap_or(0))
+        .ok_or_else(out_of_range)?;
+    let time_shift = b_started.checked_sub(a_started).ok_or_else(out_of_range)?;
     // Segment times are client-supplied (`IngestTranscript`), so one can sit near the top of the
     // range. SQLite does not fail on integer overflow, it stores a REAL, which `load` then cannot
     // read: the merged transcript would never open again. Refuse before writing anything.
@@ -606,9 +611,7 @@ pub fn merge(db: &Database, into_id: i64, from_id: i64, merged_at_ms: i64) -> Re
         |r| r.get(0),
     )?;
     if b_max_time.is_some_and(|t| t.checked_add(time_shift).is_none()) {
-        return Err(DataError::Refused(
-            "a segment time is out of range for merging".into(),
-        ));
+        return Err(out_of_range());
     }
     let moved_segments = tx.execute(
         "UPDATE transcript_segment
@@ -624,7 +627,7 @@ pub fn merge(db: &Database, into_id: i64, from_id: i64, merged_at_ms: i64) -> Re
         "DELETE FROM sermon_note WHERE transcript_id = ?1",
         params![from_id],
     )? > 0;
-    let gap_ms = (b_started - a_ended).max(0);
+    let gap_ms = b_started.saturating_sub(a_ended).max(0);
     // Only when something moved: an empty B adds no seam to mark, must not flag A's notes as
     // partial, and would otherwise share `after_ord` with a later merge's marker.
     if moved_segments > 0 {
