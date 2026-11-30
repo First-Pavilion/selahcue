@@ -220,10 +220,10 @@
                  means the never-blank guarantee WORKING, not a failure. -->
             <p class="rcv-row rcv-row-hold" id="rcv-output-held" hidden><span aria-hidden="true">◼</span><span>Live
                 output is holding its last good frame — the audience still sees content.</span></p>
-            <!-- NOT "attempt 2 of ∞". FR-041 restoration is automatic and unbounded retry counters
-                 contradict the contract's bounded-retry guarantee. States the guarantee, counts nothing. -->
-            <p class="rcv-row rcv-row-info" id="rcv-output-reattach"><span aria-hidden="true">↻</span><span>Reattaches
-                automatically, with its content, when the display is reconnected.</span></p>
+            <!-- NOT "attempt 2 of ∞", and NOT an automatic-reattach promise: FR-041 restore is not in
+                 the beta (DEC-024), so this tells the operator the real recovery step. Counts nothing. -->
+            <p class="rcv-row rcv-row-info" id="rcv-output-reattach"><span aria-hidden="true">↻</span><span>Reconnect
+                the display, then choose it for this output again in Screens &amp; Outputs.</span></p>
           </div>
 
           <!-- G.3 · Recovery confirmation (346:186) — the one Frame G element with a fully shipped

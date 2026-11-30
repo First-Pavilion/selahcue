@@ -194,7 +194,7 @@ Monitor › Force Quit). Record whether killing only the operator also ends the 
 | M-H4 | Repeat, killing within 2 s of the edit. | Record whether it survived (METRIC-005: up to 5 s loss allowed). | | |
 | M-H5 | Inside 60 s: launch and kill both processes within 10 s, twice; then launch a third time and watch. | That launch starts clean, showing the seeded **Sunday Service** demo plan instead of your plan, with **Started clean after repeated restarts**, with the "Your previous session is preserved — relaunch once this run is stable to resume it." text. | | |
 | M-H6 | Let that run pass 10 s, quit normally, relaunch. | The preserved session resumes. | | |
-| M-H7 | Compare with Storage & Backups. | Expect the notice text, with no choice. Storage & Backups claims it "asks whether to resume the last session or start clean". **Log as a defect against FR-075** (known gap in the index). | | |
+| M-H7 | Compare with Storage & Backups. | Expect the notice text, with no choice. Storage & Backups now says the app starts clean and keeps the previous session (DEC-024), which matches. The missing choice is a known gap against FR-075 (index; DEC-024). | | |
 
 ## I. NDI (DEC-021)
 
