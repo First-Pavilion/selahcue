@@ -2184,6 +2184,9 @@ EXPECTED_MIN_CHECKS = 3227
 # the Install click and the host's re-check cancels the install, and the page follows the host
 # back to VERIFIED with the reason.
 EXPECTED_MIN_CHECKS = 3251
+# 3251 -> 3252 (86ak0qmza security review round 2): measured, 0 new FAIL. +1: a notify-only
+# platform (macOS, Linux) announces the version and the download page with no Download/Install.
+EXPECTED_MIN_CHECKS = 3252
 
 
 def find_chrome():
@@ -17697,6 +17700,18 @@ DRIVER = r"""
           el("ab-check-update").click(); await sleep(5);
           ok(el("ab-update-badge").textContent === "FAILED" && !el("ab-check-update").disabled,
              "Updates: offline is an ordinary, retryable FAILED, not a security rejection");
+
+          // Notify-only platforms (macOS, Linux): an available update is announced with where to
+          // get it, and the page offers neither Download nor Install.
+          window.__updNext = {phase:"available", offered_version:"0.2.0", size_bytes:1000000, notify_only:true,
+            download_page:"https://selahcue.example/download", rejected:false, error_code:null,
+            message:"Version 0.2.0 is available. Download it from the SelahCue download page and install it when nothing is live."};
+          el("ab-check-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "AVAILABLE" && el("ab-download-update").hidden && el("ab-install-update").hidden &&
+             /selahcue\.example\/download/.test(el("ab-update-msg").textContent),
+             "Updates: a notify-only platform announces the version and the download page, with no Download or Install");
+          window.__updNext = null;
+          window.__upd.notify_only = false;
 
           // Operator-only: every update element lives inside the Settings page, none elsewhere.
           var updEls = document.querySelectorAll('[id^="ab-update"], #ab-check-update, #ab-download-update, #ab-install-update');

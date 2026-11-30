@@ -46,6 +46,10 @@ pub const MAX_TRUSTED_UPDATE_KEYS: usize = 4;
 /// rotation overlap (docs/ops/UPDATER-KEY-CUSTODY.md).
 pub const RELEASE_UPDATE_PUBLIC_KEYS: &[[u8; PUBLIC_KEY_BYTES]] = &[];
 
+/// Where a notify-only platform (macOS, Linux) sends the operator for the new version. Shown as
+/// text on the About page. `None` until the owner fixes the production download page.
+pub const DOWNLOAD_PAGE_URL: Option<&str> = None;
+
 /// The release update feed (`update.json`, published next to `releases/current.json`). `None`
 /// until the owner fixes the production location. HTTPS only (checked at use).
 pub const RELEASE_UPDATE_FEED_URL: Option<&str> = None;
@@ -199,7 +203,7 @@ pub fn trusted_keys() -> UpdateTrust {
 }
 
 /// Where this build looks for the feed. A release build reads only [`RELEASE_UPDATE_FEED_URL`];
-/// a debug build may override it with [`DEV_FEED_URL_ENV`] so a developer can point at a test
+/// a debug build reads ONLY [`DEV_FEED_URL_ENV`] (no fallback), so a developer must point it at a test
 /// feed. `env` is injected so the release arm is testable without touching the process env.
 pub fn feed_url(env: impl Fn(&str) -> Option<String>) -> Option<String> {
     feed_url_for(cfg!(debug_assertions), env)
@@ -208,9 +212,10 @@ pub fn feed_url(env: impl Fn(&str) -> Option<String>) -> Option<String> {
 /// [`feed_url`]'s decision with the profile as an argument, so both arms are tested in one run.
 pub fn feed_url_for(debug_build: bool, env: impl Fn(&str) -> Option<String>) -> Option<String> {
     if debug_build {
-        if let Some(url) = env(DEV_FEED_URL_ENV).filter(|u| !u.trim().is_empty()) {
-            return Some(url);
-        }
+        // A debug build never falls back to the release feed: it fetches only when a developer
+        // points it at a feed explicitly, so a dev build cannot act on (or ratchet from) the
+        // production feed by accident.
+        return env(DEV_FEED_URL_ENV).filter(|u| !u.trim().is_empty());
     }
     RELEASE_UPDATE_FEED_URL.map(str::to_owned)
 }

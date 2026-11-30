@@ -167,6 +167,9 @@
     badge.textContent = label;
     badge.className = "pp-badge " + cls;
     msg.textContent = st.message || "";
+    // macOS / Linux are notify-only: the host never stages or opens the package there, so the
+    // page only says where to get it (as text; nothing here downloads or installs).
+    if (st.notify_only && phase === "available" && st.download_page) msg.textContent += " " + st.download_page;
     if (dev) dev.hidden = !st.development_key;
 
     var blocked = !!st.live_blocker;
@@ -180,7 +183,7 @@
       bar.value = total ? Math.min(100, Math.floor((st.received_bytes || 0) * 100 / total)) : 0;
     }
     var canCheck = !updateBusy && ["idle", "up_to_date", "available", "failed"].indexOf(phase) >= 0;
-    var showDownload = phase === "available" || (phase === "failed" && !!st.offered_version && !st.rejected);
+    var showDownload = !st.notify_only && (phase === "available" || (phase === "failed" && !!st.offered_version && !st.rejected));
     setButton(document.getElementById("ab-check-update"), true, canCheck);
     setButton(document.getElementById("ab-download-update"), showDownload, showDownload && !updateBusy && !blocked);
     var dl = document.getElementById("ab-download-update");

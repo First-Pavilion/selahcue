@@ -38,22 +38,36 @@ the entitlement signing key (`e506b735`). Never use one key for both.
      has verified, together with the newest `issued_at` it has seen. It is kept in
      `<app data>/updates/ratchet.json`.
 
-   If the ratchet cannot be written, the update is **not offered** and the page says why.
-8. The installer is streamed to `<app data>/updates/*.part`, hashed as it arrives and capped at its
-   signed size. It is renamed into place only if the size and the SHA-256 match.
+   The ratchet is written durably: the temporary file is fsynced, and on Unix so is the directory,
+   before and after the rename. If the ratchet cannot be written, the update is **not offered** and
+   the page says why. A missing `ratchet.json` means "no floor yet". A `ratchet.json` that exists
+   but cannot be read, is oversized or does not parse **fails closed**: nothing is fetched and
+   nothing is offered. A feed verified with the **development** key (debug builds only) never
+   writes the ratchet, because debug and release builds share the app-data directory.
+8. **Windows only:** the installer is streamed to `<app data>/updates/*.part`, hashed as it arrives
+   and capped at its signed size. It is renamed into place only if the size and the SHA-256 match.
+   Any other staged `selahcue-update-*` file is then deleted. **macOS and Linux never stage or
+   open a package** (see "What applying an update does on each platform").
 9. Install happens in two steps:
    1. When the operator clicks, the phase moves to Installing under one lock, so a second click is
       refused.
-   2. Moments later, liveness is read again. If anything went live in between, the install is
-      cancelled: no installer starts and the app does not exit.
+   2. Moments later, liveness is read again. The staged file is then opened once and hashed again
+      through that same descriptor. Liveness is read **a third time after that hash**, immediately
+      before the launch, because hashing up to 2 GiB takes a while. If anything went live at any
+      of these points, the install is cancelled: no installer starts and the app does not exit.
 
-   Then the staged file is opened once and hashed again through that same descriptor. On Unix it
-   is opened with `O_NOFOLLOW`. On Windows it is opened with a share mode that denies writes and
-   deletes, and that handle stays open until the installer process has been spawned.
+   On Unix the staged file is opened with `O_NOFOLLOW`. On Windows it is opened with a share mode
+   that denies writes and deletes, and that handle stays open until the installer process has been
+   spawned.
 10. Download and install are refused while anything is live. The check reads host truth: a live
-    item, scripture, a slide, a free slide, a blackout, a timer or a stage message. Running
-    transcription (an open listening session, or a pending partial transcript) also counts.
-    Download and install are also refused when the host cannot be asked.
+    item, scripture, a slide, a free slide, a blackout, any timer with a countdown, or a stage
+    message. Running transcription (an open listening session, or a pending partial transcript)
+    also counts. Download and install are also refused when the host cannot be asked.
+
+    **Owner decision, not yet made:** outputs that are idle but assigned do **not** block. That
+    covers a screen still showing a theme background or a church logo, with nothing staged live,
+    no blackout and no timer, because the view has no field for it. If an update should also wait
+    whenever an output shows anything at all, that coverage has to be added deliberately.
 
 ## Re-signing the feed at least every 14 days
 
@@ -62,6 +76,9 @@ Clients then report "update information is out of date". **Re-run `emit-update-f
 at least every 14 days, even when there is no new release.** A weekly re-sign leaves margin. The
 command stamps the signing time itself. Re-signing the same release gives a new `issued_at`. The
 version and `min_version` stay the same, so installs that have already seen the feed accept it.
+
+A **debug** build fetches a feed only when `SELAHCUE_UPDATE_FEED_URL` is set. It never falls back
+to the release feed, so a development build cannot act on the production feed by accident.
 
 The code is in `implementation/desktop/crates/selahcue-operator/src/updater.rs` and
 `src/updater/trust.rs`. The publisher is `scripts/installer_publication/update_feed.py`.
@@ -169,24 +186,38 @@ release, publish a higher version that contains the fix or the revert.
 
 ## What applying an update does on each platform
 
-| Platform | What happens after the operator clicks Install (nothing live) |
+| Platform | What the updater does |
 |---|---|
-| Windows | Runs the verified NSIS installer with `/P /UPDATE /R` (passive, update, relaunch). The operator exits, the installer replaces it and relaunches the new version. |
-| macOS | Opens the verified DMG with the system. The operator drags the new app into Applications, then reopens it. This is not automatic, because DMG distribution has no in-place updater. |
-| Linux | Opens the verified `.deb` with the system package installer (`/usr/bin/xdg-open` or `/bin/xdg-open`, by absolute path only, never looked up on `PATH`), which asks for administrator rights. |
+| Windows | After the operator clicks Install with nothing live, it runs the verified NSIS installer with `/P /UPDATE /R` (passive, update, relaunch). The operator exits, and the installer replaces it and relaunches the new version. |
+| macOS | **Notify only.** It verifies the signed feed and shows that version X is available, with the download page (`DOWNLOAD_PAGE_URL` in `trust.rs`). It never downloads, stages or opens the DMG. |
+| Linux | **Notify only**, as on macOS. It never downloads, stages or opens the `.deb`. |
 
-On every platform, an interrupted download leaves only a `*.part` file. That file is deleted at the
-next start and never installed. The installed app is untouched until the OS installer runs.
+**Why Linux is notify-only.** The `.deb` is installed system-wide by the package installer, which
+runs **as root** and reopens the file **by path**, minutes after any check this app can make.
+Same-user malware could rename a malicious `.deb` over the verified one in that gap and get it
+installed as root. The app cannot hold the file through someone else's root process.
+
+**Why macOS is notify-only, rather than setting `com.apple.quarantine` on the staged DMG.** Finder,
+DiskImages and Gatekeeper also reopen the DMG by path after the hand-off, so the same swap window
+exists. Setting the quarantine attribute would make Gatekeeper assess whatever is at that path when
+it is opened, which closes the unsigned-swap case. But it leaves the app holding a file a same-user
+process can replace, and it adds an xattr code path that has to be right on every macOS version. A
+DMG the operator downloads in a browser gets quarantine from the browser, which is the path Apple
+designed for.
+
+On Windows, an interrupted download leaves only a `*.part` file. That file is deleted at the next
+start and never installed. The installed app is untouched until the OS installer runs.
 
 ### Remaining time-of-check-to-time-of-use window, and why the NSIS install mode matters
 
-The staged installer sits in the user's app-data directory. On Unix that directory has mode
-`0700`. On Windows the handle denies writes and deletes from the final re-hash until the installer
-has been spawned. After the spawn, the OS loads the image itself.
+Only Windows stages an installer. It sits in the user's app-data directory, and the handle denies
+writes and deletes from the final re-hash until the installer has been spawned. After the spawn,
+the OS loads the image itself.
 
-Anyone who can write to that directory is the same user, who can already change the installed
-app. That holds while the app installs **per user**, which is the current Tauri NSIS default, with
-no elevation. **If the NSIS install mode is ever changed to per-machine** (`installMode:
+Anyone who can write to that directory is the same user. With the current **per-user** Tauri NSIS
+install (the default, with no elevation), that user can already change the installed app, so
+winning the window gains them nothing. This is **not** true of a system-wide install, such as the
+Linux `.deb`, which is why Linux does not stage at all. **If the NSIS install mode is ever changed to per-machine** (`installMode:
 "perMachine"`, so the installer elevates through UAC), a same-user attacker who wins that window
 would be running code with administrator rights. That is an elevation of privilege. Before making
 that change, stage the installer in a directory only administrators can write to, or verify it
@@ -200,6 +231,7 @@ after the developer-key secret scan.
 
 - **No automatic background check.** Checks run when the operator clicks "Check for updates". The
   Settings toggles for automatic checking and downloading are still marked as coming soon.
-- **macOS and Linux need a manual step**, as the table above shows.
+- **macOS and Linux are notify-only**, as the table above shows. The owner must set `DOWNLOAD_PAGE_URL`
+  in `trust.rs` so the notice can say where to download.
 - **Not yet tested on real hardware.** A walk on real packaged builds, installing N and updating to
   N+1, is still to do for each platform.

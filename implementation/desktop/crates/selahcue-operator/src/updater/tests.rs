@@ -8,7 +8,8 @@ use ed25519_dalek::{Signer, SigningKey};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-const TARGET: &str = "ubuntu-24.04-x64";
+/// The one platform that installs in-app. macOS and Linux are notify-only (see below).
+const TARGET: &str = "windows-x64";
 
 fn fresh_key() -> SigningKey {
     let mut seed = [0u8; 32];
@@ -66,8 +67,8 @@ fn payload_at(version: &str, min_version: &str, installer: &[u8], issued_at: i64
         "issued_at": format_utc(issued_at),
         "targets": {
             TARGET: {
-                "url": "https://downloads.selahcue.example/selahcue.deb",
-                "filename": "SelahCue.deb",
+                "url": "https://downloads.selahcue.example/selahcue.exe",
+                "filename": "SelahCue.exe",
                 "size_bytes": installer.len(),
                 "sha256": sha_hex(installer),
             }
@@ -261,7 +262,7 @@ fn signed_but_invalid_targets_are_rejected() {
     );
     let mut p: serde_json::Value =
         serde_json::from_slice(&payload("0.2.0", "0.1.0", b"x")).unwrap();
-    p["targets"][TARGET]["filename"] = "SelahCue.exe".into();
+    p["targets"][TARGET]["filename"] = "SelahCue.deb".into();
     assert_eq!(
         verify_feed(&feed(&serde_json::to_vec(&p).unwrap(), &key), &t, TARGET),
         Err(UpdateError::TargetInvalid)
@@ -277,7 +278,7 @@ fn signed_but_invalid_targets_are_rejected() {
         verify_feed(
             &feed(&payload("0.2.0", "0.1.0", b"x"), &key),
             &t,
-            "windows-x64"
+            "ubuntu-24.04-x64"
         ),
         Err(UpdateError::NoTargetForPlatform)
     );
@@ -523,7 +524,7 @@ fn a_bit_flipped_installer_is_deleted_and_never_handed_off() {
                     .unwrap()
                     .path()
                     .extension()
-                    .is_some_and(|x| x == "deb" || x == "part")
+                    .is_some_and(|x| x == "exe" || x == "part")
             })
             .count(),
         0,
@@ -652,7 +653,10 @@ fn a_replayed_older_signed_feed_is_refused_as_a_downgrade_below_the_ratchet() {
         &key,
     );
     assert_eq!(r.updater.check(), Ok(Some(v("0.3.0"))));
-    assert_eq!(load_ratchet(&path).map(|r| r.floor), Some(v("0.3.0")));
+    assert_eq!(
+        load_ratchet(&path).unwrap().map(|r| r.floor),
+        Some(v("0.3.0"))
+    );
     *r.fetch.feed.lock().unwrap() = Ok(feed(&payload("0.2.0", "0.1.0", b"x"), &key));
     match r.updater.check() {
         Err(UpdateError::BelowFloor { offered, floor }) => {
@@ -909,6 +913,11 @@ fn a_release_build_ignores_the_development_feed_override() {
         trust::RELEASE_UPDATE_FEED_URL.map(str::to_owned)
     );
     assert_eq!(
+        trust::feed_url_for(true, |_| None),
+        None,
+        "a debug build never falls back to the release feed"
+    );
+    assert_eq!(
         trust::feed_url_for(true, env).as_deref(),
         Some("https://dev.example/update.json")
     );
@@ -955,7 +964,7 @@ fn a_feed_signed_by_the_python_publisher_verifies_here() {
     let pk = hex32(fx["public_key_hex"].as_str().unwrap()).unwrap();
     let t = UpdateTrust::from_keys(&[(pk, false)]);
     let raw = fx["feed"].as_str().unwrap().as_bytes();
-    let r = verify_feed(raw, &t, TARGET).unwrap();
+    let r = verify_feed(raw, &t, "ubuntu-24.04-x64").unwrap();
     assert_eq!(
         (r.version.to_string(), r.min_version.to_string()),
         ("0.2.0".into(), "0.1.0".into())
@@ -964,7 +973,7 @@ fn a_feed_signed_by_the_python_publisher_verifies_here() {
     assert_eq!(r.sha256, <[u8; 32]>::from(Sha256::digest(&installer)));
     // And it is rejected by this build's real trust set (the fixture key is test only).
     assert_eq!(
-        verify_feed(raw, &trusted_keys(), TARGET),
+        verify_feed(raw, &trusted_keys(), "ubuntu-24.04-x64"),
         Err(UpdateError::UnknownKey)
     );
 }
@@ -1037,7 +1046,7 @@ fn a_feed_older_than_the_maximum_age_is_refused_as_out_of_date() {
     );
     assert_eq!(
         load_ratchet(&dir),
-        None,
+        Ok(None),
         "a stale feed never raises the ratchet"
     );
 
@@ -1124,7 +1133,7 @@ fn a_feed_issued_before_one_already_seen_is_refused_even_if_newer() {
     );
     assert_eq!(r.updater.check(), Ok(Some(v("0.2.0"))));
     assert_eq!(
-        load_ratchet(r.dir.path()).map(|x| x.issued_at),
+        load_ratchet(r.dir.path()).unwrap().map(|x| x.issued_at),
         Some(now - 60)
     );
     // Re-fetching the same feed is fine (equal issue time).
@@ -1148,7 +1157,7 @@ fn a_feed_for_another_channel_is_refused_and_never_raises_the_ratchet() {
     assert_eq!(r.updater.check(), Err(UpdateError::ChannelMismatch));
     assert_eq!(
         load_ratchet(r.dir.path()),
-        None,
+        Ok(None),
         "a foreign channel must not raise the floor"
     );
     assert_eq!(trust::UPDATE_CHANNEL, "beta");
@@ -1212,9 +1221,9 @@ fn a_second_concurrent_install_is_refused_and_only_one_installer_starts() {
         r.updater.begin_install(NOTHING_LIVE),
         Err(UpdateError::WrongState)
     );
-    assert_eq!(r.updater.finish_install(NOTHING_LIVE), Ok(true));
+    assert_eq!(r.updater.finish_install(|| NOTHING_LIVE), Ok(true));
     assert_eq!(
-        r.updater.finish_install(NOTHING_LIVE),
+        r.updater.finish_install(|| NOTHING_LIVE),
         Err(UpdateError::WrongState)
     );
     assert_eq!(r.launcher.launched.lock().unwrap().len(), 1);
@@ -1227,7 +1236,7 @@ fn going_live_between_click_and_launch_cancels_the_install_and_keeps_it_ready() 
     assert_eq!(r.updater.status(NOTHING_LIVE).phase, Phase::Installing);
     let went_live = r
         .updater
-        .finish_install(Ok(Some("scripture is on the audience output")));
+        .finish_install(|| Ok(Some("scripture is on the audience output")));
     assert!(
         matches!(went_live, Err(UpdateError::Live(_))),
         "{went_live:?}"
@@ -1241,12 +1250,12 @@ fn going_live_between_click_and_launch_cancels_the_install_and_keeps_it_ready() 
     assert!(st.message.contains("not installed"), "{st:?}");
     r.updater.begin_install(NOTHING_LIVE).unwrap();
     assert_eq!(
-        r.updater.finish_install(Err(())),
+        r.updater.finish_install(|| Err(())),
         Err(UpdateError::LiveUnknown)
     );
     r.updater.begin_install(NOTHING_LIVE).unwrap();
     assert_eq!(
-        r.updater.finish_install(NOTHING_LIVE),
+        r.updater.finish_install(|| NOTHING_LIVE),
         Ok(true),
         "installable once clear"
     );
@@ -1259,7 +1268,7 @@ fn a_staged_file_swapped_for_a_symlink_is_never_followed() {
     let staged = std::fs::read_dir(r.dir.path())
         .unwrap()
         .map(|e| e.unwrap().path())
-        .find(|p| p.extension().is_some_and(|e| e == "deb"))
+        .find(|p| p.extension().is_some_and(|e| e == "exe"))
         .unwrap();
     // Identical bytes behind a symlink: only O_NOFOLLOW can tell.
     let elsewhere = r.dir.path().join("elsewhere");
@@ -1300,4 +1309,275 @@ fn any_w3_timer_with_a_countdown_blocks_not_only_the_selected_one() {
         live_blocker(&x, false).is_some(),
         "a running non-selected timer blocks"
     );
+}
+
+// --- security review round 2 -----------------------------------------------------------------
+
+#[test]
+fn begin_install_refuses_while_live_or_unknown_and_stays_verified() {
+    let r = verified_rig();
+    assert_eq!(
+        r.updater.begin_install(Ok(Some("a timer is running"))),
+        Err(UpdateError::Live("a timer is running"))
+    );
+    assert_eq!(r.updater.status(NOTHING_LIVE).phase, Phase::Verified);
+    assert_eq!(
+        r.updater.begin_install(Err(())),
+        Err(UpdateError::LiveUnknown)
+    );
+    assert_eq!(r.updater.status(NOTHING_LIVE).phase, Phase::Verified);
+    assert!(r.launcher.launched.lock().unwrap().is_empty());
+    assert_eq!(
+        r.updater.begin_install(NOTHING_LIVE),
+        Ok(()),
+        "positive control"
+    );
+}
+
+#[test]
+fn going_live_during_the_rehash_cancels_before_launch() {
+    let r = verified_rig();
+    r.updater.begin_install(NOTHING_LIVE).unwrap();
+    // First read (before the re-hash): clear. Second read (after it): live.
+    let reads = std::sync::atomic::AtomicUsize::new(0);
+    let live = || {
+        if reads.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(None)
+        } else {
+            Ok(Some("a plan item is on the audience output"))
+        }
+    };
+    let outcome = r.updater.finish_install(live);
+    assert!(matches!(outcome, Err(UpdateError::Live(_))), "{outcome:?}");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        2,
+        "liveness was read again after the re-hash"
+    );
+    assert!(
+        r.launcher.launched.lock().unwrap().is_empty(),
+        "nothing launched, so nothing exits"
+    );
+    assert_eq!(r.updater.status(NOTHING_LIVE).phase, Phase::Verified);
+}
+
+fn notify_rig(target: &'static str) -> Rig {
+    let key = fresh_key();
+    let installer = b"pkg".to_vec();
+    let ext = if target == "ubuntu-24.04-x64" {
+        "deb"
+    } else {
+        "dmg"
+    };
+    let mut p: serde_json::Value =
+        serde_json::from_slice(&payload("0.2.0", "0.1.0", &installer)).unwrap();
+    p["targets"] = serde_json::json!({ target: {
+        "url": format!("https://downloads.selahcue.example/SelahCue.{ext}"),
+        "filename": format!("SelahCue.{ext}"),
+        "size_bytes": installer.len(),
+        "sha256": sha_hex(&installer),
+    }});
+    let dir = tempfile::tempdir().unwrap();
+    let fetch = FakeFetch::new(feed(&serde_json::to_vec(&p).unwrap(), &key), installer);
+    let launcher = FakeLauncher::default();
+    let updater = Updater::new(
+        v("0.1.0"),
+        trust_of(&[&key]),
+        Some("https://downloads.selahcue.example/update.json".into()),
+        Some(target),
+        Some(dir.path().to_path_buf()),
+        Some(Box::new(fetch.clone())),
+        Box::new(launcher.clone()),
+    );
+    Rig {
+        updater,
+        fetch,
+        launcher,
+        dir,
+    }
+}
+
+#[test]
+fn macos_and_linux_are_notify_only_and_never_stage_a_package() {
+    assert!(
+        installs_in_app("windows-x64"),
+        "positive control: Windows installs in-app"
+    );
+    for target in ["ubuntu-24.04-x64", "macos-arm64", "macos-x64"] {
+        assert!(!installs_in_app(target), "{target}");
+        let r = notify_rig(target);
+        assert_eq!(
+            r.updater.check(),
+            Ok(Some(v("0.2.0"))),
+            "{target}: still verified and announced"
+        );
+        let st = r.updater.status(NOTHING_LIVE);
+        assert!(
+            st.notify_only && st.phase == Phase::Available,
+            "{target}: {st:?}"
+        );
+        assert!(st.message.contains("download page"), "{target}: {st:?}");
+        assert_eq!(
+            r.updater.download(),
+            Err(UpdateError::NotifyOnly),
+            "{target}"
+        );
+        assert_eq!(
+            r.fetch.download_calls.load(Ordering::SeqCst),
+            0,
+            "{target}: nothing downloaded"
+        );
+        let staged: Vec<_> = std::fs::read_dir(r.dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("selahcue-update-"))
+            .collect();
+        assert!(staged.is_empty(), "{target}: {staged:?}");
+        assert_eq!(
+            r.updater.install(NOTHING_LIVE),
+            Err(UpdateError::WrongState)
+        );
+        assert!(r.launcher.launched.lock().unwrap().is_empty());
+        assert_eq!(
+            SystemLauncher.launch(
+                Path::new("/nonexistent"),
+                target,
+                &std::fs::File::open(r.dir.path().join("ratchet.json")).unwrap()
+            ),
+            Err(UpdateError::NotifyOnly),
+            "{target}: the real launcher refuses too"
+        );
+    }
+}
+
+#[test]
+fn the_ratchet_write_is_durable_and_a_damaged_ratchet_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(load_ratchet(dir.path()), Ok(None), "missing file: no floor");
+    let rec = Ratchet {
+        floor: v("0.3.0"),
+        issued_at: 1_796_040_000,
+    };
+    store_ratchet(dir.path(), &rec).unwrap();
+    assert_eq!(load_ratchet(dir.path()), Ok(Some(rec)));
+    assert!(
+        !dir.path().join("ratchet.json.tmp").exists(),
+        "temp file renamed into place"
+    );
+    for damaged in [
+        b"not json".to_vec(),
+        vec![b' '; 2000],
+        br#"{"floor":"v1","issued_at":0}"#.to_vec(),
+    ] {
+        std::fs::write(dir.path().join("ratchet.json"), &damaged).unwrap();
+        assert_eq!(
+            load_ratchet(dir.path()),
+            Err(UpdateError::RatchetUnreadable)
+        );
+    }
+    // And through the state machine: no offer, and the feed is never fetched.
+    let key = fresh_key();
+    let r = rig(
+        "0.1.0",
+        feed(&payload("0.2.0", "0.1.0", b"x"), &key),
+        b"x".to_vec(),
+        &key,
+    );
+    std::fs::write(r.dir.path().join("ratchet.json"), b"{garbage").unwrap();
+    assert_eq!(r.updater.check(), Err(UpdateError::RatchetUnreadable));
+    assert!(r.updater.status(NOTHING_LIVE).offered_version.is_none());
+    assert_eq!(r.fetch.feed_calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_feed_verified_with_the_development_key_never_touches_the_ratchet() {
+    let key = fresh_key();
+    let dir = tempfile::tempdir().unwrap();
+    let fetch = FakeFetch::new(feed(&payload("0.2.0", "0.1.0", b"x"), &key), b"x".to_vec());
+    let updater = Updater::new(
+        v("0.1.0"),
+        UpdateTrust::from_keys(&[(key.verifying_key().to_bytes(), true)]),
+        Some("https://downloads.selahcue.example/update.json".into()),
+        Some(TARGET),
+        Some(dir.path().to_path_buf()),
+        Some(Box::new(fetch)),
+        Box::new(FakeLauncher::default()),
+    );
+    assert_eq!(
+        updater.check(),
+        Ok(Some(v("0.2.0"))),
+        "a dev feed is still usable in a debug build"
+    );
+    assert_eq!(
+        load_ratchet(dir.path()),
+        Ok(None),
+        "but it never raises the shared ratchet"
+    );
+    // Positive control: the same feed under a release (non-development) key does write it.
+    let r = rig(
+        "0.1.0",
+        feed(&payload("0.2.0", "0.1.0", b"x"), &key),
+        b"x".to_vec(),
+        &key,
+    );
+    r.updater.check().unwrap();
+    assert!(load_ratchet(r.dir.path()).unwrap().is_some());
+}
+
+#[test]
+fn a_stale_feed_without_this_platform_is_refused_not_reported_up_to_date() {
+    let key = fresh_key();
+    let now = 1_796_040_000;
+    let stale = now - MAX_FEED_AGE_SECS - CLOCK_SKEW_SECS - 1;
+    let mut p: serde_json::Value =
+        serde_json::from_slice(&payload_at("0.2.0", "0.1.0", b"x", stale)).unwrap();
+    p["targets"] = serde_json::json!({});
+    let r = rig(
+        "0.1.0",
+        feed(&serde_json::to_vec(&p).unwrap(), &key),
+        b"x".to_vec(),
+        &key,
+    );
+    let r = Rig {
+        updater: r.updater.with_clock(move || now),
+        ..r
+    };
+    assert_eq!(r.updater.check(), Err(UpdateError::FeedStale));
+    // Positive control: the same empty feed, fresh, is an ordinary "no build for you".
+    p["issued_at"] = format_utc(now - 60).into();
+    let r = rig(
+        "0.1.0",
+        feed(&serde_json::to_vec(&p).unwrap(), &key),
+        b"x".to_vec(),
+        &key,
+    );
+    let r = Rig {
+        updater: r.updater.with_clock(move || now),
+        ..r
+    };
+    assert_eq!(r.updater.check(), Ok(None));
+    assert_eq!(r.updater.status(NOTHING_LIVE).phase, Phase::UpToDate);
+}
+
+#[test]
+fn a_successful_stage_removes_older_staged_versions_but_not_the_ratchet() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("selahcue-update-0.1.5.exe"), b"old").unwrap();
+    let key = fresh_key();
+    let installer = b"new".to_vec();
+    let r = rig_in(
+        dir,
+        "0.1.0",
+        feed(&payload("0.2.0", "0.1.0", &installer), &key),
+        installer,
+        &key,
+    );
+    r.updater.check().unwrap();
+    r.updater.download().unwrap();
+    let mut names: Vec<_> = std::fs::read_dir(r.dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["ratchet.json", "selahcue-update-0.2.0.exe"]);
 }

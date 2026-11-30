@@ -107,11 +107,13 @@ pub async fn update_install(
     let u = Arc::clone(&updater);
     std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(600));
-        let live_again = {
+        // Host truth is read twice inside finish_install: before the re-hash, and again after it,
+        // immediately before the launch.
+        let outcome = {
             let state = app.state::<crate::AppState>();
-            tauri::async_runtime::block_on(live_now(&state))
+            u.finish_install(|| tauri::async_runtime::block_on(live_now(&state)))
         };
-        if matches!(u.finish_install(live_again), Ok(true)) {
+        if matches!(outcome, Ok(true)) {
             app.exit(0);
         }
     });

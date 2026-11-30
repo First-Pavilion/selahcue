@@ -122,6 +122,10 @@ pub enum UpdateError {
     ChannelMismatch,
     /// The anti-rollback record could not be written, so the update is not offered.
     RatchetUnwritable,
+    /// The anti-rollback record exists but cannot be read or is damaged: fail closed.
+    RatchetUnreadable,
+    /// This platform is notify-only (macOS, Linux): the app never stages or opens the package.
+    NotifyOnly,
 }
 
 impl UpdateError {
@@ -155,6 +159,8 @@ impl UpdateError {
             Self::FeedOlderThanSeen => "feed_older_than_seen",
             Self::ChannelMismatch => "channel_mismatch",
             Self::RatchetUnwritable => "ratchet_unwritable",
+            Self::RatchetUnreadable => "ratchet_unreadable",
+            Self::NotifyOnly => "notify_only",
         }
     }
 
@@ -218,6 +224,8 @@ impl UpdateError {
             Self::FeedOlderThanSeen => "The update information is older than information this computer has already seen, so it was refused (rollback protection).".into(),
             Self::ChannelMismatch => "The update is for a different release channel than this copy of SelahCue. Nothing was installed.".into(),
             Self::RatchetUnwritable => "SelahCue couldn't save its downgrade protection record on this computer, so the update was not offered. Check the disk, then try again.".into(),
+            Self::RatchetUnreadable => "SelahCue's downgrade protection record on this computer is damaged, so no update was offered. Contact SelahCue support.".into(),
+            Self::NotifyOnly => "On this platform SelahCue tells you about updates but doesn't install them. Download the new version from the SelahCue download page.".into(),
         }
     }
 }
@@ -321,6 +329,16 @@ pub fn current_target() -> Option<&'static str> {
     }
 }
 
+/// Only Windows installs from inside the app. On macOS and Linux the updater is NOTIFY-ONLY:
+/// it verifies the signed feed and shows that a newer version exists, but never stages or opens
+/// the package. A `.deb` is reopened BY PATH by the system package installer, as root, minutes
+/// later, so a same-user attacker could swap it after any re-hash: a root code-execution hand-off
+/// this app cannot make safe. A DMG is reopened by Finder and Gatekeeper the same way. The
+/// operator downloads those from the website, where the browser marks the file for Gatekeeper.
+pub fn installs_in_app(target: &str) -> bool {
+    target == "windows-x64"
+}
+
 /// The installer extension each target must carry.
 fn extension_for(target: &str) -> Option<&'static str> {
     match target {
@@ -331,11 +349,35 @@ fn extension_for(target: &str) -> Option<&'static str> {
     }
 }
 
-/// Verify a raw feed against `trust` and select `target`. See the module docs for the order.
+/// Verify a raw feed against `trust` and select `target`, WITHOUT the freshness rule (tests and
+/// the cross-language fixture; production uses [`verify_feed_at`]).
+#[cfg(test)]
 pub fn verify_feed(
     raw: &[u8],
     trust: &UpdateTrust,
     target: &str,
+) -> Result<SignedRelease, UpdateError> {
+    verify_inner(raw, trust, target, None)
+}
+
+/// Verify a raw feed against `trust`, apply the freshness rule at `now` (against the ratchet's
+/// `last_issued`) BEFORE selecting `target`, then select it. So a stale feed is refused even
+/// when it has no entry for this platform, instead of reading as "up to date".
+pub fn verify_feed_at(
+    raw: &[u8],
+    trust: &UpdateTrust,
+    target: &str,
+    now: i64,
+    last_issued: Option<i64>,
+) -> Result<SignedRelease, UpdateError> {
+    verify_inner(raw, trust, target, Some((now, last_issued)))
+}
+
+fn verify_inner(
+    raw: &[u8],
+    trust: &UpdateTrust,
+    target: &str,
+    fresh_at: Option<(i64, Option<i64>)>,
 ) -> Result<SignedRelease, UpdateError> {
     use ed25519_dalek::{Signature, VerifyingKey};
 
@@ -397,6 +439,9 @@ pub fn verify_feed(
     };
     if expires_at.is_some_and(|e| e <= issued_at) {
         return Err(UpdateError::PayloadMalformed);
+    }
+    if let Some((now, last_issued)) = fresh_at {
+        freshness(issued_at, expires_at, now, last_issued)?;
     }
     let entry = payload
         .targets
@@ -511,20 +556,28 @@ pub fn system_now() -> i64 {
 /// Freshness (freeze-attack protection): refuse a feed signed more than [`MAX_FEED_AGE_SECS`]
 /// ago, past its signed expiry, implausibly in the future, or older than the newest feed this
 /// install has already verified (`last_issued`, from the ratchet).
+#[cfg(test)]
 pub fn check_fresh(
     release: &SignedRelease,
     now: i64,
     last_issued: Option<i64>,
 ) -> Result<(), UpdateError> {
-    if release.issued_at > now + CLOCK_SKEW_SECS
-        || now - release.issued_at > MAX_FEED_AGE_SECS + CLOCK_SKEW_SECS
-        || release
-            .expires_at
-            .is_some_and(|e| now > e + CLOCK_SKEW_SECS)
+    freshness(release.issued_at, release.expires_at, now, last_issued)
+}
+
+fn freshness(
+    issued_at: i64,
+    expires_at: Option<i64>,
+    now: i64,
+    last_issued: Option<i64>,
+) -> Result<(), UpdateError> {
+    if issued_at > now + CLOCK_SKEW_SECS
+        || now - issued_at > MAX_FEED_AGE_SECS + CLOCK_SKEW_SECS
+        || expires_at.is_some_and(|e| now > e + CLOCK_SKEW_SECS)
     {
         return Err(UpdateError::FeedStale);
     }
-    if last_issued.is_some_and(|l| release.issued_at < l) {
+    if last_issued.is_some_and(|l| issued_at < l) {
         return Err(UpdateError::FeedOlderThanSeen);
     }
     Ok(())
@@ -743,10 +796,28 @@ pub fn stage_download(
         std::fs::rename(&part, &finished).map_err(|_| UpdateError::Storage)
     })();
     match result {
-        Ok(()) => Ok(finished),
+        Ok(()) => {
+            remove_other_staged(dir, &name);
+            Ok(finished)
+        }
         Err(e) => {
             let _ = std::fs::remove_file(&part);
             Err(e)
+        }
+    }
+}
+
+/// After a successful stage, delete every other `selahcue-update-*` file in `dir`, so older
+/// verified installers do not accumulate (bounded disk use). The ratchet is never touched.
+fn remove_other_staged(dir: &Path, keep: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten().take(256) {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("selahcue-update-") && name != keep {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
 }
@@ -810,16 +881,42 @@ struct RatchetRecord {
     issued_at: i64,
 }
 
-pub fn load_ratchet(dir: &Path) -> Option<Ratchet> {
-    let raw = std::fs::read(dir.join(RATCHET_FILE)).ok()?;
+/// The persisted ratchet. A MISSING file means no floor yet (`Ok(None)`). A file that exists but
+/// cannot be read, is oversized or does not parse fails CLOSED (`RatchetUnreadable`): treating a
+/// damaged record as absent would silently re-allow every rollback it was there to stop.
+pub fn load_ratchet(dir: &Path) -> Result<Option<Ratchet>, UpdateError> {
+    use std::io::Read as _;
+    let file = match std::fs::File::open(dir.join(RATCHET_FILE)) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(UpdateError::RatchetUnreadable),
+    };
+    let mut raw = Vec::new();
+    file.take(1025)
+        .read_to_end(&mut raw)
+        .map_err(|_| UpdateError::RatchetUnreadable)?;
     if raw.len() > 1024 {
-        return None;
+        return Err(UpdateError::RatchetUnreadable);
     }
-    let rec: RatchetRecord = serde_json::from_slice(&raw).ok()?;
-    Some(Ratchet {
-        floor: parse_version(&rec.floor).ok()?,
+    let rec: RatchetRecord =
+        serde_json::from_slice(&raw).map_err(|_| UpdateError::RatchetUnreadable)?;
+    Ok(Some(Ratchet {
+        floor: parse_version(&rec.floor).map_err(|_| UpdateError::RatchetUnreadable)?,
         issued_at: rec.issued_at,
-    })
+    }))
+}
+
+/// fsync a directory so a rename inside it is durable (Unix; a no-op elsewhere).
+fn sync_dir(dir: &Path) -> Result<(), UpdateError> {
+    #[cfg(unix)]
+    {
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|_| UpdateError::Storage)?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 pub fn store_ratchet(dir: &Path, ratchet: &Ratchet) -> Result<(), UpdateError> {
@@ -830,8 +927,14 @@ pub fn store_ratchet(dir: &Path, ratchet: &Ratchet) -> Result<(), UpdateError> {
     })
     .map_err(|_| UpdateError::Storage)?;
     let tmp = dir.join(format!("{RATCHET_FILE}.tmp"));
-    std::fs::write(&tmp, raw).map_err(|_| UpdateError::Storage)?;
-    std::fs::rename(&tmp, dir.join(RATCHET_FILE)).map_err(|_| UpdateError::Storage)
+    {
+        let mut f = std::fs::File::create(&tmp).map_err(|_| UpdateError::Storage)?;
+        f.write_all(&raw).map_err(|_| UpdateError::Storage)?;
+        f.sync_all().map_err(|_| UpdateError::Storage)?;
+    }
+    sync_dir(dir)?;
+    std::fs::rename(&tmp, dir.join(RATCHET_FILE)).map_err(|_| UpdateError::Storage)?;
+    sync_dir(dir)
 }
 
 // --- handing the verified installer to the OS -------------------------------------------------
@@ -846,17 +949,12 @@ pub trait InstallerLauncher: Send + Sync {
     fn launch(&self, path: &Path, target: &str, held: &std::fs::File) -> Result<bool, UpdateError>;
 }
 
-/// `xdg-open` by absolute path only, never a `PATH` lookup.
-const XDG_OPEN_CANDIDATES: [&str; 2] = ["/usr/bin/xdg-open", "/bin/xdg-open"];
-
 /// The real launcher.
 ///
 /// * Windows: the Tauri NSIS installer in passive mode (`/P`), told it is an update (`/UPDATE`)
 ///   and to relaunch the app afterwards (`/R`); the operator then exits so its files can be
 ///   replaced. This is the relaunch-on-new-version path of AC1.
-/// * macOS: opens the verified DMG with the system (`open`); the operator drags the app in.
-/// * Linux: opens the verified `.deb` with the system package installer (`xdg-open`), which asks
-///   for the administrator password itself.
+/// * macOS and Linux: nothing. Those platforms are notify-only ([`installs_in_app`]).
 pub struct SystemLauncher;
 
 impl InstallerLauncher for SystemLauncher {
@@ -873,21 +971,7 @@ impl InstallerLauncher for SystemLauncher {
                 c.args(["/P", "/UPDATE", "/R"]);
                 c
             }
-            "macos-arm64" | "macos-x64" => {
-                let mut c = Command::new("/usr/bin/open");
-                c.arg(path);
-                c
-            }
-            "ubuntu-24.04-x64" => {
-                let opener = XDG_OPEN_CANDIDATES
-                    .iter()
-                    .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
-                    .ok_or(UpdateError::LaunchFailed)?;
-                let mut c = Command::new(opener);
-                c.arg(path);
-                c
-            }
-            _ => return Err(UpdateError::NoTargetForPlatform),
+            _ => return Err(UpdateError::NotifyOnly),
         };
         command
             .stdin(Stdio::null())
@@ -932,6 +1016,10 @@ pub struct UpdateStatus {
     pub live_blocker: Option<String>,
     /// This build trusts the development updater key (debug builds only).
     pub development_key: bool,
+    /// This platform only announces updates (macOS, Linux); Download and Install never appear.
+    pub notify_only: bool,
+    /// Where to get the new version on a notify-only platform.
+    pub download_page: Option<String>,
 }
 
 struct Inner {
@@ -1043,6 +1131,8 @@ impl Updater {
                 Err(()) => Some(UpdateError::LiveUnknown.message()),
             },
             development_key: self.trust.trusts_development_key(),
+            notify_only: self.target.is_some_and(|t| !installs_in_app(t)),
+            download_page: trust::DOWNLOAD_PAGE_URL.map(str::to_owned),
         }
     }
 
@@ -1076,11 +1166,24 @@ impl Updater {
             Phase::Checking,
         )?;
         self.lock().message = "Checking for updates…".into();
+        // A ratchet that exists but is damaged fails closed before anything is fetched.
+        let ratchet = match load_ratchet(dir) {
+            Ok(r) => r,
+            Err(e) => return Err(self.fail(e)),
+        };
         let raw = match fetch.fetch_feed(url) {
             Ok(raw) => raw,
             Err(e) => return Err(self.fail(e)),
         };
-        let release = match verify_feed(&raw, &self.trust, target) {
+        // Freeze-attack protection runs inside, BEFORE target selection: a stale feed, or one
+        // older than a feed already seen, is refused even when it lists no build for us.
+        let release = match verify_feed_at(
+            &raw,
+            &self.trust,
+            target,
+            (self.clock)(),
+            ratchet.as_ref().map(|r| r.issued_at),
+        ) {
             Ok(r) => r,
             Err(UpdateError::NoTargetForPlatform) => {
                 let mut inner = self.lock();
@@ -1091,22 +1194,18 @@ impl Updater {
             }
             Err(e) => return Err(self.fail(e)),
         };
-        let ratchet = load_ratchet(dir);
-        // Freeze-attack protection: a stale feed, or one older than a feed already seen, is
-        // refused before anything else is decided from it (and does not touch the ratchet).
-        if let Err(e) = check_fresh(
-            &release,
-            (self.clock)(),
-            ratchet.as_ref().map(|r| r.issued_at),
-        ) {
-            self.lock().release = None;
-            return Err(self.fail(e));
-        }
         let floor = effective_floor(ratchet.as_ref().map(|r| &r.floor), &release);
         let admitted = admit(&release, &self.installed, &floor);
         // The signature verified, the channel matched and the feed is fresh, so it is authentic:
         // raise the ratchet either way. A later replay of an older signed feed is then refused.
-        let stored = store_ratchet(dir, &next_ratchet(ratchet.as_ref(), &release));
+        // A feed verified with the DEVELOPMENT key (debug builds only) never touches the
+        // persisted ratchet: it shares the app-data directory with release builds, and a dev feed
+        // must not raise the floor a release install relies on.
+        let stored = if release.development_key {
+            Ok(())
+        } else {
+            store_ratchet(dir, &next_ratchet(ratchet.as_ref(), &release))
+        };
         match admitted {
             // Offering an update the ratchet could not record would let the next run accept a
             // rollback this run refused; say why instead.
@@ -1117,10 +1216,16 @@ impl Updater {
             Ok(()) => {
                 let version = release.version.clone();
                 let mut inner = self.lock();
-                inner.message = format!(
-                    "Version {version} is available ({} MB).",
-                    release.size_bytes.div_ceil(1_000_000)
-                );
+                inner.message = if installs_in_app(&release.target) {
+                    format!(
+                        "Version {version} is available ({} MB).",
+                        release.size_bytes.div_ceil(1_000_000)
+                    )
+                } else {
+                    format!(
+                        "Version {version} is available. Download it from the SelahCue download page and install it when nothing is live."
+                    )
+                };
                 inner.phase = Phase::Available;
                 inner.release = Some(release);
                 inner.staged = None;
@@ -1156,6 +1261,13 @@ impl Updater {
         let Some(release) = release else {
             return Err(self.fail(UpdateError::WrongState));
         };
+        if !installs_in_app(&release.target) {
+            // Notify-only platform: nothing is ever staged. Keep the notice offered.
+            let mut inner = self.lock();
+            inner.phase = Phase::Available;
+            inner.message = UpdateError::NotifyOnly.message();
+            return Err(UpdateError::NotifyOnly);
+        }
         let progress = |n: u64| self.lock().received = n;
         match stage_download(dir, &release, fetch, &progress) {
             Ok(path) => {
@@ -1200,32 +1312,24 @@ impl Updater {
     /// installer has not been started when liveness is re-checked, a service that started in the
     /// gap simply cancels the install: the app never exits, and the update stays installable.
     /// Returns whether the app should now exit.
+    ///
+    /// `live` is READ, not passed: it is called before the re-hash and again AFTER it, immediately
+    /// before the launch, because hashing up to 2 GiB takes long enough for a service to start.
     pub fn finish_install(
         &self,
-        live: Result<Option<&'static str>, ()>,
+        live: impl Fn() -> Result<Option<&'static str>, ()>,
     ) -> Result<bool, UpdateError> {
         let (path, release) = {
-            let mut inner = self.lock();
+            let inner = self.lock();
             if inner.phase != Phase::Installing {
                 return Err(UpdateError::WrongState);
             }
             let (Some(path), Some(release)) = (inner.staged.clone(), inner.release.clone()) else {
                 return Err(UpdateError::WrongState);
             };
-            if let Some(refusal) = download_refusal(live) {
-                inner.phase = Phase::Verified;
-                inner.message = format!(
-                    "The update was not installed: {}. It is still ready; install it when nothing is live.",
-                    match refusal {
-                        UpdateError::Live(what) => what,
-                        _ => "SelahCue couldn't confirm that nothing is live",
-                    }
-                );
-                inner.error = Some(refusal.clone());
-                return Err(refusal);
-            }
             (path, release)
         };
+        self.cancel_if_live(live())?;
         let held = match verify_staged(&path, &release) {
             Ok(file) => file,
             Err(e) => {
@@ -1235,6 +1339,8 @@ impl Updater {
                 return Err(err);
             }
         };
+        // The last word before anything starts: read host truth again, after the re-hash.
+        self.cancel_if_live(live())?;
         let launched = self.launcher.launch(&path, &release.target, &held);
         drop(held);
         match launched {
@@ -1260,11 +1366,30 @@ impl Updater {
         }
     }
 
-    /// Both steps with one liveness reading (tests).
+    /// Cancel an `Installing` update because something is (or may be) live: back to Verified,
+    /// still installable, with the reason. Nothing has been launched, so nothing exits.
+    fn cancel_if_live(&self, live: Result<Option<&'static str>, ()>) -> Result<(), UpdateError> {
+        let Some(refusal) = download_refusal(live) else {
+            return Ok(());
+        };
+        let mut inner = self.lock();
+        inner.phase = Phase::Verified;
+        inner.message = format!(
+            "The update was not installed: {}. It is still ready; install it when nothing is live.",
+            match refusal {
+                UpdateError::Live(what) => what,
+                _ => "SelahCue couldn't confirm that nothing is live",
+            }
+        );
+        inner.error = Some(refusal.clone());
+        Err(refusal)
+    }
+
+    /// Both steps with one constant liveness reading (tests).
     #[cfg(test)]
     pub fn install(&self, live: Result<Option<&'static str>, ()>) -> Result<bool, UpdateError> {
         self.begin_install(live)?;
-        self.finish_install(live)
+        self.finish_install(|| live)
     }
 }
 
