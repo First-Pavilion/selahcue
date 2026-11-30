@@ -193,6 +193,42 @@ mod tests {
         );
     }
 
+    /// install.rs (network code, compiled only with `install`) has no runtime test, so its one
+    /// launch must be pinned by source: the only use of `launch_installer` there is as the
+    /// launcher handed to `verify_installer_then_launch`, and nothing else opens a process. A
+    /// text scan, so a launch assembled indirectly would get past it; that is a review rule.
+    #[test]
+    fn the_downloader_launches_only_through_the_verified_step() {
+        let src = include_str!("install.rs");
+        let code: String = src
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//") && !l.trim_start().starts_with("use "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            code.matches("launch_installer").count(),
+            1,
+            "one launch site only"
+        );
+        assert_eq!(
+            code.matches("verify_installer_then_launch(&path, launch_installer)")
+                .count(),
+            1,
+            "the launch must go through the verified step"
+        );
+        for forbidden in [
+            "ShellExecute",
+            "Command::new",
+            "open::",
+            "verify_then_launch(",
+        ] {
+            assert!(
+                !code.contains(forbidden),
+                "install.rs must not call {forbidden} directly"
+            );
+        }
+    }
+
     #[test]
     fn a_verified_installer_is_launched_after_the_check() {
         let path = download("ok");
