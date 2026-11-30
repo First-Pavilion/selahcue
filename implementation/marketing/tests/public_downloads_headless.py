@@ -62,7 +62,8 @@ def fixture():
             'publisher': None,
         })
     return {'schema_version': 1, 'status': 'published', 'release_id': 'synthetic-release',
-            'version': VERSION, 'source_commit': 'b' * 40, 'artifacts': records}
+            'version': VERSION, 'source_commit': 'b' * 40, 'cloud_ai': 'not_accepted',
+            'artifacts': records}
 
 
 def run(engine, base):

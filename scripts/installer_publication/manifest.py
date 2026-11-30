@@ -8,7 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from .contracts import (
-    MAX_MANIFEST_BYTES, ArtifactId, JsonValue, ObjectPlan, PublicationError, VerifiedObject,
+    MANIFEST_CLOUD_AI, MAX_MANIFEST_BYTES, ArtifactId, JsonValue, ObjectPlan, PublicationError, VerifiedObject,
     canonical_bytes, headers_match, parse_prepare_receipt, parse_upload_receipt, parse_verification,
     require,
 )
@@ -60,6 +60,9 @@ def _project(prepared: PreparedRelease, observations: tuple[VerifiedObject, ...]
         "release_id": prepared.input.release_id,
         "version": prepared.input.version,
         "source_commit": prepared.input.source_commit,
+        # Public statement of the accepted cloud AI state: "not_accepted" when the release was
+        # accepted with cloud AI switched off on the server.
+        "cloud_ai": MANIFEST_CLOUD_AI[prepared.acceptance.cloud_ai],
         "artifacts": artifacts,
     }
 

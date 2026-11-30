@@ -25,7 +25,7 @@ function artifact(target: string, architectures: string[]) {
 function published() {
   return {
     schema_version: 1, status: 'published', version,
-    release_id: 'synthetic-release', source_commit: 'b'.repeat(40),
+    release_id: 'synthetic-release', source_commit: 'b'.repeat(40), cloud_ai: 'accepted',
     artifacts: [
       artifact('windows-x64', ['x64']), artifact('macos-arm64', ['arm64']),
       artifact('macos-x64', ['x64']), artifact('ubuntu-24.04-x64', ['x64']),
@@ -57,6 +57,9 @@ describe('public release manifest', () => {
     'unknown root field': () => ({ ...published(), expiry: 'synthetic' }),
     'missing field': () => ({ ...published(), release_id: undefined }),
     'malformed source commit': () => ({ ...published(), source_commit: 'B'.repeat(40) }),
+    'missing cloud AI state': () => ({ ...published(), cloud_ai: undefined }),
+    'unknown cloud AI state': () => ({ ...published(), cloud_ai: 'disabled' }),
+    'Boolean cloud AI state': () => ({ ...published(), cloud_ai: false }),
     'partial publish': () => ({ ...published(), artifacts: published().artifacts.slice(0, 3) }),
     'duplicate target': () => ({ ...published(), artifacts: Array(4).fill(artifact('windows-x64', ['x64'])) }),
     'more than four artifacts': () => ({ ...published(), artifacts: [...published().artifacts, artifact('macos-x64', ['x64'])] }),
