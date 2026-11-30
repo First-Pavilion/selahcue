@@ -66,7 +66,8 @@ class QuotaSnapshot:
     remaining: int
     as_of: datetime
     resets_at: datetime
-    status: Literal["current_observed", "stale", "not_initialized"]
+    # "cloud_ai_disabled" is set only by the /v1/quota view when the server-side switch is off.
+    status: Literal["current_observed", "stale", "not_initialized", "cloud_ai_disabled"]
 
 
 @dataclass(frozen=True)

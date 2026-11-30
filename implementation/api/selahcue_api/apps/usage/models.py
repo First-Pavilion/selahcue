@@ -813,3 +813,37 @@ class UsageRecentMember(_ObservationRow):
 
     class Meta:
         indexes = [_index("recent_plan_members", "plan", "id")]
+
+
+# --- Cloud AI server-side switch (17tnw2bmdc9, DEC-022) -----------------------------------
+#
+# Database rows, not settings, so staff can turn cloud AI on or off without a redeploy. The
+# production default is OFF by construction: no migration creates a global row, and a missing
+# global row reads as OFF (`selahcue_api.apps.usage.cloud_ai.cloud_ai_state`). Only
+# `selahcue_api.apps.usage.cloud_ai.set_cloud_ai_switch` writes these rows (staff-only, through
+# the `set_cloud_ai` management command), and it audits every write.
+
+
+class CloudAiGlobalSwitch(models.Model):
+    """The one global switch. Absent, or `enabled=False`, means cloud AI is off for everyone."""
+
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    enabled = models.BooleanField(default=False)
+    changed_at = models.DateTimeField()
+    changed_by_actor_id = models.CharField(max_length=128)
+    reason = models.TextField()
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(id=1), name="cloud_ai_global_singleton")]
+
+
+class CloudAiOrgSwitch(models.Model):
+    """A per-organisation kill switch. It can only take cloud AI away: `disabled=False`
+    inherits the global switch, and there is no per-org force-on (global off always wins)."""
+
+    org = models.OneToOneField("selahcue_accounts.CustomerOrg", on_delete=models.CASCADE,
+                               related_name="cloud_ai_switch")
+    disabled = models.BooleanField()
+    changed_at = models.DateTimeField()
+    changed_by_actor_id = models.CharField(max_length=128)
+    reason = models.TextField()

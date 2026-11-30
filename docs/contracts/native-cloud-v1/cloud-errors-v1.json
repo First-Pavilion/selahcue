@@ -211,6 +211,32 @@
       }
     },
     {
+      "name": "cloud_ai_disabled",
+      "valid": true,
+      "expected": "CLOUD_AI_DISABLED",
+      "request": {
+        "idempotency_key": "12345678-1234-1234-1234-000000000001",
+        "action": "start",
+        "socket": "new",
+        "policy_version": "stt-direct-v1",
+        "consent_version": "stt-direct-audio-v1"
+      },
+      "response": {
+        "status": 503,
+        "headers": {
+          "Cache-Control": "no-store"
+        },
+        "body": {
+          "error": {
+            "code": "CLOUD_AI_DISABLED",
+            "message": "Cloud transcription is switched off for now."
+          },
+          "surface": "desktop",
+          "operation": "stt_session"
+        }
+      }
+    },
+    {
       "name": "provider_unavailable",
       "valid": true,
       "expected": "PROVIDER_UNAVAILABLE",

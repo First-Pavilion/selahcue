@@ -19,14 +19,17 @@ from django.core.management.base import CommandError
 from selahcue_api.graphql.context import ActorContext, ActorKind, StaffPermission
 
 
-def staff_actor(actor_id: str) -> ActorContext:
+def staff_actor(
+    actor_id: str, permission: StaffPermission = StaffPermission.GRANT_ENTITLEMENT
+) -> ActorContext:
+    """`permission` is the ONE authority the command needs; a command never gets more."""
     cleaned = (actor_id or "").strip()
     if not cleaned:
         raise CommandError("--actor must name the person making this change; it is audited.")
     return ActorContext(
         kind=ActorKind.STAFF,
         actor_id=cleaned,
-        staff_permissions=frozenset({StaffPermission.GRANT_ENTITLEMENT}),
+        staff_permissions=frozenset({permission}),
     )
 
 
