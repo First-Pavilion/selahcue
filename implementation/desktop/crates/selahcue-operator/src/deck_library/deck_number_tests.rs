@@ -247,7 +247,7 @@ fn a_library_written_before_the_mark_table_existed_loads_and_migrates() {
     }
     m.db()
         .conn()
-        .execute_batch("DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; PRAGMA user_version = 24;")
+        .execute_batch("DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers; ALTER TABLE autosave_slot DROP COLUMN timers; PRAGMA user_version = 24;")
         .unwrap();
 
     let mut lib = m.launch();
@@ -859,7 +859,7 @@ fn the_ceiling_holds_on_a_database_with_the_first_v25_definition() {
     m.db()
         .conn()
         .execute_batch(&format!(
-            "DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap;
+            "DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers; ALTER TABLE autosave_slot DROP COLUMN timers;
              CREATE TABLE deck_id_counter (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  high_water INTEGER NOT NULL CHECK (high_water >= 0)

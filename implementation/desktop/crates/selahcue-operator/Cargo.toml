@@ -154,8 +154,8 @@ pilot-credentials = ["stt", "selahcue-cloud/openai", "selahcue-cloud/http", "sel
 
 [dependencies]
 # Offline PDF serialization and OpenType shaping; no HTML/browser renderer.
-printpdf = { version = "=0.12.13", default-features = false }
-harfrust = "=0.13.3"
+printpdf = { version = "=0.13.0", default-features = false }
+harfrust = "=0.16.1"
 unicode-normalization = "=0.1.26"
 unicode-segmentation = "=1.13.3"
 tauri = { version = "2", features = [] }
@@ -179,6 +179,9 @@ selahcue-lan = { path = "../selahcue-lan", features = ["server"] }
 selahcue-core = { path = "../selahcue-core" }
 selahcue-scripture = { path = "../selahcue-scripture", features = ["download"] }
 selahcue-present = { path = "../selahcue-present" }
+# The portable plan-bundle format (FR-139): pure, no filesystem or network (scripts/import_guards.sh),
+# read here through the FR-138 safe-extraction choke point it contains.
+selahcue-import = { path = "../selahcue-import" }
 # Persisted deck library (schema v16 `deck` table via `deck_repo`). The operator-local deck DB
 # (`open_deck_db`, its own separate path — see that function's doc comment) stays unencrypted;
 # only the shared transcript store this shell reads (never writes) gets the `encryption` feature.

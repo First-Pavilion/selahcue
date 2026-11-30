@@ -40,10 +40,12 @@ default = ["encryption"]
 # NOT a member of the Makefile's `RELEASE_UNSAFE_FEATURES` registry (86akgrz3b).
 encryption = ["selahcue-data/encryption", "dep:keyring", "dep:argon2", "dep:getrandom", "dep:zeroize"]
 # NDI OUTPUT delivery (Screens page): broadcast a composed audience feed as an NDI source via
-# grafton-ndi (Apache-2.0; NDI SDK 6). OFF by default — the default build links no native NDI
-# runtime, so `make ci` stays native-free (mirrors selahcue-stt's whisper/capture gating). The
-# NDI *setup* (name/enable, persisted + surfaced) works in every build; only transmission needs
-# this feature + the NDI SDK/runtime installed. Build to broadcast: `cargo build -p
+# grafton-ndi (Apache-2.0 AND MIT; NDI SDK 6). OFF by default — the default build has no NDI
+# code, so `make ci` stays native-free (mirrors selahcue-stt's whisper/capture gating). Since
+# grafton-ndi 3 nothing is linked even with the feature on: the runtime library is loaded when
+# the first sender starts (see video_sink.rs `bundled_runtime`). The NDI *setup* (name/enable,
+# persisted + surfaced) works in every build; only transmission needs this feature + an NDI
+# runtime the loader can find. Build to broadcast: `cargo build -p
 # selahcue-desktop --features ndi`.
 #
 # LAUNCH_REACHABILITY: AUTO — auto-enabled by `make launch`'s `NDI ?= auto` whenever the SDK is
@@ -56,7 +58,7 @@ ndi = ["dep:grafton-ndi"]
 
 [dependencies]
 fs4 = "1.1"
-mdns-sd = "0.21"
+mdns-sd = "0.22"
 # Local wall clock for the confidence monitor's Timer-only chrome (date + 12-hour time).
 # `clock` pulls the OS timezone; `std` for Display formatting. Default features off to skip
 # the unused `oldtime`/serde surface.
@@ -65,7 +67,7 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 argon2 = { version = "0.6", optional = true }
 getrandom = { version = "0.4", optional = true }
 zeroize = { version = "1", optional = true }
-grafton-ndi = { version = "2", optional = true }
+grafton-ndi = { version = "3", optional = true }
 selahcue-core = { path = "../selahcue-core" }
 selahcue-data = { path = "../selahcue-data" }
 selahcue-engine = { path = "../selahcue-engine" }

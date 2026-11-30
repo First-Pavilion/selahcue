@@ -231,9 +231,146 @@ pub struct TimerView {
     /// [`from_timer`](Self::from_timer) fills it from [`Timer::overrun`], so any caller
     /// already building a view gets it for free.
     pub overrun_secs: u32,
+    /// The words drawn at TIME UP — this timer's own message (FR-059), bounded by
+    /// [`MAX_TIME_UP_LABEL_CHARS`]. Defaults to `TIME UP`. Carried on the snapshot (not a
+    /// separate setter) for the same reason as `overrun_secs`: every caller that builds a
+    /// view hands it over with the rest of the timer.
+    pub time_up_label: TimeUpLabel,
+    /// The timer has passed zero and its behaviour is [`TimeUpMode::CountOver`]: the readout
+    /// shows `-M:SS` of `overrun_secs`, steady, in the alert ink, and `time_up` is `false`, so no
+    /// wash and no pulse are drawn.
+    pub count_over: bool,
+}
+
+/// The most characters a TIME UP message may hold (FR-059). The composer shrinks a long
+/// message to fit its region rather than letting it overflow.
+pub const MAX_TIME_UP_LABEL_CHARS: usize = 24;
+/// Byte capacity of a [`TimeUpLabel`]: four UTF-8 bytes per permitted character.
+const TIME_UP_LABEL_BYTES: usize = MAX_TIME_UP_LABEL_CHARS * 4;
+const _: () = assert!(TIME_UP_LABEL_BYTES <= u8::MAX as usize);
+
+/// The default TIME UP words (FR-059's default state).
+pub const DEFAULT_TIME_UP_LABEL: &str = "TIME UP";
+
+/// A bounded, inline TIME UP message. `Copy` (no heap) so [`TimerView`] stays a cheap
+/// per-tick snapshot; at most [`MAX_TIME_UP_LABEL_CHARS`] characters, so no input can grow it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TimeUpLabel {
+    len: u8,
+    bytes: [u8; TIME_UP_LABEL_BYTES],
+}
+
+impl TimeUpLabel {
+    /// Build a label from `text`: trimmed, control characters dropped, and cut to
+    /// [`MAX_TIME_UP_LABEL_CHARS`] characters on a character boundary. Blank text gives the
+    /// default `TIME UP`, so a TIME UP state can never render as nothing.
+    pub fn new(text: &str) -> Self {
+        let mut out = TimeUpLabel {
+            len: 0,
+            bytes: [0; TIME_UP_LABEL_BYTES],
+        };
+        let mut n = 0usize;
+        for ch in text
+            .trim_matches(|c: char| c.is_whitespace() || c.is_control())
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_TIME_UP_LABEL_CHARS)
+        {
+            let mut buf = [0u8; 4];
+            let enc = ch.encode_utf8(&mut buf).as_bytes();
+            out.bytes[n..n + enc.len()].copy_from_slice(enc);
+            n += enc.len();
+        }
+        if out.bytes[..n].iter().all(u8::is_ascii_whitespace) {
+            return TimeUpLabel::default();
+        }
+        out.len = n as u8;
+        out
+    }
+
+    /// The label text.
+    pub fn as_str(&self) -> &str {
+        // Only whole UTF-8 encodings of `char`s are ever copied in, so this cannot fail; the
+        // fallback keeps the composer panic-free regardless.
+        std::str::from_utf8(&self.bytes[..usize::from(self.len)]).unwrap_or(DEFAULT_TIME_UP_LABEL)
+    }
+}
+
+impl Default for TimeUpLabel {
+    fn default() -> Self {
+        let mut out = TimeUpLabel {
+            len: DEFAULT_TIME_UP_LABEL.len() as u8,
+            bytes: [0; TIME_UP_LABEL_BYTES],
+        };
+        out.bytes[..DEFAULT_TIME_UP_LABEL.len()].copy_from_slice(DEFAULT_TIME_UP_LABEL.as_bytes());
+        out
+    }
+}
+
+impl std::fmt::Debug for TimeUpLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("TimeUpLabel").field(&self.as_str()).finish()
+    }
+}
+
+/// What a countdown shows once it reaches zero (FR-059/060).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TimeUpMode {
+    /// The TIME UP state: the timer's message with the calm 0.5 Hz word pulse and the
+    /// `OVER m:ss` readout. The default (unchanged from the single-timer build).
+    #[default]
+    ShowMessage,
+    /// Hold the readout at `0:00` in the steady warning ink: no wash, no pulse, no overrun.
+    HoldAtZero,
+    /// Keep counting past zero as `-M:SS`, steady, in the alert ink: no wash, no pulse.
+    CountOver,
+}
+
+impl Default for TimerView {
+    /// An idle, zeroed count-up view with the default TIME UP words.
+    fn default() -> Self {
+        TimerView {
+            elapsed_secs: 0,
+            remaining_secs: None,
+            time_up: false,
+            warn: false,
+            progress: 1.0,
+            overrun_secs: 0,
+            time_up_label: TimeUpLabel::default(),
+            count_over: false,
+        }
+    }
 }
 
 impl TimerView {
+    /// Apply a timer's TIME UP configuration to a view derived by [`from_timer`](Self::from_timer).
+    /// Before zero this only sets the label; at or past zero it maps the TIME UP state onto
+    /// `mode`. `ShowMessage` keeps the measured pulse; the other two draw nothing that changes
+    /// from second to second except the readout digits, so neither can add a flash.
+    pub fn with_time_up(mut self, mode: TimeUpMode, label: TimeUpLabel) -> Self {
+        self.time_up_label = label;
+        if !self.time_up {
+            return self;
+        }
+        match mode {
+            TimeUpMode::ShowMessage => {}
+            TimeUpMode::HoldAtZero => {
+                self.time_up = false;
+                self.warn = true;
+                self.remaining_secs = Some(0);
+                self.overrun_secs = 0;
+                self.progress = 0.0;
+            }
+            TimeUpMode::CountOver => {
+                self.time_up = false;
+                self.warn = false;
+                self.count_over = true;
+                self.progress = 0.0;
+            }
+        }
+        self
+    }
+
     /// Derive a view from a [`Timer`] at `now`. `total` is the countdown target
     /// (used only for the progress fraction); pass `None` for a count-up timer.
     pub fn from_timer(
@@ -270,11 +407,13 @@ impl TimerView {
             warn,
             progress,
             overrun_secs: timer.overrun(now).as_secs() as u32,
+            time_up_label: TimeUpLabel::default(),
+            count_over: false,
         }
     }
 
     fn color(&self, theme: &StageTheme) -> Rgba {
-        if self.time_up {
+        if self.time_up || self.count_over {
             theme.timer_alert
         } else if self.warn {
             theme.timer_warn
@@ -774,6 +913,26 @@ fn text_width(text: &str, px: u32, track: i32) -> u32 {
         .clamp(0.0, CAP) as u32
 }
 
+/// The largest size at or below `px` at which a custom TIME UP message (up to
+/// [`MAX_TIME_UP_LABEL_CHARS`]) fits `max_w`, so it shrinks into its region instead of running
+/// off it. The estimate is deliberately conservative, one full em per character plus tracking
+/// (the widest bold capitals are close to that), because [`text_width`]'s 0.6 em average is
+/// fine for sizing a chip but lets a run of wide capitals overflow. The default `TIME UP` is
+/// returned at its design size untouched: it is what the Design 2.0 frames measure, and the
+/// parity tests pin it.
+fn fit_px(text: &str, px: u32, max_w: u32, track: i32) -> u32 {
+    let mut px = px.max(1);
+    if text == DEFAULT_TIME_UP_LABEL {
+        return px;
+    }
+    let n = text.chars().count() as i64;
+    let wide = |px: u32| n.saturating_mul(i64::from(px) + i64::from(track));
+    while px > 1 && wide(px) > i64::from(max_w) {
+        px -= 1;
+    }
+    px
+}
+
 /// A filled rectangle with an optional hairline border and corner radius — the Design 2.0
 /// raised surface (pills, chips, the timer band, the countdown panel, the message card).
 /// A radius of 0 and a border of 0 is just [`fill`]; anything else needs the engine's
@@ -982,7 +1141,9 @@ fn subordinate_cell(
 /// The timer readout for a template: `TIME UP` when over, else `M:SS` remaining / elapsed.
 fn timer_readout(t: &TimerView) -> String {
     if t.time_up {
-        "TIME UP".to_string()
+        t.time_up_label.as_str().to_string()
+    } else if t.count_over {
+        format!("-{}", format_clock(t.overrun_secs))
     } else {
         format_clock(t.remaining_secs.unwrap_or(t.elapsed_secs))
     }
@@ -1411,15 +1572,22 @@ fn compose_worship(
                 m.track(design::TRACK_NONE),
                 design::WEIGHT_BOLD,
             );
-            let word_px = m.cell(design::EM_WORSHIP_TIME_UP);
             let word_right = over_x - m.hw(16.0) as i32;
+            let word_w = (word_right - (w as f64 * 0.30) as i32).max(1) as u32;
+            let word = t.time_up_label.as_str();
+            let word_px = fit_px(
+                word,
+                m.cell(design::EM_WORSHIP_TIME_UP),
+                word_w,
+                m.track(design::TRACK_NONE),
+            );
             line(
                 frame,
                 (w as f64 * 0.30) as i32,
                 band_y + (band_h.saturating_sub(word_px) / 2) as i32,
-                (word_right - (w as f64 * 0.30) as i32).max(1) as u32,
+                word_w,
                 word_px,
-                "TIME UP",
+                word,
                 readout_col,
                 TextAlign::Right,
                 m.track(design::TRACK_NONE),
@@ -1590,6 +1758,7 @@ fn compose_scripture(
     let ph = h.saturating_sub(py.max(0) as u32);
     let up = timer.map(|t| t.time_up).unwrap_or(false);
     let warn = timer.map(|t| t.warn).unwrap_or(false);
+    let over = timer.map(|t| t.count_over).unwrap_or(false);
     surface(
         frame,
         px0,
@@ -1607,6 +1776,14 @@ fn compose_scripture(
     let (pill_label, pill_col, pill_fill, pill_border) = if up {
         (
             "TIME UP",
+            theme.timer_alert,
+            theme.alert_wash,
+            theme.alert_border,
+        )
+    } else if over {
+        // Counting over: the steady alert chip (no wash on the panel, no pulse).
+        (
+            "OVER",
             theme.timer_alert,
             theme.alert_wash,
             theme.alert_border,
@@ -1687,9 +1864,15 @@ fn compose_scripture(
         // narrow panel — Figma draws no Scripture TIME-UP frame, so this keeps the code's
         // approved behaviour (audit Q5) at the corrected reference scale.
         let (txt, read_px, track) = if up {
+            let word = t.time_up_label.as_str();
             (
-                "TIME UP".to_string(),
-                m.cell(design::EM_BIG_READOUT / 2.0),
+                word.to_string(),
+                fit_px(
+                    word,
+                    m.cell(design::EM_BIG_READOUT / 2.0),
+                    pw.saturating_sub(pw / 10),
+                    m.track(design::TRACK_NONE),
+                ),
                 m.track(design::TRACK_NONE),
             )
         } else {
@@ -1848,13 +2031,22 @@ fn compose_timer_only(
     // The giant readout.
     match timer {
         Some(t) if t.time_up => {
+            let word = t.time_up_label.as_str();
+            let design_px = m.cell(design::EM_TIMER_TIME_UP);
+            let word_px = fit_px(
+                word,
+                design_px,
+                w.saturating_sub(w / 10),
+                m.track(design::TRACK_2),
+            );
             line(
                 frame,
                 0,
-                m.vy(design::Y_TIMER_TIME_UP),
+                // A shrunk message stays centred on the design's TIME UP line.
+                m.vy(design::Y_TIMER_TIME_UP) + (design_px.saturating_sub(word_px) / 2) as i32,
                 w,
-                m.cell(design::EM_TIMER_TIME_UP),
-                "TIME UP",
+                word_px,
+                word,
                 time_up_ink(theme, t.elapsed_secs),
                 TextAlign::Center,
                 m.track(design::TRACK_2),

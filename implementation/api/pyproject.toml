@@ -52,10 +52,10 @@ dependencies = [
   # same Dependabot-visibility reason as the four declared deps above.
   "Django==6.1.2",
   # 0.87 declares `django>=5.2` with no upper bound, so it is compatible with 6.1.
-  "strawberry-graphql-django==0.93.0",
-  "strawberry-graphql==0.339.1",
+  "strawberry-graphql-django==0.96.3",
+  "strawberry-graphql==0.341.2",
   "graphql-core==3.3.1",
-  "cross-web==0.7.0",
+  "cross-web==0.7.1",
   # Ed25519 for the signed offline entitlement envelope (DEC-004). Django ships no
   # asymmetric primitives. 50.0.1 is PyPI's current latest — a wheel-only OpenSSL
   # rebuild on top of 50.0.0, where the advisory ceiling's fix actually lands.
@@ -79,7 +79,7 @@ dev = [
   # Exact version from successful CI40945205792: psycopg + psycopg-binary 3.3.6,
   # cp314 wheel, 1976 tests passed. It satisfies the existing CI/Docker >=3.2,<4 bound.
   # Compatibility evidence is not an advisory-free claim; independent security review applies.
-  "psycopg[binary]==3.3.6",
+  "psycopg[binary]==3.3.8",
 ]
 
 [tool.pytest.ini_options]

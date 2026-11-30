@@ -57,9 +57,9 @@ pub fn push(
             (saved_at_ms, label, plan_id, plan_fingerprint, live_idx, staged_idx, plan_cursor,
              blackout, timer_total_secs, timer_elapsed_secs, timer_running, live_scripture,
              staged_scripture, live_free_text, live_slide, staged_slide, cursor_slide,
-             live_free_body, theme, custom_theme)
+             live_free_body, theme, custom_theme, timers)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                 ?18, ?19, ?20)",
+                 ?18, ?19, ?20, ?21)",
         params![
             saved_at_ms,
             label,
@@ -81,6 +81,7 @@ pub fn push(
             state.live_free_body,
             state.theme,
             state.custom_theme,
+            state.timers,
         ],
     )?;
     // Prune to the bound: keep only the newest MAX_AUTOSAVE_SLOTS rows, newest by `id`
@@ -112,7 +113,7 @@ pub fn list(db: &Database) -> Result<Vec<AutosaveSlot>> {
         "SELECT id, saved_at_ms, label, plan_id, plan_fingerprint, live_idx, staged_idx,
                 plan_cursor, blackout, timer_total_secs, timer_elapsed_secs, timer_running,
                 live_scripture, staged_scripture, live_free_text, live_slide, staged_slide,
-                cursor_slide, live_free_body, theme, custom_theme
+                cursor_slide, live_free_body, theme, custom_theme, timers
          FROM autosave_slot ORDER BY id DESC LIMIT ?1",
     )?;
     let rows = stmt.query_map(params![MAX_AUTOSAVE_SLOTS as i64], row_to_slot)?;
@@ -131,7 +132,7 @@ pub fn load(db: &Database, id: i64) -> Result<Option<AutosaveSlot>> {
         "SELECT id, saved_at_ms, label, plan_id, plan_fingerprint, live_idx, staged_idx,
                 plan_cursor, blackout, timer_total_secs, timer_elapsed_secs, timer_running,
                 live_scripture, staged_scripture, live_free_text, live_slide, staged_slide,
-                cursor_slide, live_free_body, theme, custom_theme
+                cursor_slide, live_free_body, theme, custom_theme, timers
          FROM autosave_slot WHERE id = ?1",
         params![id],
         row_to_slot,
@@ -187,6 +188,7 @@ fn row_to_slot(r: &rusqlite::Row<'_>) -> rusqlite::Result<AutosaveSlot> {
             live_free_body: r.get(18)?,
             theme: r.get(19)?,
             custom_theme: r.get(20)?,
+            timers: r.get(21)?,
         },
     })
 }

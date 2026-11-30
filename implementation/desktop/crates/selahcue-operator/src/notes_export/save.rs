@@ -276,6 +276,12 @@ pub(crate) fn save_pdf(path: &Path, bytes: &[u8]) -> Result<(), ExportError> {
     }
     save(path, bytes).map_err(|_| ExportError::Io)
 }
+/// Publish `bytes` at the operator-chosen `path` with the same refuse-on-change, never-truncate
+/// staging this module gives the PDF export. Also used by the plan-bundle export (FR-139); the
+/// caller bounds the size.
+pub(crate) fn save_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    save(path, bytes)
+}
 fn save(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // Validate the FULL selected name before any volume query, open or staging.
     #[cfg(windows)]
