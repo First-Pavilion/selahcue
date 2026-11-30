@@ -390,6 +390,16 @@ fn failed_filesystem_replacement_preserves_previous_cache() {
     let mut read_only = before.clone();
     read_only.set_mode(0o500);
     fs::set_permissions(dir.path(), read_only).unwrap();
+    // Root (or any process holding CAP_DAC_OVERRIDE) ignores the 0o500 mode, so the
+    // replacement this test needs to fail would succeed. Probe with a plain write, not the
+    // cache code, so a cache regression can never be what turns the test into a skip.
+    let probe = dir.path().join("permission-probe");
+    if fs::write(&probe, b"x").is_ok() {
+        let _ = fs::remove_file(&probe);
+        fs::set_permissions(dir.path(), before).unwrap();
+        eprintln!("skipped: directory permissions are not enforced here (running as root?)");
+        return;
+    }
     let result = cache.replace(
         &wire(&sign(&key, &key_id, &facts(NEXT_ISSUANCE))),
         &keys,
