@@ -83,6 +83,9 @@ use selahcue_present::{DeckId, SlideId};
 /// is strictly worse than shipping it unused.
 mod media_store;
 
+/// The portable plan bundle's dialogs, bounded read, deck-identity binding and confirmed install
+/// (FR-139, 86ak0qn15). The format itself is `selahcue_import::plan_bundle`.
+mod plan_bundle_io;
 /// Safe, hardened validation of a user-picked file before it becomes a `MediaRef` or a library
 /// asset (FR-138, 86ak0qmzv) — canonicalisation, a regular-file check, a size cap and a
 /// magic-byte type allowlist, ahead of and separate from `selahcue_engine`'s own decode hardening.
@@ -13193,6 +13196,9 @@ fn main() {
             template_plan,
             duplicate_plan,
             import_plan,
+            plan_bundle_io::export_plan_bundle,
+            plan_bundle_io::preview_plan_bundle,
+            plan_bundle_io::confirm_plan_bundle,
             remove_item,
             move_item,
             plan_undo,

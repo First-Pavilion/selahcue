@@ -11,9 +11,9 @@ use crate::controller::LiveController;
 use crate::operator_reply as reply;
 use selahcue_lan::protocol::{
     AutosaveSlotView, Command, ContentLinkView, DetectionView, ImportItemView, OperatorStateView,
-    OutputHealthView, PlanItemView, PlanSummaryView, PlanTemplateView, PublishStateView,
-    SavedThemeView, ScaleFit, ScreenThemeView, ScreenView, SessionHealthView, StorageHealthView,
-    TimerSnapshot, TranscriptSegmentView, ViewerView,
+    OutputHealthView, PlanDocumentItemView, PlanItemView, PlanSummaryView, PlanTemplateView,
+    PublishStateView, SavedThemeView, ScaleFit, ScreenThemeView, ScreenView, SessionHealthView,
+    StorageHealthView, TimerSnapshot, TranscriptSegmentView, ViewerView,
 };
 use selahcue_lan::Role;
 use selahcue_present::FrameBuffer;
@@ -177,6 +177,77 @@ pub type RecallLists = (
 /// an unknown id, or a store it could not read. Carries nothing the operator typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecallRefused;
+
+/// The host refused a plan-bundle import step (FR-139), or the import could not be sent within
+/// the control link's frame cap. The plan is unchanged: nothing is installed before Commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleImportRefused;
+
+/// A fresh id for one plan-bundle import. Only has to differ from the previous import's, so a
+/// stray append from an abandoned import can never land in a new one.
+fn next_import_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    nanos
+        ^ NEXT
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .rotate_left(48)
+}
+
+/// Split `items` into [`Command::AppendPlanBundleItems`] commands, each of which serializes (in
+/// its `Request` envelope, with the widest possible request id) to at most `cap` bytes. `None`
+/// when one item alone would not fit (the import cannot be sent, so nothing is). Order is
+/// preserved; every item is in exactly one chunk.
+pub fn bundle_import_chunks(
+    import_id: u64,
+    items: Vec<PlanDocumentItemView>,
+    cap: usize,
+) -> Option<Vec<Command>> {
+    let frame_len = |cmd: &Command| -> Option<usize> {
+        selahcue_lan::protocol::to_json(&selahcue_lan::protocol::Request::new(
+            u64::MAX,
+            cmd.clone(),
+        ))
+        .ok()
+        .map(|s| s.len())
+    };
+    let base = frame_len(&Command::AppendPlanBundleItems {
+        import_id,
+        items: Vec::new(),
+    })?;
+    let mut chunks: Vec<Vec<PlanDocumentItemView>> = Vec::new();
+    let mut current: Vec<PlanDocumentItemView> = Vec::new();
+    let mut current_len = base;
+    for item in items {
+        let item_len = selahcue_lan::protocol::to_json(&item).ok()?.len();
+        if base + item_len > cap {
+            return None;
+        }
+        // `[a,b]`: every item after the first adds a comma.
+        if current_len + item_len + usize::from(!current.is_empty()) > cap {
+            chunks.push(std::mem::take(&mut current));
+            current_len = base;
+        }
+        current_len += item_len + usize::from(!current.is_empty());
+        current.push(item);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    let mut commands = Vec::with_capacity(chunks.len());
+    for items in chunks {
+        let cmd = Command::AppendPlanBundleItems { import_id, items };
+        // Belt to the arithmetic above: measure the real frame.
+        if frame_len(&cmd)? > cap {
+            return None;
+        }
+        commands.push(cmd);
+    }
+    Some(commands)
+}
 
 /// An ergonomic, UI-facing wrapper over the shared [`LiveController`]. Each action
 /// applies the corresponding control command and returns the fresh [`OperatorView`]
@@ -387,6 +458,54 @@ impl OperatorShell {
         self.act(&Command::ImportPlan {
             name: name.into(),
             items,
+        })
+    }
+
+    /// The whole plan document for a plan-bundle export (FR-139): `(name, items)`. Read-only.
+    ///
+    /// Read page by page, exactly as a remote operator reads it, under ONE controller lock (so
+    /// no page can come from a different plan).
+    pub fn export_plan(
+        &self,
+    ) -> Result<(String, Vec<PlanDocumentItemView>), crate::PlanExportError> {
+        self.with(|c| {
+            let mut pages = crate::PlanDocumentPages::default();
+            while let Some(from) = pages.next_from() {
+                match c.apply(&Command::ExportPlan { from }) {
+                    crate::ControllerReply::Message(page) => pages.accept(page)?,
+                    _ => return Err(crate::PlanExportError::Refused),
+                }
+            }
+            pages.finish().ok_or(crate::PlanExportError::Malformed)
+        })
+    }
+
+    /// Install a bound plan bundle (FR-139) as the plan, whole: Begin, one Append, Commit, all
+    /// under ONE controller lock, so nothing else can interleave. `Err(())` when the controller
+    /// refused any step; the plan is then unchanged.
+    pub fn import_plan_bundle(
+        &self,
+        name: &str,
+        items: Vec<PlanDocumentItemView>,
+    ) -> Result<OperatorView, BundleImportRefused> {
+        self.with(|c| {
+            let import_id = next_import_id();
+            let total = u32::try_from(items.len()).map_err(|_| BundleImportRefused)?;
+            for command in [
+                Command::BeginPlanBundleImport {
+                    import_id,
+                    name: name.into(),
+                    total,
+                },
+                Command::AppendPlanBundleItems { import_id, items },
+                Command::CommitPlanBundleImport { import_id },
+            ] {
+                if !matches!(c.apply(&command), crate::ControllerReply::Ack) {
+                    return Err(BundleImportRefused);
+                }
+            }
+            c.tick(std::time::Instant::now());
+            Ok(console_view(c.operator_view()))
         })
     }
 
@@ -1279,6 +1398,69 @@ impl RemoteOperator {
         name: &str,
     ) -> Result<OperatorView, selahcue_lan::TransportError> {
         self.act(Command::DuplicatePlan { name: name.into() }).await
+    }
+
+    /// The host's whole plan document for a plan-bundle export (FR-139), read in pages
+    /// ([`Command::ExportPlan`]) of at most one frame each, so no reply exceeds the control
+    /// link's cap however long the plan is. `Ok(Err(_))` is an export that cannot complete (the
+    /// plan changed between pages, or the host refused one); `Err(_)` is a transport failure.
+    pub async fn export_plan(
+        &mut self,
+    ) -> Result<
+        Result<(String, Vec<PlanDocumentItemView>), crate::PlanExportError>,
+        selahcue_lan::TransportError,
+    > {
+        let mut pages = crate::PlanDocumentPages::default();
+        while let Some(from) = pages.next_from() {
+            let Some(page) = reply::expect_plan_document(
+                self.client.command(Command::ExportPlan { from }).await?,
+            )?
+            else {
+                return Ok(Err(crate::PlanExportError::Refused));
+            };
+            if let Err(e) = pages.accept(page) {
+                return Ok(Err(e));
+            }
+        }
+        Ok(pages.finish().ok_or(crate::PlanExportError::Malformed))
+    }
+
+    /// Install a bound plan bundle (FR-139) on the host as the plan, whole.
+    ///
+    /// The items go in bounded chunks ([`bundle_import_chunks`]), each measured against the
+    /// control link's frame cap, then one Commit. The host installs nothing until Commit, so a
+    /// refusal or a dropped link part-way leaves the host's plan exactly as it was. `Ok(Err(_))`
+    /// is a refusal (the host said no); `Err(_)` is a transport failure.
+    pub async fn import_plan_bundle(
+        &mut self,
+        name: &str,
+        items: Vec<PlanDocumentItemView>,
+    ) -> Result<Result<OperatorView, BundleImportRefused>, selahcue_lan::TransportError> {
+        let import_id = next_import_id();
+        let Ok(total) = u32::try_from(items.len()) else {
+            return Ok(Err(BundleImportRefused));
+        };
+        let Some(chunks) = bundle_import_chunks(import_id, items, selahcue_lan::MAX_MESSAGE_BYTES)
+        else {
+            return Ok(Err(BundleImportRefused));
+        };
+        let mut commands = Vec::with_capacity(chunks.len() + 2);
+        commands.push(Command::BeginPlanBundleImport {
+            import_id,
+            name: name.into(),
+            total,
+        });
+        commands.extend(chunks);
+        commands.push(Command::CommitPlanBundleImport { import_id });
+        for command in commands {
+            if Self::would_exceed_wire_cap(&command)? {
+                return Ok(Err(BundleImportRefused));
+            }
+            if !reply::expect_ack(self.client.command(command).await?)? {
+                return Ok(Err(BundleImportRefused));
+            }
+        }
+        Ok(Ok(self.request_state().await?))
     }
 
     /// Replace the host's plan with an imported run sheet.

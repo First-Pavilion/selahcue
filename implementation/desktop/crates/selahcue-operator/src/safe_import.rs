@@ -135,6 +135,29 @@ fn read_validated_image_within(
     picked: &Path,
     max_bytes: u64,
 ) -> Result<ValidatedImage, SafeImportError> {
+    let (canonical, bytes) = read_picked_within(picked, max_bytes)?;
+    let format: ImageFormat = sniff(&bytes).ok_or(SafeImportError::UnsupportedType)?;
+    Ok(ValidatedImage {
+        canonical,
+        bytes,
+        format,
+    })
+}
+
+/// Read a user-picked file that is NOT an image (a plan bundle, FR-139) through the same
+/// hardened, size-bounded, single-handle read the image path uses: resolved to a real regular
+/// file, refused before any read when its metadata is over `max_bytes`, and refused again if what
+/// was actually read is. Content validation is the caller's (the bundle goes on to the FR-138
+/// extractor); this only guarantees a bounded read of a real file.
+pub fn read_picked_file(picked: &Path, max_bytes: u64) -> Result<Vec<u8>, SafeImportError> {
+    read_picked_within(picked, max_bytes).map(|(_, bytes)| bytes)
+}
+
+/// Resolve, open once, size-check, read and re-check. Shared by every picked-file read.
+fn read_picked_within(
+    picked: &Path,
+    max_bytes: u64,
+) -> Result<(PathBuf, Vec<u8>), SafeImportError> {
     let canonical = fs::canonicalize(picked).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => SafeImportError::NotFound,
         kind => SafeImportError::Io(kind),
@@ -170,19 +193,18 @@ fn read_validated_image_within(
         return Err(SafeImportError::TooLarge);
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    // Read at most one byte past the cap, so a file that grows after the metadata check costs
+    // `max_bytes + 1` of memory to refuse, never the whole of whatever it grew to.
+    (&mut file)
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
         .map_err(|e| SafeImportError::Io(e.kind()))?;
     // THE CAP THAT ACTUALLY HOLDS: re-checked on what was actually read, in case the file grew
     // between the metadata check and this read.
     if bytes.len() as u64 > max_bytes {
         return Err(SafeImportError::TooLarge);
     }
-    let format: ImageFormat = sniff(&bytes).ok_or(SafeImportError::UnsupportedType)?;
-    Ok(ValidatedImage {
-        canonical,
-        bytes,
-        format,
-    })
+    Ok((canonical, bytes))
 }
 
 #[cfg(test)]

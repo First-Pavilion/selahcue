@@ -744,6 +744,18 @@ fn plan_edit_cmds() -> Vec<Command> {
         Command::RestoreAutosave { slot: 1 },
         Command::Resume,
         Command::StartClean,
+        // The plan bundle (FR-139): export hands out the whole document, import replaces it.
+        Command::ExportPlan { from: 0 },
+        Command::BeginPlanBundleImport {
+            import_id: 1,
+            name: "Imported".into(),
+            total: 0,
+        },
+        Command::AppendPlanBundleItems {
+            import_id: 1,
+            items: vec![],
+        },
+        Command::CommitPlanBundleImport { import_id: 1 },
     ]
 }
 
