@@ -107,6 +107,20 @@ export const supportArticles: readonly KnowledgeArticle[] = [
         title: 'Keep church content out of your email',
         text: 'Do not send transcripts, sermon notes, song lyrics or other church content unless we ask for something specific.',
       },
+      { type: 'h2', text: 'Not in the beta yet' },
+      {
+        type: 'ul',
+        items: [
+          '**Songs.** There is no song editor or hymn library yet. Make each song a presentation with one slide per verse or chorus, and add it to the plan as a Presentation item. A Song item cannot hold lyrics yet.',
+          '**Lower thirds.** There are no lower-third items yet. Apply the built-in **lower-third** theme to an output to show text in a band at the bottom of the screen. It draws its own dark background, so it replaces that output’s background rather than sitting on top of it.',
+          '**Repeated crashes.** SelahCue tells you to relaunch. It does not yet ask whether to resume or start clean.',
+          '**Reconnected screens.** If a screen is unplugged and plugged back in, choose the display for that output again on the **Screens & Outputs** page.',
+        ],
+      },
+      {
+        type: 'p',
+        text: 'These are coming in beta updates after launch.',
+      },
       {
         type: 'p',
         text: 'The beta is pre-release software. Rehearse with it before a live service and keep a backup plan. The [Terms of Service](/terms) explain the beta in full.',
@@ -482,7 +496,7 @@ export const supportArticles: readonly KnowledgeArticle[] = [
         type: 'callout',
         variant: 'warning',
         title: 'There is no manual choice yet',
-        text: 'Settings mentions asking whether to resume or start clean, but this build does not offer that choice. The behaviour above is automatic. Back up, restore and diagnostics export are shown but disabled in Settings.',
+        text: 'This build does not ask whether to resume or start clean. The behaviour above is automatic. Back up, restore and diagnostics export are shown but disabled in Settings.',
       },
       {
         type: 'p',

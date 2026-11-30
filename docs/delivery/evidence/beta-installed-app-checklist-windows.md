@@ -219,7 +219,7 @@ whether killing only the operator also ends the output process.
 | W-H4 | Repeat W-H2, but force-kill within 2 seconds of the edit. | Record whether the edit survived. METRIC-005 allows up to 5 s of loss, so either outcome is a pass; record it. | | |
 | W-H5 | **Crash-loop breaker.** Inside 60 s: launch and force-kill both processes within 10 s, twice. Then launch a third time and watch. | That third launch starts clean: it shows the seeded **Sunday Service** demo plan instead of your plan, and the notice reads **Started clean after repeated restarts** ("SelahCue restarted N times in quick succession, so this launch did not resume automatically. Your previous session is preserved — relaunch once this run is stable to resume it."). | | Launch that tripped: |
 | W-H6 | Leave that launch running for more than 10 s, quit normally, relaunch. | The preserved session resumes (it was skipped, never deleted). | | |
-| W-H7 | Compare with Storage & Backups. | Expect the notice text from W-H5, with no resume / start-clean choice. Storage & Backups claims crash-loop protection "asks whether to resume the last session or start clean". **Log this as a defect against FR-075** (the operator choice is not offered; known gap in the index). | | |
+| W-H7 | Compare with Storage & Backups. | Expect the notice text from W-H5, with no resume / start-clean choice. Storage & Backups now says the app starts clean and keeps the previous session (DEC-024), which matches. The missing choice is a known gap against FR-075 (index; DEC-024), not a new defect. | | |
 
 ## I. NDI (DEC-021: user installs NDI's official runtime)
 
@@ -279,7 +279,7 @@ Quit SelahCue Operator first.
 8. Section G: updater not configured on current source (`src/updater/trust.rs`); W-G0 shows
    UNAVAILABLE unless the owner configures it before the beta build.
 9. W-G8: no SmartScreen for the updater-run installer; Smart App Control still evaluates it.
-10. W-H7: notice text expected; the missing resume/start-clean choice is a defect against FR-075.
+10. W-H7: notice text expected; the missing resume/start-clean choice is a known gap against FR-075 (DEC-024).
 11. W-J1, W-J4 to W-J6: the uninstaller removes only the `com.selahcue.operator` folders and HKCU keys;
     `%APPDATA%\SelahCue` and the Credential Manager entries remain.
 
