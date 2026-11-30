@@ -9,11 +9,12 @@ check reads the built installer, not the configuration that is supposed to produ
 
 * the installer has exactly one `selahcue-output.exe` and one `Processing.NDI.Lib.x64.dll`;
 * both are in the same directory;
-* the DLL in the installer is byte-identical (SHA-256) to the runtime the workflow verified.
+* the DLL in the installer has the SHA-256 the workflow recorded when it verified the runtime.
 
 7-Zip reads NSIS installers. It is preinstalled on the GitHub Windows runner.
 
 Usage:
+    check_windows_bundle.py --installer <setup.exe> --expected-sha256 <hex> [--sevenzip 7z.exe]
     check_windows_bundle.py --installer <setup.exe> --runtime <verified dll> [--sevenzip 7z.exe]
     check_windows_bundle.py --self-test
 """
@@ -23,6 +24,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 from pathlib import Path, PurePosixPath
+import re
 import shutil
 import subprocess
 import sys
@@ -75,11 +77,25 @@ def locate(files: list[str], name: str) -> str:
     return matches[0]
 
 
-def check(installer: Path, runtime: Path, sevenzip: str, runner=subprocess.run) -> str:
-    if not installer.is_file() or installer.stat().st_size == 0:
-        raise BundleError(f"installer not found or empty: {installer}")
+def expected_digest(runtime: Path | None, expected_sha256: str | None) -> str:
+    """The SHA-256 the shipped DLL must have: the recorded value if given, else the file's."""
+    if expected_sha256 is not None:
+        expected = expected_sha256.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise BundleError(f"--expected-sha256 is not a SHA-256 hex digest: {expected_sha256!r}")
+        return expected
+    if runtime is None:
+        raise BundleError("give the verified runtime's SHA-256 or the runtime file")
     if not runtime.is_file() or runtime.stat().st_size == 0:
         raise BundleError(f"verified runtime not found or empty: {runtime}")
+    return hashlib.sha256(runtime.read_bytes()).hexdigest()
+
+
+def check(installer: Path, runtime: Path | None, sevenzip: str, runner=subprocess.run,
+          expected_sha256: str | None = None) -> str:
+    verified = expected_digest(runtime, expected_sha256)
+    if not installer.is_file() or installer.stat().st_size == 0:
+        raise BundleError(f"installer not found or empty: {installer}")
     listed = runner([sevenzip, "l", "-slt", "--", str(installer)],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
     if listed.returncode != 0:
@@ -102,7 +118,6 @@ def check(installer: Path, runtime: Path, sevenzip: str, runner=subprocess.run) 
         if len(found) != 1:
             raise BundleError(f"extracting {dll} produced {len(found)} matching files")
         shipped = hashlib.sha256(found[0].read_bytes()).hexdigest()
-    verified = hashlib.sha256(runtime.read_bytes()).hexdigest()
     if shipped != verified:
         raise BundleError(f"the shipped NDI runtime ({shipped}) is not the verified one ({verified})")
     return f"{dll} sits beside {sidecar}; SHA-256 {shipped} matches the verified runtime"
@@ -130,6 +145,9 @@ Path = resources
 Folder = +
 Size = 0
 """
+
+
+SELF_TEST_SEVENZIP = {"path": "7z", "required": False}
 
 
 class Controls(unittest.TestCase):
@@ -192,15 +210,37 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(BundleError, "empty"):
             self.run_check(self.fake(SAMPLE))
 
+    def test_recorded_digest_is_what_counts(self):
+        listing = SAMPLE.format(sidecar="selahcue-output.exe", dll="Processing.NDI.Lib.x64.dll")
+        digest = hashlib.sha256(b"verified runtime bytes").hexdigest()
+        self.assertIn("matches", check(self.installer, None, "7z", runner=self.fake(listing),
+                                       expected_sha256=digest.upper()))
+        # The reference file being swapped after verification does not help: the recorded
+        # digest still refuses the substituted DLL.
+        self.runtime.write_bytes(b"substituted runtime")
+        with self.assertRaisesRegex(BundleError, "not the verified one"):
+            check(self.installer, self.runtime, "7z", runner=self.fake(listing, shipped=b"substituted runtime"),
+                  expected_sha256=digest)
+        for bad in ("", "abc", "g" * 64, digest + "0"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(BundleError, "not a SHA-256"):
+                check(self.installer, None, "7z", runner=self.fake(listing), expected_sha256=bad)
+        with self.assertRaisesRegex(BundleError, "give the verified"):
+            check(self.installer, None, "7z", runner=self.fake(listing))
+
     def test_failed_extraction_fails(self):
         listing = SAMPLE.format(sidecar="selahcue-output.exe", dll="Processing.NDI.Lib.x64.dll")
         with self.assertRaisesRegex(BundleError, "could not extract"):
             self.run_check(self.fake(listing, extract_code=2))
 
-    @unittest.skipUnless(shutil.which("7z"), "7-Zip not installed; real-archive control skipped")
     def test_real_7zip_archive(self):
         # Positive and negative control against real 7-Zip output (a .7z, not NSIS: the
-        # listing format is the same `-slt` record layout).
+        # listing format is the same `-slt` record layout). Skipped only when 7-Zip is absent
+        # and the caller did not pass --require-7zip; the installer workflow passes it.
+        sevenzip = shutil.which(SELF_TEST_SEVENZIP["path"])
+        if not sevenzip:
+            if SELF_TEST_SEVENZIP["required"]:
+                self.fail(f"7-Zip is required for the self-test but was not found at {SELF_TEST_SEVENZIP['path']}")
+            self.skipTest("7-Zip not installed; real-archive control skipped")
         for beside, expected in ((True, None), (False, "not beside")):
             with self.subTest(beside=beside):
                 root = self.dir / f"tree-{beside}"
@@ -211,14 +251,14 @@ class Controls(unittest.TestCase):
                 dll_dir.mkdir(exist_ok=True)
                 (dll_dir / "Processing.NDI.Lib.x64.dll").write_bytes(self.runtime.read_bytes())
                 archive = self.dir / f"bundle-{beside}.7z"
-                subprocess.run(["7z", "a", str(archive), "app", "elsewhere"] if not beside
-                               else ["7z", "a", str(archive), "app"],
+                subprocess.run([sevenzip, "a", str(archive), "app", "elsewhere"] if not beside
+                               else [sevenzip, "a", str(archive), "app"],
                                cwd=root, check=True, stdout=subprocess.DEVNULL)
                 if expected:
                     with self.assertRaisesRegex(BundleError, expected):
-                        check(archive, self.runtime, "7z")
+                        check(archive, self.runtime, sevenzip)
                 else:
-                    self.assertIn("matches", check(archive, self.runtime, "7z"))
+                    self.assertIn("matches", check(archive, self.runtime, sevenzip))
 
 
 def main() -> int:
@@ -226,16 +266,20 @@ def main() -> int:
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--installer", type=Path)
     parser.add_argument("--runtime", type=Path)
+    parser.add_argument("--expected-sha256", help="SHA-256 recorded when the runtime was verified (preferred)")
     parser.add_argument("--sevenzip", default="7z")
+    parser.add_argument("--require-7zip", action="store_true",
+                        help="with --self-test: fail, not skip, the real-archive control without 7-Zip")
     args = parser.parse_args()
     if args.self_test:
+        SELF_TEST_SEVENZIP.update(path=args.sevenzip, required=args.require_7zip)
         result = unittest.TextTestRunner(verbosity=2).run(
             unittest.defaultTestLoader.loadTestsFromTestCase(Controls))
         return 0 if result.wasSuccessful() else 1
-    if not args.installer or not args.runtime:
-        parser.error("--installer and --runtime are required")
+    if not args.installer or not (args.runtime or args.expected_sha256):
+        parser.error("--installer and one of --expected-sha256 / --runtime are required")
     try:
-        print(check(args.installer, args.runtime, args.sevenzip))
+        print(check(args.installer, args.runtime, args.sevenzip, expected_sha256=args.expected_sha256))
     except (BundleError, OSError) as error:
         print(f"Windows NDI bundle check failed: {error}", file=sys.stderr)
         return 1

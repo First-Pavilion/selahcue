@@ -145,11 +145,17 @@ jobs:
       # a VALID Authenticode signature whose signer organisation is in NDI_PUBLISHERS. A pinned
       # SHA-256 would break on every NDI runtime release, since the URL always serves the latest.
       # An unexpected signer fails closed and prints the subject it found: if NDI renames its
-      # signing entity, review that subject and add it here.
+      # signing entity, review that subject and add it here. A validly signed but OLDER runtime
+      # would also pass the signature check, so the DLL must also be at least NDI_MIN_VERSION;
+      # raise that floor in review when a fixed NDI release needs to be the minimum.
+      # The verified DLL's SHA-256 leaves this step as a step output, and the installer check
+      # compares the shipped DLL with that value, not with a file a later step could replace.
       - name: Fetch and verify the NDI runtime
+        id: ndi
         shell: pwsh
         env:
           NDI_PUBLISHERS: "Vizrt NDI AB|NewTek, Inc."
+          NDI_MIN_VERSION: "6.0.0.0"
         run: |
           $ErrorActionPreference = "Stop"
           $allowed = $env:NDI_PUBLISHERS -split '\|'
@@ -159,20 +165,23 @@ jobs:
               throw "$path is not validly signed ($($sig.Status): $($sig.StatusMessage)); refusing it."
             }
             $subject = $sig.SignerCertificate.Subject
-            $org = $null
-            if ($subject -match '(?:^|,\s*)O=(?:"([^"]+)"|([^,]+))') {
-              $org = if ($matches[1]) { $matches[1] } else { $matches[2].Trim() }
-            }
-            if ($allowed -notcontains $org) {
+            # Read the Organization (OID 2.5.4.10) from the parsed distinguished name, not from
+            # the subject string, so an O= inside another attribute's quoted value cannot match.
+            $orgs = @($sig.SignerCertificate.SubjectName.EnumerateRelativeDistinguishedNames() |
+              Where-Object { $_.HasMultipleElements -eq $false -and $_.GetSingleElementType().Value -eq '2.5.4.10' } |
+              ForEach-Object { $_.GetSingleElementValue() })
+            $org = if ($orgs.Count -eq 1) { $orgs[0] } else { $null }
+            if ($allowed -cnotcontains $org) {
               throw "$path is signed by '$subject', which is not an allowlisted NDI publisher ($env:NDI_PUBLISHERS)."
             }
             Write-Host "$([IO.Path]::GetFileName($path)): valid signature from $subject"
-            return $subject
+            return $sig.SignerCertificate
           }
 
           $rt = Join-Path $env:RUNNER_TEMP "ndi_runtime.exe"
-          Invoke-WebRequest -Uri "https://ndi.link/NDIRedistV6" -OutFile $rt
-          $null = Assert-NdiSigned $rt
+          $download = Invoke-WebRequest -Uri "https://ndi.link/NDIRedistV6" -OutFile $rt -PassThru
+          $resolvedUrl = "$($download.BaseResponse.RequestMessage.RequestUri)"
+          $redistSigner = Assert-NdiSigned $rt
 
           $dll = $null
           $extract = Join-Path $env:RUNNER_TEMP "ndi_extract"
@@ -194,10 +203,25 @@ jobs:
           $signer = Assert-NdiSigned $verified
           $sha = (Get-FileHash -Algorithm SHA256 $verified).Hash.ToLowerInvariant()
           $version = (Get-Item $verified).VersionInfo.FileVersion
-          @{ file = "Processing.NDI.Lib.x64.dll"; sha256 = $sha; file_version = $version; signer = $signer } |
-            ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $env:GITHUB_WORKSPACE "ndi-runtime.json")
+          # FileVersion may read "6.1.1.0" or "6, 1, 1, 0"; refuse anything that is not a version.
+          $parts = [regex]::Match("$version", '^\s*(\d+)\s*[.,]\s*(\d+)(?:\s*[.,]\s*(\d+))?(?:\s*[.,]\s*(\d+))?')
+          if (-not $parts.Success) { throw "Unreadable NDI runtime FileVersion '$version'; refusing it." }
+          $numbers = 1..4 | ForEach-Object { if ($parts.Groups[$_].Success) { [int]$parts.Groups[$_].Value } else { 0 } }
+          $found = [version]::new($numbers[0], $numbers[1], $numbers[2], $numbers[3])
+          if ($found -lt [version]$env:NDI_MIN_VERSION) {
+            throw "NDI runtime $found is older than the minimum $env:NDI_MIN_VERSION; refusing it."
+          }
+          # A record for traceability (it is not signed, so it is not proof).
+          [ordered]@{
+            file = "Processing.NDI.Lib.x64.dll"; sha256 = $sha; file_version = "$found"
+            signer = $signer.Subject; signer_thumbprint = $signer.Thumbprint; signer_issuer = $signer.Issuer
+            redistributable_sha256 = (Get-FileHash -Algorithm SHA256 $rt).Hash.ToLowerInvariant()
+            redistributable_signer_thumbprint = $redistSigner.Thumbprint
+            requested_url = "https://ndi.link/NDIRedistV6"; resolved_url = $resolvedUrl
+          } | ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $env:GITHUB_WORKSPACE "ndi-runtime.json")
           "NDI_RUNTIME_DLL=$verified" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host "NDI runtime $version verified, SHA-256 $sha"
+          "sha256=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "NDI runtime $found verified, SHA-256 $sha"
 
       - name: Build output window (--features ndi)
         shell: pwsh
@@ -286,17 +310,20 @@ jobs:
 
       # The output host loads only the DLL beside it, so check the BUILT installer: one
       # selahcue-output.exe and one Processing.NDI.Lib.x64.dll, in the same directory, and the
-      # shipped DLL byte-identical to the one verified above. The self-test runs first so a
-      # checker that has stopped biting cannot pass the real installer.
+      # shipped DLL's SHA-256 equal to the one the verify step output (so swapping the reference
+      # file after verification cannot make them agree). The self-test runs first so a checker
+      # that has stopped biting cannot pass the real installer.
       - name: NDI runtime ships beside the output host (installer contents)
         working-directory: ${{ github.workspace }}
         shell: pwsh
+        env:
+          NDI_VERIFIED_SHA256: ${{ steps.ndi.outputs.sha256 }}
         run: |
-          python scripts/check_windows_bundle.py --self-test
+          python scripts/check_windows_bundle.py --self-test --require-7zip --sevenzip "C:\Program Files\7-Zip\7z.exe"
           if ($LASTEXITCODE -ne 0) { throw "The installer-contents checker failed its own self-test." }
           $installer = @(Get-ChildItem implementation/desktop/crates/selahcue-operator/target/release/bundle/nsis/*-setup.exe -File)
           if ($installer.Count -ne 1) { throw "Expected one NSIS installer, found $($installer.Count)" }
-          python scripts/check_windows_bundle.py --installer $installer[0].FullName --runtime $env:NDI_RUNTIME_DLL --sevenzip "C:\Program Files\7-Zip\7z.exe"
+          python scripts/check_windows_bundle.py --installer $installer[0].FullName --expected-sha256 $env:NDI_VERIFIED_SHA256 --sevenzip "C:\Program Files\7-Zip\7z.exe"
           if ($LASTEXITCODE -ne 0) { throw "The installer does not ship the verified NDI runtime beside selahcue-output.exe." }
 
       - name: Upload installer artifact

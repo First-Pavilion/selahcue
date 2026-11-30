@@ -93,7 +93,26 @@ def load_commands(binary: Path, arch: str) -> str:
     return subprocess.check_output(["/usr/bin/otool", "-arch", arch, "-l", str(binary)], text=True)
 
 
-def check_app_bundle(app: Path, vendored_runtime: Path, *, read_load_commands=load_commands) -> None:
+def same_code(first: Path, second: Path) -> bool:
+    """True when two Mach-O files are identical apart from their code signatures.
+
+    Tauri re-signs every framework it bundles (ad hoc here), which rewrites the signature
+    block, so a bundled dylib never byte-matches its source. Strip the signature from a copy
+    of each and compare what is left: the code, data and load commands.
+    """
+    with tempfile.TemporaryDirectory(prefix="selahcue-same-code-") as scratch:
+        copies = []
+        for index, path in enumerate((first, second)):
+            copy = Path(scratch) / f"{index}-{path.name}"
+            shutil.copyfile(path, copy)
+            subprocess.run(["/usr/bin/codesign", "--remove-signature", str(copy)], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            copies.append(copy)
+        return filecmp.cmp(*copies, shallow=False)
+
+
+def check_app_bundle(app: Path, vendored_runtime: Path, *, read_load_commands=load_commands,
+                     compare=same_code) -> None:
     """The built .app must ship the NDI runtime where the output host pins it.
 
     The sidecar loads exactly ``<exe dir>/../Frameworks/libndi.dylib`` (selahcue-desktop
@@ -103,8 +122,8 @@ def check_app_bundle(app: Path, vendored_runtime: Path, *, read_load_commands=lo
     runtime = app / "Contents/Frameworks/libndi.dylib"
     if not runtime.is_file() or runtime.is_symlink():
         raise PackagingError(f"The app does not ship Contents/Frameworks/libndi.dylib: {app}")
-    if not filecmp.cmp(runtime, vendored_runtime, shallow=False):
-        raise PackagingError("The bundled libndi.dylib differs from the vendored runtime")
+    if not compare(runtime, vendored_runtime):
+        raise PackagingError("The bundled libndi.dylib differs from the vendored runtime (signatures aside)")
     if architectures(runtime) != set(ARCHITECTURES.values()):
         raise PackagingError("The bundled libndi.dylib must be universal")
     sidecar = app / "Contents/MacOS/selahcue-output"

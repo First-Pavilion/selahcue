@@ -180,6 +180,10 @@ class MacOSPackagingTests(unittest.TestCase):
         return app, vendored
 
     @staticmethod
+    def bytes_equal(first, second):
+        return first.read_bytes() == second.read_bytes()
+
+    @staticmethod
     def otool(rpath_by_arch):
         def read(_binary, arch):
             path = rpath_by_arch.get(arch)
@@ -192,7 +196,7 @@ class MacOSPackagingTests(unittest.TestCase):
         app, vendored = self.app_bundle()
         good = self.otool({"arm64": build.FRAMEWORKS_RPATH, "x86_64": build.FRAMEWORKS_RPATH})
         with patch("build_macos_installer.architectures", return_value={"arm64", "x86_64"}):
-            build.check_app_bundle(app, vendored, read_load_commands=good)
+            build.check_app_bundle(app, vendored, read_load_commands=good, compare=self.bytes_equal)
 
     def test_app_bundle_failures_each_bite(self):
         good = {"arm64": build.FRAMEWORKS_RPATH, "x86_64": build.FRAMEWORKS_RPATH}
@@ -212,7 +216,8 @@ class MacOSPackagingTests(unittest.TestCase):
                     app, vendored = self.app_bundle(**bundle)
                 with patch("build_macos_installer.architectures", return_value=slices):
                     with self.assertRaisesRegex(build.PackagingError, message):
-                        build.check_app_bundle(app, vendored, read_load_commands=self.otool(rpath_by_arch))
+                        build.check_app_bundle(app, vendored, read_load_commands=self.otool(rpath_by_arch),
+                                               compare=self.bytes_equal)
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("cc"), "needs macOS otool and cc")
     def test_rpath_parser_reads_real_otool_output(self):
@@ -225,6 +230,28 @@ class MacOSPackagingTests(unittest.TestCase):
         subprocess.run(["cc", str(source), "-o", str(without)], check=True)
         self.assertIn(build.FRAMEWORKS_RPATH, build.rpaths(build.load_commands(with_rpath, build.architectures(with_rpath).pop())))
         self.assertEqual(build.rpaths(build.load_commands(without, build.architectures(without).pop())), [])
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("cc"), "needs macOS codesign and cc")
+    def test_bundled_runtime_compare_ignores_re_signing_but_not_code_changes(self):
+        # Tauri re-signs bundled frameworks, so the real comparison must accept a re-signed
+        # copy (positive control) and still refuse one whose code changed (negative control).
+        source = self.scratch / "lib.c"
+        source.write_text("int ndi_probe(void) { return 42; }\n")
+        original = self.scratch / "libndi.dylib"
+        subprocess.run(["cc", "-dynamiclib", str(source), "-o", str(original)], check=True)
+        # Like the vendored runtime: a full codesign signature (NDI's), not the linker's.
+        subprocess.run(["/usr/bin/codesign", "--force", "-s", "-", "-i", "libndi", str(original)],
+                       check=True, capture_output=True)
+        resigned = self.scratch / "resigned.dylib"
+        shutil.copyfile(original, resigned)
+        subprocess.run(["/usr/bin/codesign", "--force", "-s", "-", "-i", "other.identifier", str(resigned)],
+                       check=True, capture_output=True)
+        self.assertNotEqual(original.read_bytes(), resigned.read_bytes())
+        self.assertTrue(build.same_code(original, resigned))
+        source.write_text("int ndi_probe(void) { return 43; }\n")
+        changed = self.scratch / "changed.dylib"
+        subprocess.run(["cc", "-dynamiclib", str(source), "-o", str(changed)], check=True)
+        self.assertFalse(build.same_code(original, changed))
 
     def test_old_dmg_cannot_be_mistaken_for_the_current_build(self):
         package = self.scratch / "old.dmg"
