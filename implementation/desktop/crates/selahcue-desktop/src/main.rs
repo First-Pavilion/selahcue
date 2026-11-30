@@ -3018,7 +3018,8 @@ impl App {
                         env!("CARGO_PKG_VERSION"),
                         u32::try_from(rapid_launches).unwrap_or(u32::MAX),
                     );
-                    let _ = selahcue_crash::CrashSpool::in_data_dir(&dir).write_if_consented(&report);
+                    let _ =
+                        selahcue_crash::CrashSpool::in_data_dir(&dir).write_if_consented(&report);
                 }
                 eprintln!(
                     "SelahCue: CRASH LOOP DETECTED ({rapid_launches} rapid restarts) — \

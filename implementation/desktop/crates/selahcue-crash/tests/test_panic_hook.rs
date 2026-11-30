@@ -47,6 +47,11 @@ fn a_panic_writes_one_scrubbed_report_only_after_opt_in_and_still_runs_the_previ
         0,
         "without opt-in the hook must write nothing"
     );
+    assert_eq!(
+        hook_captures(),
+        0,
+        "without opt-in the hook must not even capture a backtrace or scrub (consent is checked first)"
+    );
 
     // After an explicit opt-in, one panic writes one report.
     set_reports_enabled(&dir, true).unwrap();
@@ -65,11 +70,13 @@ fn a_panic_writes_one_scrubbed_report_only_after_opt_in_and_still_runs_the_previ
         (CrashKind::Panic, Process::Operator, "9.9.9")
     );
     assert!(
-        r.message.starts_with("called `Result::unwrap()`")
-            || r.message.starts_with("called \"<redacted>\""),
+        r.message.starts_with(
+            "called `Result::unwrap()` on an `Err` value: \"<redacted>\" (at test_panic_hook.rs:"
+        ),
         "{}",
         r.message
     );
+    assert_eq!(hook_captures(), 1, "exactly one capture, after opt-in");
     let text = serde_json::to_string(r).unwrap();
     assert!(!text.contains("faithfulness"), "{text}");
     assert!(!text.contains("janedoe"), "{text}");

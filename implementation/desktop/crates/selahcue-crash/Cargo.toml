@@ -12,5 +12,10 @@ description = "SelahCue desktop crash reporting (17tnw2bme8h): a panic hook that
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# The computer name on macOS/Linux through uname(2), safely (this crate forbids unsafe). Not a new
+# package: rustix 1.1.6 is already in both lock files (selahcue-lan, the operator).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "system"] }
+
 [lints]
 workspace = true

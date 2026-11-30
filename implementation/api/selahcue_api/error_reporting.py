@@ -18,9 +18,12 @@ WHAT IS SCRUBBED, in two layers:
 2. `scrub_event`, the `before_send` hook, which does not trust layer 1. It drops the `user`
    object, the request body, cookies, query string and WSGI environment, every header not in
    `ALLOWED_HEADERS` (so `Authorization`, `Cookie`, `X-Forwarded-For` and the actor headers go),
-   the query part of the request URL, `server_name`, frame locals, and Celery task
-   arguments; then it rewrites every remaining string in the event so that an email address, an
-   IPv4 address or a URL query string inside an exception message, a log line or a breadcrumb is
+   the query part of the request URL, `server_name`, frame locals, Celery task arguments,
+   `extra["sys.argv"]` (a management command's arguments can carry an email or a key), and the
+   `http.query`/`http.fragment` fields of HTTP breadcrumbs; then it rewrites every remaining
+   string in the event so that an email address, an IPv4 or IPv6 address, anything after a `?`
+   (with or without a path before it), a bare `key=value&key=value` string or a single
+   `token=`/`password=`-style pair inside an exception message, a log line or a breadcrumb is
    replaced by a fixed marker. Every category has a test in `tests/test_error_reporting.py`, and
    those tests were mutation-checked: removing any one rule turns its test red.
 
@@ -30,6 +33,7 @@ this list that the privacy policy cites. Change both together.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Callable
 from importlib import metadata
@@ -49,9 +53,21 @@ ALLOWED_HEADERS = frozenset({"accept", "content-length", "content-type", "host"}
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}")
 _IPV4_RE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
-# A URL or absolute path followed by a query string: keep the path, drop the query. Tokens in a
-# query string (password reset, email verification) are credentials.
-_QUERY_RE = re.compile(r"((?:[A-Za-z][A-Za-z0-9+.\-]*://|/)[^\s?#\"'<>]*)\?[^\s#\"'<>]*")
+# Anything after a `?` that is glued to the text before it (`/reset?token=...`, `reset?token=...`,
+# `https://x/y?a=b`): keep what comes before, drop the query. Tokens in a query string (password
+# reset, email verification) are credentials. A `?` followed by a space (a question) is left alone.
+_QUERY_RE = re.compile(r"(?<=\S)\?[^\s#\"'<>)\]]+")
+# A bare query string with no `?` at all: two or more `key=value` pairs joined by `&`.
+_PAIRS_RE = re.compile(r"(?<![\w.\-])[\w.\-]+=[^\s&#\"'<>]*(?:&[\w.\-]+=[^\s&#\"'<>]*)+")
+# One pair whose key names a credential (`token=abc`, `password=...`), even on its own.
+_SECRET_PAIR_RE = re.compile(
+    r"(?i)(?<![\w\-])((?:access_|refresh_|reset_|api_|auth_)?"
+    r"(?:token|sig|signature|secret|password|passwd|key|code|session|auth))=[^\s&#\"'<>]+"
+)
+# IPv6 candidates (optionally `[...]:port` or `%zone`); each is confirmed by `ipaddress`.
+_IPV6_CANDIDATE_RE = re.compile(
+    r"(?<![\w:])\[?[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?:\.\d{1,3}){0,3}(?:%\w+)?\]?(?::\d{1,5})?"
+)
 
 # Bound the recursive walk: a Sentry event is already size-limited by the SDK, this only stops a
 # pathological self-similar structure from recursing without end.
@@ -67,10 +83,23 @@ def default_release() -> str:
     return f"selahcue-api@{version}"
 
 
+def _ipv6_or_original(match: re.Match[str]) -> str:
+    candidate = match.group(0)
+    inner = candidate[1:].split("]", 1)[0] if candidate.startswith("[") else candidate
+    try:
+        ipaddress.ip_address(inner.split("%", 1)[0])
+    except ValueError:
+        return candidate  # a time (10:30:45) or anything else that only looks like one
+    return IP_MARKER
+
+
 def scrub_text(text: str) -> str:
-    """Replace emails, IPv4 addresses and URL query strings inside free text."""
-    text = _QUERY_RE.sub(lambda m: f"{m.group(1)}?{FILTERED}", text)
+    """Replace query strings, credential pairs, emails and IPv4/IPv6 addresses inside free text."""
+    text = _QUERY_RE.sub(f"?{FILTERED}", text)
+    text = _PAIRS_RE.sub(FILTERED, text)
+    text = _SECRET_PAIR_RE.sub(lambda m: f"{m.group(1)}={FILTERED}", text)
     text = _EMAIL_RE.sub(EMAIL_MARKER, text)
+    text = _IPV6_CANDIDATE_RE.sub(_ipv6_or_original, text)
     return _IPV4_RE.sub(IP_MARKER, text)
 
 
@@ -131,8 +160,16 @@ def scrub_event(event: dict[str, Any], hint: dict[str, Any] | None = None) -> di
     elif request is not None:
         event.pop("request", None)
     _strip_frame_vars(event)
+    breadcrumbs = event.get("breadcrumbs")
+    crumbs = breadcrumbs.get("values") if isinstance(breadcrumbs, dict) else breadcrumbs
+    for crumb in crumbs if isinstance(crumbs, list) else []:
+        data = crumb.get("data") if isinstance(crumb, dict) else None
+        if isinstance(data, dict):
+            data.pop("http.query", None)
+            data.pop("http.fragment", None)
     extra = event.get("extra")
     if isinstance(extra, dict):
+        extra.pop("sys.argv", None)
         job = extra.get("celery-job")
         if isinstance(job, dict):
             job.pop("args", None)

@@ -57,16 +57,23 @@ fn report(i: u32) -> CrashReport {
 // --- scrubbing ---------------------------------------------------------------------------------
 
 #[test]
-fn quoted_content_is_removed_wholesale() {
+fn quoted_content_is_removed_wholesale_and_std_code_spans_are_kept() {
     // What an `unwrap()` on a song, verse, plan item or transcript looks like.
     let msg = r#"called `Result::unwrap()` on an `Err` value: Parse { line: "Amazing grace, how sweet the sound", verse: "John 3:16 For God so loved" }"#;
     let out = scrub_text(msg, &ScrubContext::default());
-    assert!(!out.contains("Amazing grace"), "{out}");
-    assert!(!out.contains("so loved"), "{out}");
-    assert!(
-        out.contains("Parse { line: \"<redacted>\""),
-        "positive control: structure stays, {out}"
+    assert_eq!(
+        out,
+        r#"called `Result::unwrap()` on an `Err` value: Parse { line: "<redacted>", verse: "<redacted>" }"#
     );
+}
+
+#[test]
+fn backticked_text_that_is_not_code_is_redacted() {
+    let out = scrub_text(
+        "bad slide `Amazing grace how sweet` and `x y`",
+        &ScrubContext::default(),
+    );
+    assert_eq!(out, "bad slide \"<redacted>\" and \"<redacted>\"");
 }
 
 #[test]
@@ -89,14 +96,128 @@ fn home_user_and_host_names_are_removed_ignoring_case() {
 }
 
 #[test]
+fn non_ascii_names_are_removed_ignoring_case() {
+    let ctx = ScrubContext::new(None, Some("jörg".into()), Some("Église-FOH".into()));
+    let out = scrub_text("JÖRG on ÉGLISE-foh failed; Jörg retried", &ctx);
+    assert_eq!(out, "<user> on <host> failed; <user> retried");
+}
+
+#[test]
 fn file_paths_are_removed_and_source_files_keep_only_their_name() {
-    let msg = "open failed for C:\\Users\\someone\\Music\\Song.pptx and /srv/plans/easter.json at /build/crates/x/src/lib.rs:10:3, done";
-    let out = scrub_text(msg, &ScrubContext::default());
-    for leak in ["Users", "someone", "Song.pptx", "easter", "/srv", "/build"] {
-        assert!(!out.contains(leak), "{leak} in {out}");
+    let out = scrub_text(
+        "panicked at /build/crates/x/src/lib.rs:10:3 because /srv/plans/easter.json failed",
+        &ScrubContext::default(),
+    );
+    assert_eq!(out, "panicked at lib.rs:10:3 because <path>");
+}
+
+#[test]
+fn relative_paths_and_urls_are_removed() {
+    let out = scrub_text(
+        "load songs/easter/he-is-risen.pro from https://church.example/plans?id=7 at crates/x/src/lib.rs:3",
+        &ScrubContext::default(),
+    );
+    assert_eq!(out, "load <path> from <path> at lib.rs:3");
+}
+
+#[test]
+fn paths_with_spaces_are_removed_whole() {
+    let cases = [
+        (
+            "open C:\\Users\\Jane Doe\\Music\\Amazing Grace.mp3 failed",
+            "open <path>",
+        ),
+        (
+            "copy (\\\\FOH-PC\\Shared Songs\\Easter Morning.pro) failed",
+            "copy (<path>) failed",
+        ),
+        (
+            "missing /Volumes/USB Drive/Easter Sunday/Order of Service.pdf, skipped",
+            "missing <path>, skipped",
+        ),
+        (
+            "save ~/Documents/Sermon Notes.docx; retry",
+            "save <path>; retry",
+        ),
+        ("drive D:/Media Library/Hymn 23.mov", "drive <path>"),
+    ];
+    for (input, want) in cases {
+        let out = scrub_text(input, &ScrubContext::default());
+        assert_eq!(out, want, "for {input}");
     }
-    assert!(out.contains("lib.rs:10:3,"), "{out}");
-    assert_eq!(out.matches("<path>").count(), 2, "{out}");
+}
+
+#[test]
+fn a_home_directory_path_with_spaces_is_removed_whole() {
+    let ctx = ScrubContext::new(Some("/Users/Jane Doe".into()), None, None);
+    let out = scrub_text("open /Users/Jane Doe/Music/Amazing Grace.mp3", &ctx);
+    assert_eq!(out, "open <path>");
+}
+
+#[test]
+fn bearer_tokens_are_removed() {
+    let out = scrub_text(
+        "request failed: Authorization: Bearer eyJhbGciOi.secret.sig (401)",
+        &ScrubContext::default(),
+    );
+    assert_eq!(
+        out,
+        "request failed: Authorization: Bearer <redacted> (401)"
+    );
+    let lower = scrub_text("bearer abc123 refused", &ScrubContext::default());
+    assert_eq!(lower, "bearer <redacted> refused");
+}
+
+#[test]
+fn ip_addresses_with_and_without_ports_are_removed() {
+    let cases = [
+        ("connect to 203.0.113.9 failed", "connect to <ip> failed"),
+        (
+            "connect to 203.0.113.9:443 failed",
+            "connect to <ip> failed",
+        ),
+        ("peer (192.168.1.20:5000), retry", "peer (<ip>), retry"),
+        ("v6 2001:db8::7 down", "v6 <ip> down"),
+        ("v6 [2001:db8::7]:8443 down", "v6 <ip> down"),
+        ("loopback ::1.", "loopback <ip>."),
+        ("addr=10.0.0.1 refused", "addr=<ip> refused"),
+    ];
+    for (input, want) in cases {
+        assert_eq!(
+            scrub_text(input, &ScrubContext::default()),
+            want,
+            "for {input}"
+        );
+    }
+    // Positive control: times and versions are not addresses.
+    let keep = "at 10:30:45 on v1.2 build";
+    assert_eq!(scrub_text(keep, &ScrubContext::default()), keep);
+}
+
+#[test]
+fn long_numeric_lists_are_removed() {
+    // `Debug` of a `Vec<u8>` holding "Great is thy" is text in disguise.
+    let out = scrub_text(
+        "invalid utf-8: [71, 114, 101, 97, 116, 32, 105, 115, 32, 116, 104, 121] at 3",
+        &ScrubContext::default(),
+    );
+    assert_eq!(out, "invalid utf-8: [<bytes>] at 3");
+    // Positive control: a short list stays.
+    let keep = "sizes [1, 2, 3] ok";
+    assert_eq!(scrub_text(keep, &ScrubContext::default()), keep);
+}
+
+#[test]
+fn the_input_is_bounded_before_any_scrubbing() {
+    // A quote that only closes far beyond the pre-bound: with the bound it is unterminated (so
+    // everything after it is redacted); without it, the text after the close would survive.
+    let msg = format!(
+        "{}\"{}\" LEAK after a long quote",
+        "a".repeat(10),
+        "b".repeat(SCRUB_INPUT_CHARS)
+    );
+    let out = scrub_text(&msg, &ScrubContext::default());
+    assert_eq!(out, format!("{}\"<redacted>\"", "a".repeat(10)));
 }
 
 #[test]
@@ -527,4 +648,161 @@ fn a_crash_loop_report_has_fixed_text() {
     let event = sentry_event(&r, "production", "x");
     assert_eq!(event["level"], "error");
     assert!(event["exception"]["values"][0].get("stacktrace").is_none());
+}
+
+// --- review round 1 (M1, L1, L4): bounds and guards that were previously untested -------------
+
+/// A reader of `left` bytes that counts how many were actually pulled from it.
+struct CountingReader<'a> {
+    left: usize,
+    pulled: &'a Cell<usize>,
+}
+
+impl std::io::Read for CountingReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = buf.len().min(self.left);
+        buf[..n].fill(b' ');
+        self.left -= n;
+        self.pulled.set(self.pulled.get() + n);
+        Ok(n)
+    }
+}
+
+#[test]
+fn a_report_read_never_pulls_more_than_the_cap_plus_one_byte() {
+    let pulled = Cell::new(0);
+    let huge = (MAX_REPORT_BYTES as usize) * 16;
+    let bytes = read_report_bytes(CountingReader {
+        left: huge,
+        pulled: &pulled,
+    })
+    .unwrap();
+    assert_eq!(bytes.len() as u64, MAX_REPORT_BYTES + 1);
+    assert!(
+        pulled.get() as u64 <= MAX_REPORT_BYTES + 1,
+        "pulled {} bytes from a {huge}-byte source; the read is not bounded",
+        pulled.get()
+    );
+    // Positive control: a small source is read whole.
+    let small = Cell::new(0);
+    let bytes = read_report_bytes(CountingReader {
+        left: 10,
+        pulled: &small,
+    })
+    .unwrap();
+    assert_eq!((bytes.len(), small.get()), (10, 10));
+}
+
+#[test]
+fn directories_named_like_reports_do_not_count_against_the_cap() {
+    let dir = temp_dir("dirs");
+    let spool = CrashSpool::in_data_dir(&dir);
+    std::fs::create_dir_all(spool.dir()).unwrap();
+    for i in 0..MAX_PENDING_REPORTS {
+        std::fs::create_dir_all(spool.dir().join(format!("squat-{i}.json"))).unwrap();
+    }
+    assert_eq!(spool.pending_count(), 0, "directories are not reports");
+    assert!(spool.write(&report(1)).unwrap(), "a real report still fits");
+    assert_eq!(spool.take_all().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_report_is_never_read_or_followed() {
+    let dir = temp_dir("symreport");
+    let outside = temp_dir("symreport-target");
+    let target = outside.join("victim.json");
+    std::fs::write(&target, serde_json::to_string(&report(7)).unwrap()).unwrap();
+    let spool = CrashSpool::in_data_dir(&dir);
+    std::fs::create_dir_all(spool.dir()).unwrap();
+    std::os::unix::fs::symlink(&target, spool.dir().join("link.json")).unwrap();
+    assert!(
+        spool.take_all().is_empty(),
+        "a symlink must not be read as a report"
+    );
+    assert!(target.exists(), "and its target must not be touched");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_consent_file_is_not_consent() {
+    let dir = temp_dir("symconsent");
+    let outside = temp_dir("symconsent-target");
+    std::fs::write(outside.join("c"), CONSENT_ON).unwrap();
+    std::os::unix::fs::symlink(outside.join("c"), dir.join(CONSENT_FILE_NAME)).unwrap();
+    assert!(
+        !reports_enabled(&dir),
+        "a symlink means off, even to an 'enabled' file"
+    );
+    // Positive control: the same content as a regular file is consent.
+    std::fs::remove_file(dir.join(CONSENT_FILE_NAME)).unwrap();
+    std::fs::write(dir.join(CONSENT_FILE_NAME), CONSENT_ON).unwrap();
+    assert!(reports_enabled(&dir));
+}
+
+#[test]
+fn the_hook_guard_refuses_reentry_on_the_same_thread() {
+    let outer = HookGuard::enter();
+    assert!(
+        outer.is_some(),
+        "positive control: the first entry is allowed"
+    );
+    assert!(
+        HookGuard::enter().is_none(),
+        "a nested entry must be refused"
+    );
+    drop(outer);
+    assert!(
+        HookGuard::enter().is_some(),
+        "and allowed again once the first ends"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_system_host_name_is_read_from_the_operating_system() {
+    let kernel = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+    assert_eq!(system_host_name().as_deref(), Some(kernel.trim()));
+}
+
+#[test]
+fn sends_are_capped_per_day() {
+    const _: () = assert!(MAX_SENDS_PER_DAY < MAX_PENDING_REPORTS as u32);
+    let dir = temp_dir("budget");
+    set_reports_enabled(&dir, true).unwrap();
+    let spool = CrashSpool::in_data_dir(&dir);
+    let fill = || {
+        for i in 0..MAX_PENDING_REPORTS {
+            spool.write(&report(i as u32)).unwrap();
+        }
+    };
+    let day = 20_000 * 86_400;
+    let sends = Cell::new(0);
+    let count = |now| {
+        sends.set(0);
+        deliver_pending_at(&dir, &dsn(), "production", now, |_, _| {
+            sends.set(sends.get() + 1);
+            true
+        });
+        sends.get()
+    };
+    fill();
+    assert_eq!(
+        count(day),
+        MAX_SENDS_PER_DAY as usize,
+        "the first day sends the budget"
+    );
+    assert_eq!(
+        spool.pending_count(),
+        0,
+        "reports over the budget are dropped, not kept"
+    );
+    fill();
+    assert_eq!(count(day + 3_600), 0, "the same day sends nothing more");
+    fill();
+    assert_eq!(
+        count(day + 86_400),
+        MAX_SENDS_PER_DAY as usize,
+        "the next day has a fresh budget"
+    );
 }

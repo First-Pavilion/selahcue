@@ -100,6 +100,8 @@ const EMAIL_MARKER: &str = "<email>";
 const USER_MARKER: &str = "<user>";
 const HOST_MARKER: &str = "<host>";
 const HOME_MARKER: &str = "~";
+const IP_MARKER: &str = "<ip>";
+const BYTES_MARKER: &str = "<bytes>";
 
 /// Which desktop process crashed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -222,7 +224,8 @@ impl CrashReport {
 /// name. Captured once, when the hook is installed, so the hook itself reads no environment.
 #[derive(Debug, Clone, Default)]
 pub struct ScrubContext {
-    /// (needle, marker), longest needle first. Needles are matched ignoring ASCII case.
+    /// (needle, marker), longest needle first. Needles are matched ignoring case (Unicode
+    /// lower-casing, so `JÖRG` matches `jörg`).
     needles: Vec<(String, &'static str)>,
 }
 
@@ -247,25 +250,36 @@ impl ScrubContext {
         ScrubContext { needles }
     }
 
-    /// Read the home directory, user name and computer name of this machine.
+    /// Read the home directory, user name and computer name of this machine. The computer name
+    /// comes from `COMPUTERNAME`/`HOSTNAME` when set, else from the operating system
+    /// ([`system_host_name`]), which is what macOS needs: it exports neither variable.
     pub fn from_env() -> Self {
         let var = |names: &[&str]| {
             names
                 .iter()
                 .find_map(|n| std::env::var(n).ok().filter(|v| !v.trim().is_empty()))
         };
-        let mut host = var(&["COMPUTERNAME", "HOSTNAME"]);
-        if host.is_none() {
-            host = std::fs::read_to_string("/etc/hostname")
-                .ok()
-                .map(|h| h.trim().to_string())
-                .filter(|h| !h.is_empty() && h.len() <= 255);
-        }
+        let host = var(&["COMPUTERNAME", "HOSTNAME"]).or_else(system_host_name);
         ScrubContext::new(
             var(&["HOME", "USERPROFILE"]),
             var(&["USER", "USERNAME", "LOGNAME"]),
             host,
         )
+    }
+}
+
+/// The computer's host name from the operating system (`uname(2)` through rustix on macOS and
+/// Linux; Windows always sets `COMPUTERNAME`, so it needs no call). `None` when unavailable.
+pub fn system_host_name() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let uname = rustix::system::uname();
+        let name = uname.nodename().to_string_lossy().trim().to_string();
+        (!name.is_empty() && name.len() <= 255).then_some(name)
+    }
+    #[cfg(not(unix))]
+    {
+        None
     }
 }
 
@@ -276,8 +290,19 @@ fn cap_chars(text: &str, max: usize) -> String {
     }
 }
 
-/// Replace every double-quoted and backticked span (quotes included) with `"<redacted>"`. An
-/// unterminated quote redacts to the end: the safe reading of a truncated `Debug` string.
+/// Backticked text std writes itself (`Result::unwrap()`, `Err`, `Option::expect()`) is code, not
+/// content: one word of identifier and path characters. Anything else in backticks is redacted.
+fn is_code_span(content: &str) -> bool {
+    !content.is_empty()
+        && content.chars().count() <= 64
+        && content
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_:<>()&[]'".contains(c))
+}
+
+/// Replace every double-quoted span, and every backticked span that is not code
+/// ([`is_code_span`]), with `"<redacted>"`. An unterminated quote redacts to the end: the safe
+/// reading of a truncated `Debug` string.
 fn redact_quoted(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars();
@@ -285,18 +310,28 @@ fn redact_quoted(text: &str) -> String {
         if c == '"' || c == '`' {
             let close = c;
             let mut escaped = false;
+            let mut content = String::new();
+            let mut closed = false;
             for d in chars.by_ref() {
                 if escaped {
                     escaped = false;
                 } else if d == '\\' && close == '"' {
                     escaped = true;
                 } else if d == close {
+                    closed = true;
                     break;
                 }
+                content.push(d);
             }
-            out.push('"');
-            out.push_str(REDACTED);
-            out.push('"');
+            if close == '`' && closed && is_code_span(&content) {
+                out.push('`');
+                out.push_str(&content);
+                out.push('`');
+            } else {
+                out.push('"');
+                out.push_str(REDACTED);
+                out.push('"');
+            }
         } else {
             out.push(c);
         }
@@ -304,21 +339,173 @@ fn redact_quoted(text: &str) -> String {
     out
 }
 
-/// Replace `needle` with `marker` everywhere in `text`, ignoring ASCII case.
+/// Replace `needle` with `marker` everywhere in `text`, ignoring case. Compares Unicode-lowercased
+/// characters, mapping each back to its span in the original, so non-ASCII names match too.
 fn replace_ignoring_case(text: &str, needle: &str, marker: &str) -> String {
-    let lower_text = text.to_ascii_lowercase();
-    let lower_needle = needle.to_ascii_lowercase();
-    let mut out = String::with_capacity(text.len());
-    let mut from = 0;
-    while let Some(found) = lower_text[from..].find(&lower_needle) {
-        let at = from + found;
-        // ASCII lowering keeps byte offsets, and `find` returns a char boundary of the lowered
-        // text, which is a boundary of the original too.
-        out.push_str(&text[from..at]);
-        out.push_str(marker);
-        from = at + lower_needle.len();
+    // (lowered char, byte start in `text`, byte end in `text`)
+    let mut lowered: Vec<(char, usize, usize)> = Vec::with_capacity(text.len());
+    for (start, c) in text.char_indices() {
+        let end = start + c.len_utf8();
+        for l in c.to_lowercase() {
+            lowered.push((l, start, end));
+        }
     }
-    out.push_str(&text[from..]);
+    let pattern: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if pattern.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0; // byte offset in `text` copied so far
+    let mut i = 0;
+    while i + pattern.len() <= lowered.len() {
+        let window = &lowered[i..i + pattern.len()];
+        let starts_clean = i == 0 || lowered[i - 1].1 != window[0].1;
+        let last = window[window.len() - 1];
+        let ends_clean = lowered.get(i + pattern.len()).is_none_or(|n| n.1 != last.1);
+        if starts_clean && ends_clean && window.iter().zip(&pattern).all(|(w, p)| w.0 == *p) {
+            out.push_str(&text[copied..window[0].1]);
+            out.push_str(marker);
+            copied = last.2;
+            i += pattern.len();
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// `Bearer <token>` (any case) keeps the word and loses the token.
+fn redact_bearer(text: &str) -> String {
+    let lower = text.to_ascii_lowercase(); // ASCII lowering keeps byte offsets
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut from = 0;
+    while let Some(found) = lower[from..].find("bearer") {
+        let at = from + found;
+        let after_word = at + "bearer".len();
+        let rest = &text[after_word..];
+        let spaces = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        let token_len = rest[spaces..]
+            .find(char::is_whitespace)
+            .unwrap_or(rest.len() - spaces);
+        if spaces > 0 && token_len > 0 {
+            out.push_str(&text[copied..after_word + spaces]);
+            out.push_str(REDACTED);
+            copied = after_word + spaces + token_len;
+            from = copied;
+        } else {
+            from = after_word;
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Where a path may begin: the text start, whitespace, or an opening bracket, quote or `=`.
+fn path_boundary(prev: Option<char>) -> bool {
+    prev.is_none_or(|p| p.is_whitespace() || "([{='<".contains(p))
+}
+
+/// Whether `rest` begins with an absolute or home-relative path: a drive letter (`C:\`, `C:/`),
+/// a UNC or network prefix (`\\`), a leading `/` followed by a path character, or `~/`, `~\`.
+fn starts_path(rest: &str) -> bool {
+    let b = rest.as_bytes();
+    match b {
+        [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic() => true,
+        [b'\\', b'\\', ..] => true,
+        [b'~', b'/' | b'\\', ..] => true,
+        [b'/', next, ..] => !next.is_ascii_whitespace(),
+        _ => false,
+    }
+}
+
+/// A path runs to the end of the line or the next `)`, `,` or `;`, so a path with spaces in it
+/// (`C:\Users\Jane Doe\Music\Amazing Grace.mp3`) goes as a whole. The one exception keeps
+/// information that is not personal: when the path's first word is a Rust source location
+/// (`.rs`, optionally `:line:col`), only that word is replaced, by its file name.
+fn redact_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut prev: Option<char> = None;
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if path_boundary(prev) && starts_path(rest) {
+            let end = rest.find(['\n', '\r', ')', ',', ';']).unwrap_or(rest.len());
+            let first_word_len = rest[..end].find(char::is_whitespace).unwrap_or(end);
+            let first_word = rest[..first_word_len].trim_end_matches(['.', ':']);
+            if let Some(loc) = source_location(first_word) {
+                out.push_str(&loc);
+                i += first_word.len();
+            } else {
+                let span = rest[..end].trim_end();
+                out.push_str(PATH_MARKER);
+                i += span.len();
+            }
+            prev = Some('x');
+            continue;
+        }
+        let Some(c) = rest.chars().next() else { break };
+        out.push(c);
+        prev = Some(c);
+        i += c.len_utf8();
+    }
+    out
+}
+
+/// A run of at least [`NUMBER_RUN_MIN`] comma-separated integers (a `Debug` byte dump such as
+/// `[71, 114, 101, ...]`, which is text in disguise) becomes `<bytes>`.
+const NUMBER_RUN_MIN: usize = 8;
+
+fn redact_number_runs(text: &str) -> String {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < chars.len() {
+        let starts_number =
+            chars[i].1.is_ascii_digit() && (i == 0 || !chars[i - 1].1.is_ascii_alphanumeric());
+        if !starts_number {
+            i += 1;
+            continue;
+        }
+        // Scan `digits (, spaces digits)*`.
+        let mut j = i;
+        let mut count = 0;
+        let mut run_end = i;
+        loop {
+            let d0 = j;
+            while j < chars.len() && chars[j].1.is_ascii_digit() {
+                j += 1;
+            }
+            if j == d0 {
+                break;
+            }
+            count += 1;
+            run_end = j;
+            let mut k = j;
+            if k < chars.len() && chars[k].1 == ',' {
+                k += 1;
+                while k < chars.len() && chars[k].1 == ' ' {
+                    k += 1;
+                }
+                if k < chars.len() && chars[k].1.is_ascii_digit() {
+                    j = k;
+                    continue;
+                }
+            }
+            break;
+        }
+        if count >= NUMBER_RUN_MIN {
+            let start_byte = chars[i].0;
+            let end_byte = chars.get(run_end).map_or(text.len(), |c| c.0);
+            out.push_str(&text[copied..start_byte]);
+            out.push_str(BYTES_MARKER);
+            copied = end_byte;
+        }
+        i = run_end.max(i + 1);
+    }
+    out.push_str(&text[copied..]);
     out
 }
 
@@ -329,6 +516,11 @@ fn is_email(token: &str) -> bool {
         }
         None => false,
     }
+}
+
+/// An IPv4 or IPv6 address, with or without a port (`203.0.113.9:443`, `[2001:db8::1]:80`).
+fn is_ip(text: &str) -> bool {
+    text.parse::<std::net::IpAddr>().is_ok() || text.parse::<std::net::SocketAddr>().is_ok()
 }
 
 /// `Some("main.rs:12:5")` when `core` is a path to a Rust source file, optionally `:line[:col]`.
@@ -363,6 +555,28 @@ fn base_name(path: &str) -> &str {
 }
 
 fn scrub_token(token: &str) -> String {
+    // `key=value`: judge the value on its own (`addr=10.0.0.1`, `user=a@b.org`).
+    if let Some((key, value)) = token.split_once('=') {
+        let plain_key = key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
+        if !key.is_empty() && plain_key && !value.is_empty() {
+            return format!("{key}={}", scrub_token(value));
+        }
+    }
+    // Addresses first, before brackets and colons are trimmed off as punctuation.
+    let inner = token.trim_matches(|c: char| "(),;'".contains(c));
+    let inner_lead = token.find(inner).unwrap_or(0);
+    let sentence_end = inner.trim_end_matches('.');
+    for candidate in [inner, sentence_end] {
+        if !candidate.is_empty() && is_ip(candidate) {
+            return format!(
+                "{}{IP_MARKER}{}",
+                &token[..inner_lead],
+                &token[inner_lead + candidate.len()..]
+            );
+        }
+    }
     const LEAD: &[char] = &['(', '[', '{', '<', '\''];
     const TRAIL: &[char] = &[')', ']', '}', '>', ',', ';', '.', ':', '\''];
     let start = token.len() - token.trim_start_matches(LEAD).len();
@@ -383,14 +597,22 @@ fn scrub_token(token: &str) -> String {
     format!("{lead}{replaced}{trail}")
 }
 
+/// The pre-bound: only this many characters of a message are ever looked at. Everything past
+/// it could never survive the final [`MAX_MESSAGE_CHARS`] cut anyway, and bounding first keeps
+/// an enormous panic message from costing time or memory in the hook, and stops a quote or path
+/// that only closes far out of view from changing what is kept.
+pub const SCRUB_INPUT_CHARS: usize = MAX_MESSAGE_CHARS * 8;
+
 /// The scrubber every free-text field goes through. See the module documentation for the rules.
 pub fn scrub_text(text: &str, ctx: &ScrubContext) -> String {
-    // Bound the work before doing any: only the first few kilobytes can survive the final cut.
-    let bounded = cap_chars(text, MAX_MESSAGE_CHARS * 8);
+    let bounded = cap_chars(text, SCRUB_INPUT_CHARS);
     let mut out = redact_quoted(&bounded);
     for (needle, marker) in &ctx.needles {
         out = replace_ignoring_case(&out, needle, marker);
     }
+    out = redact_bearer(&out);
+    out = redact_paths(&out);
+    out = redact_number_runs(&out);
     let mut rebuilt = String::with_capacity(out.len());
     let mut token = String::new();
     for c in out.chars() {
@@ -571,11 +793,10 @@ impl CrashSpool {
     pub fn take_all(&self) -> Vec<CrashReport> {
         let mut out = Vec::new();
         for path in self.report_files(MAX_PENDING_REPORTS) {
-            let mut bytes = Vec::new();
-            let read = std::fs::File::open(&path)
-                .and_then(|f| f.take(MAX_REPORT_BYTES + 1).read_to_end(&mut bytes));
+            let read = std::fs::File::open(&path).and_then(read_report_bytes);
             let _ = std::fs::remove_file(&path);
-            if read.is_err() || bytes.len() as u64 > MAX_REPORT_BYTES {
+            let Ok(bytes) = read else { continue };
+            if bytes.len() as u64 > MAX_REPORT_BYTES {
                 continue;
             }
             if let Ok(report) = serde_json::from_slice::<CrashReport>(&bytes) {
@@ -608,6 +829,15 @@ impl CrashSpool {
             }
         }
     }
+}
+
+/// Read at most `MAX_REPORT_BYTES + 1` bytes from `reader`, whatever it holds: one byte more than
+/// a report may have, so an over-cap file is recognisable without ever being read whole. The
+/// memory bound of [`CrashSpool::take_all`]; public so a test can count what it pulls.
+pub fn read_report_bytes<R: Read>(reader: R) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(MAX_REPORT_BYTES + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -810,15 +1040,64 @@ pub fn envelope(report: &CrashReport, environment: &str) -> String {
     )
 }
 
+/// Crash reports sent per calendar day (UTC), at most. A crash loop that survives the breaker, or
+/// a bug that panics on every start, cannot turn one machine into a stream of uploads.
+pub const MAX_SENDS_PER_DAY: u32 = 5;
+/// The send log's name, next to the consent file: `<day number> <sends that day>`.
+pub const SEND_LOG_FILE_NAME: &str = "crash-reports-sent";
+
+fn sends_on(data_dir: &Path, day: u64) -> u32 {
+    let mut text = String::new();
+    let read = std::fs::File::open(data_dir.join(SEND_LOG_FILE_NAME))
+        .and_then(|f| f.take(64).read_to_string(&mut text));
+    if read.is_err() {
+        return 0;
+    }
+    let mut parts = text.split_whitespace();
+    match (
+        parts.next().and_then(|d| d.parse::<u64>().ok()),
+        parts.next().and_then(|n| n.parse::<u32>().ok()),
+    ) {
+        (Some(d), Some(n)) if d == day => n,
+        // Another day: a fresh budget.
+        (Some(_), Some(_)) => 0,
+        // A log that exists but does not parse is treated as a full budget: fail closed.
+        _ => MAX_SENDS_PER_DAY,
+    }
+}
+
+fn record_send(data_dir: &Path, day: u64, count: u32) -> std::io::Result<()> {
+    let tmp = data_dir.join(format!("{SEND_LOG_FILE_NAME}.tmp"));
+    std::fs::write(&tmp, format!("{day} {count}\n"))?;
+    std::fs::rename(&tmp, data_dir.join(SEND_LOG_FILE_NAME))
+}
+
 /// Send what is waiting. Re-reads consent from disk before every send (the first included), so a choice made
 /// after start-up is honoured before anything leaves; without consent it deletes the spool and
 /// sends nothing. `send(url, body)` returns whether the server accepted it. One attempt per
 /// report: a report is gone from disk once taken, whether or not the send succeeded.
-pub fn deliver_pending<F>(data_dir: &Path, dsn: &Dsn, environment: &str, mut send: F) -> usize
+pub fn deliver_pending<F>(data_dir: &Path, dsn: &Dsn, environment: &str, send: F) -> usize
+where
+    F: FnMut(&str, &str) -> bool,
+{
+    deliver_pending_at(data_dir, dsn, environment, now_secs(), send)
+}
+
+/// [`deliver_pending`] with the clock injected (unix seconds), for the daily cap's tests. At most
+/// [`MAX_SENDS_PER_DAY`] attempts per UTC day, counted in [`SEND_LOG_FILE_NAME`] BEFORE each send;
+/// reports over the budget are dropped, not kept.
+pub fn deliver_pending_at<F>(
+    data_dir: &Path,
+    dsn: &Dsn,
+    environment: &str,
+    now: u64,
+    mut send: F,
+) -> usize
 where
     F: FnMut(&str, &str) -> bool,
 {
     let spool = CrashSpool::in_data_dir(data_dir);
+    let day = now / 86_400;
     let url = dsn.envelope_url();
     let mut delivered = 0;
     // ONE consent check, immediately before each send (the first included), so there is a single
@@ -826,6 +1105,11 @@ where
     // emptied; consent withdrawn mid-way stops the next send.
     for report in spool.take_all() {
         if !reports_enabled(data_dir) {
+            spool.clear();
+            break;
+        }
+        let used = sends_on(data_dir, day);
+        if used >= MAX_SENDS_PER_DAY || record_send(data_dir, day, used + 1).is_err() {
             spool.clear();
             break;
         }
@@ -842,6 +1126,32 @@ where
 
 thread_local! {
     static IN_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The panic hook's re-entrancy guard: while one is alive on a thread, [`HookGuard::enter`] on the
+/// same thread returns `None`, so a panic raised while a report is being built cannot recurse
+/// into building another. Public only so a test can prove the guard is live.
+#[derive(Debug)]
+pub struct HookGuard(());
+
+impl HookGuard {
+    pub fn enter() -> Option<HookGuard> {
+        IN_HOOK.with(|f| (!f.replace(true)).then_some(HookGuard(())))
+    }
+}
+
+impl Drop for HookGuard {
+    fn drop(&mut self) {
+        IN_HOOK.with(|f| f.set(false));
+    }
+}
+
+static CAPTURES: AtomicU64 = AtomicU64::new(0);
+
+/// How many reports the panic hook has BUILT (backtrace captured, message scrubbed) in this
+/// process. Without consent it builds none: the check comes first.
+pub fn hook_captures() -> u64 {
+    CAPTURES.load(Ordering::SeqCst)
 }
 
 /// The text of a panic payload (`&str` or `String`), or a fixed placeholder.
@@ -867,20 +1177,23 @@ pub fn install_panic_hook(
 ) {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        let entered = IN_HOOK.with(|f| !f.replace(true));
-        if entered {
-            let location = info.location().map(|l| (l.file(), l.line()));
-            let backtrace = Backtrace::force_capture().to_string();
-            let report = CrashReport::panic(
-                process,
-                app_version,
-                payload_text(info.payload()),
-                location,
-                &backtrace,
-                &scrub,
-            );
-            let _ = spool.write_if_consented(&report);
-            IN_HOOK.with(|f| f.set(false));
+        // Consent FIRST: without it nothing is captured, scrubbed or written.
+        let consented = spool.dir().parent().is_some_and(reports_enabled);
+        if consented {
+            if let Some(_guard) = HookGuard::enter() {
+                CAPTURES.fetch_add(1, Ordering::SeqCst);
+                let location = info.location().map(|l| (l.file(), l.line()));
+                let backtrace = Backtrace::force_capture().to_string();
+                let report = CrashReport::panic(
+                    process,
+                    app_version,
+                    payload_text(info.payload()),
+                    location,
+                    &backtrace,
+                    &scrub,
+                );
+                let _ = spool.write(&report);
+            }
         }
         previous(info);
     }));

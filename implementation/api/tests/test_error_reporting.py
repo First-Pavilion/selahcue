@@ -32,7 +32,7 @@ import sentry_sdk
 from sentry_sdk.transport import Transport
 
 from selahcue_api import error_reporting
-from selahcue_api.error_reporting import init_sentry, scrub_event, sentry_options
+from selahcue_api.error_reporting import init_sentry, scrub_event, scrub_text, sentry_options
 
 API_DIR = Path(__file__).resolve().parent.parent
 
@@ -259,6 +259,72 @@ def test_celery_task_arguments_are_removed():
     event = {"extra": {"celery-job": {"task_name": "accounts.send_email", "args": [EMAIL], "kwargs": {"body": BODY}}}}
     out = scrub_event(event, {})
     assert out["extra"]["celery-job"] == {"task_name": "accounts.send_email"}
+
+
+# --- review round 1 (H1, M4) -----------------------------------------------------------------
+
+# The exact string docs/ops/DEPLOYMENT.md section 6e's staging check sends, and what it must
+# read as in Sentry. If either changes, change the runbook too.
+RUNBOOK_MESSAGE = "staging sentry check reset?token=abc for a@b.example from 203.0.113.9"
+RUNBOOK_EXPECTED = "staging sentry check reset?[Filtered] for [email] from [ip]"
+
+
+def test_the_staging_runbook_message_is_scrubbed_exactly_as_documented():
+    assert scrub_text(RUNBOOK_MESSAGE) == RUNBOOK_EXPECTED
+    runbook_path = API_DIR.parent.parent / "docs" / "ops" / "DEPLOYMENT.md"
+    if not runbook_path.exists():  # the API Docker image ships no docs
+        pytest.skip("docs/ops/DEPLOYMENT.md is not in this checkout")
+    runbook = runbook_path.read_text()
+    assert RUNBOOK_MESSAGE in runbook, "the runbook must send exactly this message"
+    assert RUNBOOK_EXPECTED in runbook, "and promise exactly this result"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("reset?token=abc failed", "reset?[Filtered] failed"),
+        ("GET /v1/verify?code=123&uid=9 500", "GET /v1/verify?[Filtered] 500"),
+        ("bad link token=abc&sig=def", "bad link [Filtered]"),
+        ("password=hunter2 rejected", "password=[Filtered] rejected"),
+        ("reset_token=zz expired", "reset_token=[Filtered] expired"),
+    ],
+)
+def test_queries_and_credential_pairs_are_removed_without_a_path(text, expected):
+    assert scrub_text(text) == expected
+
+
+def test_ordinary_text_with_question_marks_and_pairs_is_kept():
+    for keep in ("is the cache up? yes", "user_id=5 retried", "keyboard=1", "at 10:30:45"):
+        assert scrub_text(keep) == keep
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["2001:db8::7", "[2001:db8::1]:443", "fe80::1%eth0", "::1", "::ffff:203.0.113.9"],
+)
+def test_ipv6_addresses_are_removed(address):
+    assert scrub_text(f"refused {address} again") == "refused [ip] again"
+
+
+def test_http_breadcrumb_query_and_fragment_fields_are_removed():
+    event = {
+        "breadcrumbs": {
+            "values": [
+                {
+                    "category": "httplib",
+                    "data": {"url": "https://x.test/v", "method": "GET", "http.query": "secret=abc", "http.fragment": "frag-canary"},
+                }
+            ]
+        }
+    }
+    data = scrub_event(event, {})["breadcrumbs"]["values"][0]["data"]
+    assert data == {"url": "https://x.test/v", "method": "GET"}
+
+
+def test_process_arguments_are_removed():
+    event = {"extra": {"sys.argv": ["manage.py", "createsuperuser", f"--email={EMAIL}"], "kept": "yes"}}
+    out = scrub_event(event, {})
+    assert out["extra"] == {"kept": "yes"}
 
 
 def test_server_name_and_unknown_request_keys_are_dropped():
