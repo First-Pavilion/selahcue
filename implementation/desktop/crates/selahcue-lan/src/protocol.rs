@@ -635,6 +635,43 @@ pub enum Command {
     /// Delete the whole scripture history (favourites stay). Replies
     /// [`ServerMessage::ScriptureRecall`].
     ClearScriptureHistory,
+    /// Read ONE PAGE of the whole plan document — items with their stanza text, theme, owner,
+    /// duration and content link — for a portable plan-bundle export (FR-139, 86ak0qn15),
+    /// starting at item `from` (0 for the first page). Replies [`ServerMessage::PlanDocument`]
+    /// with as many items as fit one reply frame of [`MAX_PLAN_DOCUMENT_PAGE_BYTES`]: a 500-item
+    /// plan with lyrics is several MiB, so the whole document never travels in one message. The
+    /// client asks again from the next index until it holds `total` items, and refuses the
+    /// export if `name`, `revision` or `total` changed between pages. Changes nothing. Refused
+    /// when `from` is past the end, or when the item at `from` alone does not fit a frame.
+    ///
+    /// The operator turns deck links into identities (ADR-0031) before anything leaves the
+    /// machine; this reply is local wire only.
+    ExportPlan { from: u32 },
+    /// Begin a plan-bundle import (FR-139): open ONE pending import of `total` items under
+    /// `name`, identified by the client-chosen `import_id`. Nothing is visible until
+    /// [`Command::CommitPlanBundleImport`]; a new `Begin` discards any earlier pending import.
+    ///
+    /// The import is three commands rather than one because a plan with lyrics does not fit one
+    /// control-link frame (64 KiB): the items arrive in bounded chunks and are installed whole.
+    /// Refused when the name is invalid or `total` exceeds
+    /// [`selahcue_core::plan::MAX_PLAN_ITEMS`].
+    BeginPlanBundleImport {
+        import_id: u64,
+        name: String,
+        total: u32,
+    },
+    /// Append items to the pending import `import_id`. Every item is validated on arrival (kind,
+    /// title, owner, lyrics bound, link); any invalid item, a wrong id, or more items than the
+    /// `total` given at `Begin` refuses the command AND discards the pending import, so a
+    /// half-received import can never be committed.
+    AppendPlanBundleItems {
+        import_id: u64,
+        items: Vec<PlanDocumentItemView>,
+    },
+    /// Install the pending import `import_id` as the plan, whole — refused (and nothing changes)
+    /// unless exactly `total` items arrived. Replaces the open plan like
+    /// [`Command::ImportPlan`], with an undo snapshot, and never changes the live output.
+    CommitPlanBundleImport { import_id: u64 },
     // --- Multiple timers (W3; FR-056/058/059, 17tnw2bawu7). The legacy timer commands above
     // (`StartTimer`/`StopTimer`/`AdjustTimer`/`PauseTimer`/`ResumeTimer`) keep their shapes and
     // act on the SELECTED timer, so an existing client (the Flutter controller) is unaffected.
@@ -659,6 +696,41 @@ pub enum Command {
         time_up_message: String,
         time_up_behaviour: TimeUpBehaviour,
     },
+}
+
+/// The most bytes one serialized [`ServerMessage::PlanDocument`] page may take: the control
+/// link's frame cap (`selahcue_lan::MAX_MESSAGE_BYTES`, asserted equal at compile time in the
+/// crate root), so an export page is always a frame the link can carry, in either direction.
+pub const MAX_PLAN_DOCUMENT_PAGE_BYTES: usize = 64 * 1024;
+
+/// One plan item as a whole document row: [`ServerMessage::PlanDocument`] (export) and
+/// [`Command::AppendPlanBundleItems`] (import) of a plan bundle (FR-139).
+///
+/// Like [`ImportItemView`] it carries no host-derived state (live/staged flags, resolved link
+/// status), so an importing client cannot assert any. Unlike it, it carries the content: stanza
+/// text and the content link, because a bundle reproduces the plan rather than its outline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanDocumentItemView {
+    /// The stable item-kind tag. An unknown tag is refused.
+    pub kind: String,
+    /// Display title, validated like a plan name.
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Per-item theme override name. On import a theme the host does not have is dropped (the
+    /// item falls back to the global theme) rather than refusing the whole plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Stanza text (blank-line separated), bounded on import by
+    /// [`selahcue_core::plan::MAX_IMPORT_STANZA_BYTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyrics: Option<String>,
+    /// The content link, in the same shape [`Command::SetItemContent`] takes. Its `status` is
+    /// ignored on import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<ContentLinkView>,
 }
 
 /// A freshly generated sermon-note draft's content — [`Command::SaveSermonNoteDraft`]'s payload
@@ -948,6 +1020,18 @@ pub enum ServerMessage {
         moved_segments: i64,
         discarded_note: bool,
     },
+    /// Reply to [`Command::ExportPlan`] (FR-139): one page of the plan document, in run-sheet
+    /// order — `items` are the document's items `from..from + items.len()` of `total`. The whole
+    /// serialized message is at most [`MAX_PLAN_DOCUMENT_PAGE_BYTES`]. `revision` is the host's
+    /// plan-document revision when the page was read, so a client can tell that pages from
+    /// different moments do not belong to one plan.
+    PlanDocument {
+        name: String,
+        revision: u64,
+        total: u32,
+        from: u32,
+        items: Vec<PlanDocumentItemView>,
+    },
 }
 
 impl ServerMessage {
@@ -977,6 +1061,7 @@ impl ServerMessage {
             ServerMessage::ScriptureRecall { .. } => "scripture_recall",
             ServerMessage::Error { .. } => "error",
             ServerMessage::TranscriptsMerged { .. } => "transcripts_merged",
+            ServerMessage::PlanDocument { .. } => "plan_document",
         }
     }
 }

@@ -2150,7 +2150,17 @@ EXPECTED_MIN_CHECKS = 3166
 # retires its Merge, and clicking it sends nothing; reopening restores it (the old ok(true)
 # placeholder became the real assertion).
 EXPECTED_MIN_CHECKS = 3168
-# 3168 -> 3205 (W3 timers, 17tnw2bawu7 / 17tnw2bawvw): measured, 0 new FAIL. +37: the W3 block —
+# 3168 -> 3182 (86ak0qn15, FR-139 plan bundles): measured, 0 new FAIL. +15 -1: the disabled
+# "Import a plan bundle…" placeholder check became the live control's checks (preview says
+# presentations are not part of the bundle, "not in this library" never "deleted", media listed by
+# name, nothing sent before confirm or on cancel, confirm carries token + name, the host's view is
+# rendered, a refused bundle opens nothing), Export in the Plan Summary (sent, reported, a failure
+# is an alert), and the deck-0 card wording with its deleted-deck control.
+EXPECTED_MIN_CHECKS = 3182
+# 3182 -> 3183 (86ak0qn15 review round 1): +1, the preview says a theme the host lacks is not
+# kept (the host drops it), never that it "falls back".
+EXPECTED_MIN_CHECKS = 3183
+# 3183 -> MEASURE (W3 timers, 17tnw2bawu7 / 17tnw2bawvw): measured, 0 new FAIL. +37: the W3 block —
 # the panel is on screen (premise), the list and Add live in the Service Timer panel, Add via
 # pmPrompt (focus, one create_timer, trimmed, dialog closes, listed and selected, count), a
 # 41-character name refused, a second timer added unselected with a numbered name, select (sends
@@ -2160,7 +2170,7 @@ EXPECTED_MIN_CHECKS = 3168
 # reachable named row buttons, remove via pmConfirm (Cancel focused, running warning, Cancel sends
 # nothing, confirm sends, selection moves), the 8-timer cap (aria-disabled but focusable, the
 # reason as its description, Add does nothing, 8 of 8, 7 re-enables) and no live-control command.
-EXPECTED_MIN_CHECKS = 3205
+EXPECTED_MIN_CHECKS = 3220
 
 
 def find_chrome():
@@ -3130,7 +3140,7 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
       } else if (tcmd.cmd === "remove_timer" && tfind(tcmd.timer_id)) {
         var wasSel = tfind(tcmd.timer_id).selected;
         V.timers = tl = tl.filter(function(t){ return t.id !== tcmd.timer_id; });
-        if (wasSel && tl.length) tl[0].selected = true;
+        if (wasSel && tl.length) (tl.filter(function(t){ return !t.state; })[0] || tl[0]).selected = true;
       }
       return Promise.resolve(JSON.parse(JSON.stringify(V)));
     }
@@ -3215,6 +3225,24 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
         delete pv.summary;
       }
       return Promise.resolve(pv);
+    }
+    // Plan bundles (FR-139). Export replies with what the driver parked (default: saved); the
+    // preview replies with __bundlePreviewReply (default: the operator cancelled the picker);
+    // confirm is a plan replacement like import_plan, returning the host's new view.
+    if (cmd === "export_plan_bundle") {
+      if (window.__bundleExportRejectOnce) { window.__bundleExportRejectOnce = false; return Promise.reject("the plan bundle couldn't be saved there"); }
+      return Promise.resolve(JSON.parse(JSON.stringify(window.__bundleExportReply || { outcome: "saved", items: 2, bytes: 900 })));
+    }
+    if (cmd === "preview_plan_bundle") {
+      return Promise.resolve(JSON.parse(JSON.stringify(window.__bundlePreviewReply || { outcome: "cancelled" })));
+    }
+    if (cmd === "confirm_plan_bundle") {
+      if (window.__planRejectOnce) { window.__planRejectOnce = false; return Promise.reject(new Error("simulated host rejection")); }
+      var bv = JSON.parse(JSON.stringify(window.__planLifeReply || V));
+      if (args && typeof args.name === "string") bv.plan_name = args.name;
+      bv.items = [{ id: 900, kind: "song", title: "Bundled song", is_live: false, is_staged: false }];
+      delete bv.summary;
+      return Promise.resolve(bv);
     }
     // Blackout mirrors the host: it MUTATES the state and returns the new view. It used to fall
     // through to `Promise.resolve(null)`, so the engaged blackout state could never be exercised
@@ -13550,9 +13578,78 @@ DRIVER = r"""
       ok(el("plan-empty-duplicate").disabled && !!el("plan-empty-no-library") &&
          /saved-plan library/i.test(el("plan-empty-no-library").textContent),
          "PL AC-17: 'Duplicate previous' states its real reason — duplicate_plan copies the OPEN plan, and this build keeps exactly one, so there is no past service to choose from");
-      ok(el("plan-empty-bundle").disabled && !!el("plan-empty-no-bundle") &&
-         /media/i.test(el("plan-empty-no-bundle").textContent),
-         "PL AC-17: FR-139's plan BUNDLE is a named, disabled affordance — the run-sheet import must not stand in for it and silently drop every operator's media");
+      // --- FR-139: the plan BUNDLE import is live, previewed, and installs only on confirm -----
+      ok(!el("plan-empty-bundle").disabled && !el("plan-empty-no-bundle"),
+         "FR-139: 'Import a plan bundle…' is a live control with edit permission (it was a disabled placeholder)");
+      var BUNDLE_PREVIEW = { outcome: "ready", token: 41, preview: {
+        name: "Christmas Eve", item_count: 3, kinds: [["slide_group", 1], ["song", 1], ["media", 1]],
+        decks: [{ item: 1, title: "Nativity slides", label: "Nativity", in_library: false }],
+        media_not_carried: [{ item: 3, title: "Countdown", name: "countdown.mp4" }],
+        themed_items: 2, format_version: 1, app_version: "0.1.0" } };
+      window.__bundlePreviewReply = BUNDLE_PREVIEW;
+      var bcBefore = plCalls("confirm_plan_bundle").length;
+      el("plan-empty-bundle").click();
+      await sleep(30);
+      var bDlg = document.querySelector(".pm-confirm");
+      var bText = bDlg ? bDlg.textContent : "";
+      ok(!!bDlg && /Presentations are not part of the bundle/.test(bText),
+         "FR-139: the import preview states that presentations are not part of the bundle (owner decision 2026-11-29)");
+      ok(/not in this library/.test(bText) && /Nativity/.test(bText) && !/deleted|removed/i.test(bText),
+         "FR-139: a presentation the library lacks is named as 'not in this library', never as deleted or removed");
+      ok(/countdown\.mp4/.test(bText) && /not carried/.test(bText),
+         "FR-139: media the bundle does not carry is listed by name, so the relink is explicit, never a silent broken item");
+      ok(/2 items name its own theme/.test(bText) && /isn't in this library is not kept/.test(bText) &&
+         /use the default theme/.test(bText) && !/falls back/.test(bText),
+         "FR-139 (review): a theme the host lacks is said to be NOT KEPT (the host drops it), never to 'fall back'");
+      ok(/3 items/.test(bText) && el("pm-prompt-input").value === "Christmas Eve",
+         "FR-139: the preview says what will be created, with the bundle's own name prefilled");
+      ok(plCalls("confirm_plan_bundle").length === bcBefore,
+         "FR-139: previewing installs nothing — no confirm is sent before the operator confirms");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await sleep(20);
+      ok(plCalls("confirm_plan_bundle").length === bcBefore && !document.querySelector(".pm-confirm"),
+         "FR-139: cancelling the preview sends nothing and changes nothing");
+      el("plan-empty-bundle").click();
+      await sleep(30);
+      el("pm-prompt-input").value = "Christmas Eve 2026";
+      dlgOk().click();
+      await sleep(40);
+      var bcCalls = plCalls("confirm_plan_bundle");
+      var bcLast = bcCalls.length ? bcCalls[bcCalls.length - 1].args || {} : {};
+      ok(bcCalls.length === bcBefore + 1 && bcLast.token === 41 && bcLast.name === "Christmas Eve 2026",
+         "FR-139: confirming sends exactly one confirm_plan_bundle carrying the preview's token and the chosen name");
+      ok(document.querySelectorAll("#plan-b-list .plan-b-row").length === 1,
+         "FR-139: ...and the run sheet re-renders from the view the HOST returned");
+      window.__bundlePreviewReply = { outcome: "rejected", reason: "this plan bundle was made by a newer version of SelahCue" };
+      openPlan(emptyLife({ publish: PUB_CLEAN }));
+      var bcRej = plCalls("confirm_plan_bundle").length;
+      el("plan-empty-bundle").click();
+      await sleep(30);
+      ok(!document.querySelector(".pm-confirm") && plCalls("confirm_plan_bundle").length === bcRej &&
+         /newer version/.test(el("plan-notice").textContent) && /Nothing was changed/.test(el("plan-notice").textContent),
+         "FR-139: a refused bundle (version too new) opens no dialog, installs nothing and says nothing changed");
+      window.__bundlePreviewReply = null;
+      // Export lives in the Plan Summary beside Duplicate, and reports that presentations stay.
+      openPlan(lifeView({ publish: PUB_CLEAN }));
+      var exBefore = plCalls("export_plan_bundle").length;
+      ok(!!el("plan-sum-export") && !el("plan-sum-export").disabled && !!el("plan-sum-import-bundle"),
+         "FR-139: the Plan Summary offers 'Export plan…' and 'Import plan bundle…'");
+      el("plan-sum-export").click();
+      await sleep(30);
+      ok(plCalls("export_plan_bundle").length === exBefore + 1 &&
+         /Exported 2 items/.test(el("plan-notice").textContent) && /not part of the bundle/.test(el("plan-notice").textContent),
+         "FR-139: export sends export_plan_bundle and the notice says presentations and media are not carried");
+      window.__bundleExportRejectOnce = true;
+      el("plan-sum-export").click();
+      await sleep(30);
+      ok(!!el("plan-notice").querySelector("p[role=alert]") && /couldn't be saved/.test(el("plan-notice").textContent),
+         "FR-139: a failed export is reported in the host's own words, as an alert");
+      var nilCard = planDeckCard({ kind: "deck", id: 0, label: "Nativity", status: "missing" });
+      ok(/not in this library/.test(nilCard.textContent) && !/deleted/.test(nilCard.textContent),
+         "FR-139: an imported link the library lacks (deck 0) reads 'not in this library', not 'deleted'");
+      var goneCard = planDeckCard({ kind: "deck", id: 987654, label: "Old deck", status: "missing" });
+      ok(/deleted from the library/.test(goneCard.textContent),
+         "FR-139 (control): a link to a deck this library really deleted still says so");
 
       // --- import: a run-sheet item list, typed per line ----------------------------------------
       openPlan(emptyLife({ publish: PUB_CLEAN }));
@@ -19187,12 +19284,34 @@ DRIVER = r"""
         ok(JSON.stringify(w3Last()) === JSON.stringify({cmd:"configure_timer", timer_id:2, time_up_message:"Wrap up now", time_up_behaviour:"count_over"}),
            "W3-20: Save sends configure_timer with the trimmed message and the chosen behaviour (got " + JSON.stringify(w3Last()) + ")");
 
-        // The selected timer's own TIME UP words drive the console readout.
+        // At zero the console readout shows what the STAGE shows for the timer's behaviour (the
+        // wire's time_up is true at zero for all three; selahcue-present `with_time_up`).
+        var w3T2 = function(){ return V.timers.filter(function(t){ return t.id === 2; })[0]; };
+        var w3Big = function(){ return el("timer-big"); };
+        var w3Val = function(){ return w3Row(2).querySelector(".timer-val"); };
+        V.timer = {remaining_secs:30, elapsed_secs:30, time_up:false, warn:false, running:true, total_secs:60};
+        w3T2().state = V.timer;
+        var w3Before = ["show_message","hold_at_zero","count_over"].every(function(b){
+          w3T2().time_up_behaviour = b; w3Render();
+          return w3Big().textContent === "0:30" && w3Val().textContent === "0:30";
+        });
+        ok(w3Before, "W3-21d: before zero every behaviour shows the plain countdown");
         V.timer = {remaining_secs:0, elapsed_secs:65, time_up:true, warn:false, running:true, total_secs:60};
-        V.timers.forEach(function(t){ if (t.id === 2) t.state = V.timer; });
+        w3T2().state = V.timer;
+        w3T2().time_up_behaviour = "show_message";
         w3Render();
-        ok(el("timer-big").textContent === "Wrap up now" && w3Row(2).querySelector(".timer-val").textContent === "Wrap up now",
-           "W3-21: at TIME UP the console readout and the row show the selected timer's own message");
+        ok(w3Big().textContent === "Wrap up now" && w3Val().textContent === "Wrap up now" &&
+           w3Big().classList.contains("up") && w3Val().classList.contains("up"),
+           "W3-21: Show message: at zero the console readout and the row show the timer's own message, in red");
+        w3T2().time_up_behaviour = "hold_at_zero";
+        w3Render();
+        ok(w3Big().textContent === "0:00" && w3Val().textContent === "0:00" &&
+           w3Big().classList.contains("warn") && !w3Big().classList.contains("up") && !w3Val().classList.contains("up"),
+           "W3-21b: Hold at 0:00: the readout and the row hold 0:00 in amber, no message, no TIME UP red (got '" + w3Big().textContent + "')");
+        w3T2().time_up_behaviour = "count_over";
+        w3Render();
+        ok(w3Big().textContent === "-0:05" && w3Val().textContent === "-0:05" && w3Big().classList.contains("up"),
+           "W3-21c: Count over: the readout and the row count over as -0:05, as the stage does (got '" + w3Big().textContent + "')");
 
         // Focus survives a poll that rebuilds the list (WCAG 2.4.3).
         w3Row(1).focus();
@@ -19212,8 +19331,29 @@ DRIVER = r"""
            "W3-25: Remove opens the pmConfirm alertdialog with Cancel focused");
         ok(/running/i.test(document.querySelector(".pm-confirm-back .pm-confirm-warn").textContent),
            "W3-26: removing a running timer warns that it is running");
+        var w3Body = function(){ return document.querySelector(".pm-confirm-back .pm-confirm-body").textContent; };
+        var w3Warn = function(){ var w = document.querySelector(".pm-confirm-back .pm-confirm-warn"); return w ? w.textContent : ""; };
+        ok(/“Sermon \(main\)” takes over the stage output/.test(w3Body()) && !/Sermon \(main\)/.test(w3Warn()),
+           "W3-26b: removing the selected timer names the idle timer that takes over the stage and the controls");
         document.querySelector(".pm-confirm-back .pm-btn-ghost").click();
         ok(!confirmOpen() && w3Calls().length === w3N && !!w3Row(2), "W3-27: Cancel removes nothing and sends nothing");
+        // A running successor is warned about; an idle timer is preferred over a running one.
+        V.timers[0].state = {remaining_secs:100, elapsed_secs:20, time_up:false, warn:false, running:true, total_secs:120};
+        w3Render();
+        el("timer-remove-2").click();
+        ok(/“Sermon \(main\)” is running/.test(w3Warn()),
+           "W3-26c: when the timer taking over is running, the confirm warns that its countdown will show");
+        document.querySelector(".pm-confirm-back .pm-btn-ghost").click();
+        V.timers.push({id:3, name:"Spare", time_up_message:"TIME UP", time_up_behaviour:"show_message", selected:false});
+        w3Render();
+        el("timer-remove-2").click();
+        ok(/“Spare” takes over/.test(w3Body()) && !/is running: its countdown/.test(w3Warn()),
+           "W3-26d: an idle timer takes over in preference to the first, running one (the host's rule)");
+        document.querySelector(".pm-confirm-back .pm-btn-ghost").click();
+        V.timers.pop();
+        delete V.timers[0].state;
+        w3Render();
+        ok(w3Calls().length === w3N, "W3-26e: none of those cancelled confirms sent anything");
         el("timer-remove-2").click();
         confirmModal();
         await settleMicro(function(){ return !w3Row(2); });
