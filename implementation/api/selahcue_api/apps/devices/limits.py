@@ -17,7 +17,7 @@ from datetime import datetime
 
 from django.db import DatabaseError, transaction
 
-from selahcue_api.apps.catalogue.org_plans import _select_org_plan
+from selahcue_api.apps.catalogue.org_plans import _staff_grant_plan
 from selahcue_api.apps.catalogue.services import plan_device_instances_for_issuance
 from selahcue_api.apps.license_keys.models import AppLicenseKey
 
@@ -26,13 +26,16 @@ logger = logging.getLogger(__name__)
 
 def _grant_device_instances(license_key: AppLicenseKey, at: datetime) -> int | None:
     """The winning plan GRANT's `device_instances` at `at`, or None when no grant wins or its
-    plan gives no usable seat number. Raises `DatabaseError`/`LookupError` on a failed read;
-    the savepoint keeps that failure from poisoning the caller's transaction."""
+    plan gives no usable seat number. Raises `DatabaseError` on a failed read; the savepoint
+    keeps that failure from poisoning the caller's transaction. Nothing else is caught
+    anywhere below: `_staff_grant_plan` never raises `LookupError` (an unseeded catalogue is a
+    None plan, not an exception; only `effective_plan` raises it, and nothing here calls that),
+    so `LookupError` and its subclasses `KeyError`/`IndexError` would be programming errors."""
     if at.utcoffset() is None:
         raise ValueError("An aware datetime is required")
     with transaction.atomic():
-        plan, source, _ends_at = _select_org_plan(license_key.customer_id, at)
-        if plan is None or source != "staff_grant":
+        plan = _staff_grant_plan(license_key.customer_id, at)
+        if plan is None:
             return None
         return plan_device_instances_for_issuance(plan)
 
@@ -55,15 +58,15 @@ def effective_device_limit(license_key: AppLicenseKey, at: datetime) -> int:
     would silently override it.
 
     A grant plan that gives no usable seat number (none declared, `unlimited`, switched off)
-    adds nothing. A failed catalogue read (`DatabaseError`, or `LookupError` from an unseeded
-    catalogue) also adds nothing: it is logged and the licence's own number stands. That fails
+    adds nothing. A failed catalogue read (`DatabaseError`) also adds nothing: it is logged
+    and the licence's own number stands. That fails
     toward the smaller, always-paid-for number, which is right where a credential or a seat is
     being GRANTED (activation, re-mint). Device authentication must not deny a live service
     over a catalogue fault (NFR-024), so it uses `effective_device_limit_or_none` instead.
     """
     try:
         grant_value = _grant_device_instances(license_key, at)
-    except (DatabaseError, LookupError):
+    except DatabaseError:
         _log_read_failure(license_key, "using its device_limit")
         return license_key.device_limit
     if grant_value is None:
@@ -76,7 +79,7 @@ def effective_device_limit_or_none(license_key: AppLicenseKey, at: datetime) -> 
     of falling back. For the device-auth check only, which then fails OPEN (NFR-024)."""
     try:
         grant_value = _grant_device_instances(license_key, at)
-    except (DatabaseError, LookupError):
+    except DatabaseError:
         _log_read_failure(license_key, "allowing the authenticated device")
         return None
     if grant_value is None:

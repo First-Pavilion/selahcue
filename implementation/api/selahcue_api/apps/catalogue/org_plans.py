@@ -3,14 +3,17 @@
 from datetime import datetime
 
 from django.db.models import OuterRef, Q, Subquery
+from django.db.models.functions import Coalesce, Trim, Upper
 
 from selahcue_api.apps.accounts.models import CustomerOrg
 from selahcue_api.apps.catalogue.base_plan import _base_plan_for_license
 from selahcue_api.apps.catalogue.contracts import EffectivePlan
 from selahcue_api.apps.catalogue.models import (
-    CatalogueRevision, GrantDimension, GrantValueType, OrgPlanGrant, Plan, PlanGrant,
+    CatalogueRevision, GrantDimension, GrantValueType, LicensePlanAssignment, OrgPlanGrant, Plan,
+    PlanGrant, PlanScopeAlias,
 )
-from selahcue_api.apps.license_keys.selection import find_eligible_org_license
+from selahcue_api.apps.license_keys.models import AppLicenseKey
+from selahcue_api.apps.license_keys.selection import ACTIVATABLE_KEY_STATUSES, find_eligible_org_license
 
 _STT_MINUTES = "cloud_transcript_minutes_per_week"
 _NOTES = "sermon_notes_per_week"
@@ -35,6 +38,57 @@ def _select_org_plan(org_id: int, at: datetime) -> tuple[Plan | None, str, datet
             ends_at = grant.ended_at
         return grant.plan, "staff_grant", ends_at
     return base, "license" if key and base and not base.is_fallback else "fallback", None
+
+
+def _staff_grant_plan(org_id: int, at: datetime) -> Plan | None:
+    """The plan of the staff grant that `_select_org_plan` would return, else None.
+
+    The device-auth path needs only this, and `_select_org_plan` costs it about five
+    statements. The same decision is made in ONE statement: the winning grant (same filter and
+    ordering) annotated with the base plan's rank, resolved exactly as `_select_org_plan` does
+    it (the org's eligible key, then its assignment, then the legacy scope alias, then the
+    fallback plan). A grant wins when there is no base plan or its rank is strictly higher.
+    `tests/test_device_auth_plan_read.py` pins the agreement over grant and no-grant cases.
+
+    A key scope that Python's `strip().upper()` and the SQL `TRIM(UPPER())` could read
+    differently (non-ASCII, or whitespace other than a plain space) defers to the full
+    selection rather than guess.
+    """
+    eligible = AppLicenseKey.objects.filter(
+        customer_id=OuterRef("org_id"), status__in=ACTIVATABLE_KEY_STATUSES,
+        starts_at__lte=at, expires_at__gt=at,
+    ).order_by("-expires_at", "-pk")
+    eligible_key_id = Subquery(eligible.values("pk")[:1])
+    eligible_scope = Subquery(eligible.values("feature_scope")[:1])
+    base_rank = Coalesce(
+        Subquery(
+            LicensePlanAssignment.objects.filter(license_key_id=OuterRef("eligible_key_id"))
+            .values("plan__rank")[:1]
+        ),
+        Subquery(
+            PlanScopeAlias.objects.filter(feature_scope=Upper(Trim(OuterRef("eligible_scope"))))
+            .values("plan__rank")[:1]
+        ),
+        Subquery(Plan.objects.filter(is_fallback=True).values("rank")[:1]),
+    )
+    grant = (
+        OrgPlanGrant.objects.select_related("plan")
+        .filter(org_id=org_id, starts_at__lte=at, ends_at__gt=at)
+        .filter(Q(ended_at__isnull=True) | Q(ended_at__gt=at))
+        .annotate(eligible_key_id=eligible_key_id, eligible_scope=eligible_scope)
+        .annotate(base_rank=base_rank)
+        .order_by("-plan__rank", "-starts_at", "-pk")
+        .first()
+    )
+    if grant is None:
+        return None
+    scope = grant.eligible_scope or ""
+    if not scope.isascii() or scope != scope.strip(" "):
+        plan, source, _ends_at = _select_org_plan(org_id, at)
+        return plan if plan is not None and source == "staff_grant" else None
+    if grant.base_rank is None or grant.plan.rank > grant.base_rank:
+        return grant.plan
+    return None
 
 
 def _quota_units(value: str | None, multiplier: int) -> int | None:
