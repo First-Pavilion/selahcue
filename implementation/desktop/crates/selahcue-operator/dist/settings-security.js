@@ -98,8 +98,45 @@
       });
   }
 
+  // CRASH REPORTS (17tnw2bme8h): OPT-IN, OFF BY DEFAULT (ADR-0011). The user's choice is read
+  // and written through the real crash_reports_status / set_crash_reports_enabled commands and
+  // persists; nothing is collected or sent until it is turned on. The host re-reads the choice
+  // before anything is sent, and turning it off deletes waiting reports. "not_in_build" (a
+  // development build, or a build with no reporting address) is said plainly: the switch still
+  // saves the choice, but nothing is sent either way.
+  var CRASH_NOTES = {
+    on: "On: if SelahCue crashes, a report is sent the next time it starts.",
+    off: "Off (the default): nothing is collected or sent. Turn on to help us fix crashes.",
+    not_in_build: "This build does not send crash reports (development build, or no reporting address). Your choice is still saved.",
+  };
+
+  function applyCrashStatus(st) {
+    var toggle = document.getElementById("sec-crash-toggle");
+    var note = document.getElementById("sec-crash-note");
+    var ok = st && typeof st.enabled === "boolean" && Object.prototype.hasOwnProperty.call(CRASH_NOTES, st.state);
+    if (toggle) {
+      toggle.checked = ok ? st.enabled : false;
+      toggle.disabled = !ok;
+    }
+    if (note) note.textContent = ok ? CRASH_NOTES[st.state] : "Couldn't read the crash-report setting.";
+  }
+
+  function loadCrashStatus() {
+    invoke("crash_reports_status").then(applyCrashStatus).catch(function () { applyCrashStatus(null); });
+  }
+
   window.settingsSecurityActivate = function () {
     loadSecurityStatus();
+    loadCrashStatus();
+    var crashToggle = document.getElementById("sec-crash-toggle");
+    if (crashToggle && !crashToggle.dataset.wired) {
+      crashToggle.dataset.wired = "1";
+      crashToggle.addEventListener("change", function () {
+        invoke("set_crash_reports_enabled", { enabled: crashToggle.checked })
+          .then(applyCrashStatus)
+          .catch(function () { loadCrashStatus(); });
+      });
+    }
     var wire = function (id, fn) {
       var b = document.getElementById(id);
       if (b && !b.dataset.wired) { b.dataset.wired = "1"; b.addEventListener("click", fn); }

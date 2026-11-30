@@ -34,7 +34,9 @@ Grounding: [DEC-004](docs/decisions/DECISION-LOG.md) (licensing/offline entitlem
 | `SELAHCUE_BETA_ENDS_AT` | no | no | `` (empty) | ISO-8601 instant when the beta grants end, **exclusive** (production: `2027-05-06T00:00:00+00:00`). Naive values are read as UTC. Empty or unparseable switches the beta off; no grant is created at or after this instant. |
 | `SELAHCUE_TRUSTED_PROXY_COUNT` | **prod behind a proxy: yes** | no | `0` | Number of **your own** proxies in front of Django, for the rate limiter's client-IP lookup (`X-Forwarded-For`). Too high is a limiter bypass, too low shares one bucket. See `docs/ops/DEPLOYMENT.md` §6b. |
 | `SELAHCUE_ENTITLEMENT_SIGNING_KEY` | **prod: yes** | **SECRET** | — (none, on purpose) | Ed25519 seed (32 bytes, base64) signing offline entitlement manifests (DEC-004). No default and no dev fallback: unset, `GET /v1/entitlements/manifest` fails rather than serving an unsigned manifest. See `docs/ops/DEPLOYMENT.md` §6a. |
-| `SENTRY_DSN` | no | **SECRET** | `` (empty) | Read into settings; nothing consumes it yet. Set in staging/prod only. |
+| `SENTRY_DSN` | no | **SECRET** | `` (empty) | Sentry error reporting (17tnw2bme8h). Empty = off: the SDK is never imported and nothing is sent. Personal data is scrubbed before sending. Set in staging/prod only. See `docs/ops/DEPLOYMENT.md` §6e. |
+| `SENTRY_ENVIRONMENT` | no | no | the `ENVIRONMENT` value | Sentry environment tag. |
+| `SENTRY_RELEASE` | no | no | `selahcue-api@<package version>` | Sentry release tag (for example the image tag or git sha). |
 | `FRONTEND_BASE_URL` | prod: yes | no | `http://localhost:2000` | Base URL of the web surface that hosts `/verify` and `/reset`; the transactional emails link to it. |
 
 

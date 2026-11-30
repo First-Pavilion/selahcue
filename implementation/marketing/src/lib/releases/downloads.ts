@@ -4,6 +4,8 @@ const architectures = ['x64', 'arm64'] as const
 const appSignatures = ['unsigned', 'ad_hoc', 'verified', 'not_applicable'] as const
 const packageSignatures = ['unsigned', 'verified'] as const
 const notarizations = ['not_notarized', 'verified', 'not_applicable'] as const
+/** Whether cloud AI was accepted for this release; `not_accepted` means it shipped switched off on the server. */
+const cloudAiStates = ['accepted', 'not_accepted'] as const
 const origin = 'https://selahcue-installers.sfo3.digitaloceanspaces.com'
 const maxBytes = 64 * 1024
 
@@ -12,6 +14,7 @@ export type ReleaseArchitecture = typeof architectures[number]
 export type AppSignature = typeof appSignatures[number]
 export type PackageSignature = typeof packageSignatures[number]
 export type Notarization = typeof notarizations[number]
+export type CloudAiState = typeof cloudAiStates[number]
 
 export interface ReleaseArtifact {
   target: ReleaseTarget
@@ -34,6 +37,7 @@ export type ReleaseManifest =
     release_id: string
     version: string
     source_commit: string
+    cloud_ai: CloudAiState
     artifacts: [ReleaseArtifact, ReleaseArtifact, ReleaseArtifact, ReleaseArtifact]
   }
 
@@ -143,7 +147,7 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
     return { schema_version: 1, status: 'unpublished', artifacts: [] }
   }
 
-  const root = record(value, [...keys, 'release_id', 'version', 'source_commit'])
+  const root = record(value, [...keys, 'release_id', 'version', 'source_commit', 'cloud_ai'])
   if (root.schema_version !== 1 || root.status !== 'published' ||
       !Array.isArray(root.artifacts) || root.artifacts.length !== targets.length) return invalid()
   const version = text(root.version)
@@ -164,7 +168,7 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest {
 
   const manifest: ReleaseManifest = {
     schema_version: 1, status: 'published', release_id: text(root.release_id),
-    version, source_commit: hex(root.source_commit, 40), artifacts,
+    version, source_commit: hex(root.source_commit, 40), cloud_ai: enumValue(root.cloud_ai, cloudAiStates), artifacts,
   }
   if (new TextEncoder().encode(JSON.stringify(manifest)).length > maxBytes) return invalid()
   return manifest

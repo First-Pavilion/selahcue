@@ -212,9 +212,9 @@ fn operator_webview_mirrors_the_canonical_keymap_and_pierces_modals() {
     // The behavioural half (B, Esc Esc, Enter, arrows in each dialog never reach Live) is
     // the headless gate's DLG-1..3 probes.
     let dialog_guard = "if (document.querySelector(\".pm-confirm-back\")) {\n          disarm();\n          return;\n        }";
-    let guard_at = html.find(dialog_guard).expect(
-        "the keymap's dialog guard (return on .pm-confirm-back, disarming Esc) is present",
-    );
+    let guard_at = html
+        .find(dialog_guard)
+        .expect("the keymap's dialog guard (return on .pm-confirm-back, disarming Esc) is present");
     let palette_at = html
         .find("if (window.__cmdPalette) window.__cmdPalette.open();")
         .expect("the ⌘K palette handler is present");

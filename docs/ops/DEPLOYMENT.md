@@ -13,11 +13,12 @@ obtain each one.
 
 | What | Needed for | Who supplies | State |
 |------|-----------|--------------|-------|
-| Apple Developer ID (6 secrets) | Future Developer ID signing and notarization | Owner | Waived for this release |
+| Apple Developer ID (6 secrets) | Future Developer ID signing and notarization | Owner | Waived for the public beta (DEC-022) |
 | macOS NDI SDK (`libndi.dylib`) | Mac NDI build dependency | Owner | Stage the licensed universal SDK locally |
 | Windows NDI runtime | NDI broadcast in the Windows build | — | **Self-provisioning in CI**; nothing to do |
 | Windows code-signing cert | Authenticode signing | Owner | Record the final package's observed signature status |
 | Django API env vars | Running the Platform API | Owner | Deployment-time |
+| Sentry DSNs (API runtime, desktop build) | Crash and error reporting (§6e) | Owner | Off until set |
 
 The translation publication workflow already references Actions secrets. Installer upload uses
 separate scoped credentials held by the release operator.
@@ -28,7 +29,7 @@ separate scoped credentials held by the release operator.
 
 ## 1. Apple Developer ID — macOS signing and notarization
 
-For the current release the owner waived Apple Developer ID and notarization. Inspect the final
+For the public beta the owner waived Apple Developer ID and notarization (DEC-022, 2026-11-30). Inspect the final
 package and disclose **ad-hoc signed application, unsigned DMG, no Apple Developer ID signature or notarization**.
 Record Gatekeeper behaviour and the native and Rosetta coverage.
 [macOS package inspection](../delivery/evidence/public-release-macos-20261114.md)
@@ -188,8 +189,8 @@ a build failure, so verify each value before setting it.
 ## 5. Windows code signing
 
 Record actual Authenticode status on the final NSIS package and the installed binaries.
-Test SmartScreen behaviour with a browser-downloaded package on clean Windows. An unsigned
-public package requires the owner's Windows signing decision and matching disclosure.
+Test SmartScreen behaviour with a browser-downloaded package on clean Windows. The public beta
+ships unsigned (owner decision DEC-022, 2026-11-30); disclose it on the download and support pages.
 [Windows package acceptance](../../DEPLOYMENT.md#final-packages)
 
 ---
@@ -232,7 +233,9 @@ Key names follow the **First Pavilion house convention** — the same ones yhara
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | empty | Exact `https://host[:port]` origins (no `*`, no path), only if the browser `Origin` differs from the forwarded `Host`. A bad entry refuses to boot. See §6c |
 | `MAIL_HOST` / `MAIL_PORT` / `MAIL_USERNAME` / `MAIL_PASSWORD` | mailhog on `:1025` in dev | **Required** to send email |
 | `DEFAULT_FROM_EMAIL` / `DEFAULT_EMAIL` | SelahCue defaults | Set to your verified sending domain |
-| `SENTRY_DSN` | empty | Read into settings, but nothing consumes it yet (no Sentry SDK is wired), so setting it changes nothing today. Intended for staging/prod only, never locally |
+| `SENTRY_DSN` | empty | Sentry error reporting. **Empty = off**: the SDK is never imported and nothing is sent. Set it in staging/prod only, never locally. Events are scrubbed of personal data before they leave the process; see §6e |
+| `SENTRY_ENVIRONMENT` | the `ENVIRONMENT` value | Sentry environment tag. Leave unset unless one `ENVIRONMENT` needs splitting. See §6e |
+| `SENTRY_RELEASE` | `selahcue-api@<package version>` | Sentry release tag; pass the image tag or git sha if you want releases per deploy. See §6e |
 | `SELAHCUE_CORS_ALLOWED_ORIGINS` | empty | Leave empty. It is read but **not enforced**: no CORS middleware is installed (the SPA is served same-origin), and `selahcue_accounts.W001` warns if it is set |
 | `SELAHCUE_TRUST_ACTOR_HEADERS` | follows `DEBUG` in dev; false elsewhere | **Startup refuses true outside exact `dev`, including staging and explicit opt-in.** See below |
 | `SELAHCUE_ENABLE_ADMIN_CATALOGUE` | false | **Keep false/unset in every shared deployment. Startup and the service refuse enablement outside exact `dev`.** The admin catalogue slice is mergeable before staff sign-in, but must remain disabled in production until that authenticator passes security review. This flag is not authentication. |
@@ -557,9 +560,9 @@ The cache connection therefore carries two timeouts, in seconds, both read from 
   concurrency. Development Compose uses Django's `manage.py runserver`.
 - **Alert on it.** Failing open is now quiet inside the app: the only in-app signal is one WARNING
   per worker per minute (`rate-limit store unavailable (TimeoutError)`, plus `limiter unavailable`
-  when a mail send is skipped). This repo configures no `LOGGING` and has no Sentry integration
-  wired (`SENTRY_DSN` is read into settings but nothing consumes it), so those lines reach only
-  whatever collects your process output: page on them there. It is also visible from outside:
+  when a mail send is skipped). This repo configures no `LOGGING`, and Sentry (§6e, when
+  `SENTRY_DSN` is set) turns WARNING lines into breadcrumbs on a later error, never into events
+  of their own, so those lines reach only whatever collects your process output: page on them there. It is also visible from outside:
   during an outage signup and native bootstrap login refuse admission, while fail-open
   routes can continue past their shared limits.
 - **The task broker has its own socket limits (17tnw2b2k4x).** The two broker timeout
@@ -815,6 +818,144 @@ it in the admin console, and activation never read it. Only then start the old i
 release), a column drop must be split into two releases: the first makes the column nullable (or
 gives it a database default) and stops reading it, the second drops it. Delaying the drop alone
 does not work, because of the `NOT NULL` point above.
+
+---
+
+## 6e. Error reporting (Sentry) — Platform API and desktop app
+
+ClickUp 17tnw2bme8h. Crash and error reporting goes to Sentry from two places: the Platform API
+(the `sentry-sdk` Python package) and the desktop app (a Rust panic hook plus the existing
+crash-loop journal, sent by the operator console). **Both are off unless a DSN is configured**,
+and both scrub personal data before anything leaves the machine. Performance tracing is off in
+both: errors and crashes only.
+
+**Desktop crash reporting is opt-in and off by default** (ADR-0011, Observability: off-device
+diagnostics are "opt-in only, default-off, disclosed"; threat model T19). Nothing is collected or
+sent from a church's computer until someone turns **Send crash reports** on in Settings →
+Security, and that choice is saved. The API side is server-side operational monitoring of our own
+service, gated only by the DSN; ADR-0011 is scoped to the desktop app's Rust core and does not
+address server-side error monitoring.
+
+### Settings
+
+| Where | Setting | Default | Effect |
+|-------|---------|---------|--------|
+| API runtime env | `SENTRY_DSN` | empty | Empty = off: `sentry_sdk` is never imported, no client, no network. Set in staging/prod only. |
+| API runtime env | `SENTRY_ENVIRONMENT` | the `ENVIRONMENT` value | Environment tag on every API event. |
+| API runtime env | `SENTRY_RELEASE` | `selahcue-api@<package version>` | Release tag on every API event. |
+| Desktop **build** env | `SELAHCUE_SENTRY_DSN` | unset | Baked into the operator at compile time (`option_env!`). Unset = the build can never send. Debug builds never send even when it is set. |
+| Desktop operator settings | **Send crash reports** (Settings → Security) | **Off** (opt-in, ADR-0011) | The user's opt-in; the choice is saved. Until it is on, nothing is collected or sent. Read again before every send; turning it off also deletes reports waiting to be sent. |
+
+Production Compose (`implementation/docker-compose.prod.yml`) passes the three API variables
+through `x-api-env`, each defaulting to empty. The DSN is a project key, not a password, but
+treat it as a secret anyway (anyone holding it can file events into the project), and never
+commit one. The desktop release pipeline does not set `SELAHCUE_SENTRY_DSN` yet: until it does,
+shipped desktop builds send nothing.
+
+**Sentry project settings to turn on** (defence in depth, owner action): *Prevent Storing of IP
+Addresses*, *Data Scrubber* and *Use Default Scrubbers* on both projects, and pick the data region
+(EU or US) deliberately: it decides where reports are stored for the privacy policy.
+
+### What crash reports contain
+
+This is the list the privacy policy cites (`docs/legal/PRIVACY-POLICY-PLATFORM-DRAFT.md` §3.12).
+The code that enforces it is `implementation/api/selahcue_api/error_reporting.py` (API) and
+`implementation/desktop/crates/selahcue-crash/src/lib.rs` (desktop); change all three together.
+
+Both scrubbers work by rule on text a program wrote, so they are **designed to remove** personal
+data, not guaranteed to: an error message can still carry a fragment of the text the program was
+handling when it failed (for example a word from a file name or a slide that matched no rule).
+
+**Platform API error reports contain:** the error type and message; the stack trace (for each
+frame: the function, module, file path inside the server image, line number, and a few source
+lines around it, for our own server code and for the open-source libraries it uses); the HTTP
+method and the URL path **without** its query string; the `Accept`, `Content-Length`,
+`Content-Type` and `Host` request headers; the environment and release tags; the server runtime
+(Python and Django versions, operating system). Messages from the request's earlier log lines and
+HTTP calls may ride along as breadcrumbs, scrubbed the same way.
+
+**Removed before sending (API):** the signed-in user (id, email, username), the client IP address,
+request bodies (passwords, sermon text, anything posted), cookies and session tokens, the
+`Authorization` header and every other request header not listed above (including
+`X-Forwarded-For`, `User-Agent` and the `X-SelahCue-*` headers), URL query strings and fragments
+(reset and verification tokens), the server host name, local variables in stack frames,
+background-task arguments and command-line arguments. In any text that remains (an error message,
+a log line, a breadcrumb), these are replaced by a marker: anything after a `?` that is attached to
+the word before it (`?[Filtered]`), a bare `name=value&name=value` string and a single
+`token=`/`password=`/`key=`-style value (`[Filtered]`), email addresses (`[email]`), and IPv4 and
+IPv6 addresses (`[ip]`).
+
+**Desktop crash reports contain only:** what kind of crash it was (a panic, or a crash loop of N
+unstable launches in a minute); which process crashed (operator console or output window); the
+scrubbed panic message, shortened to 512 characters; the stack, as function names and, where the
+build carries debug information, the source **file name** (never its folder) and line number; the
+operating system family (`windows`, `macos`, `linux`) and CPU architecture; the app version; the
+time of the crash.
+
+**Removed from a desktop panic message before it is even written to disk:** double-quoted text and
+backticked text (how Rust prints a string value, so a song line, verse, plan item or transcript in
+an error is removed whole; std's own backticked code names such as `` `Result::unwrap()` `` are
+kept), file and folder paths including ones with spaces (from the start of the path to the end of
+the line or the next `)`, `,` or `;`; a Rust source location keeps only its file name and line), the
+user's home folder, user name and computer name (ignoring case, including non-ASCII names; the
+computer name is read from the operating system), email addresses, `Bearer` tokens, IPv4 and IPv6
+addresses with or without a port, and long lists of numbers (a byte dump, which is text in
+disguise).
+
+**Never added to a desktop report:** file contents, the user's account or licence details, and any
+install or device identifier: the only per-install id the app has is the licensing fingerprint,
+which is linked to the church account, so it is deliberately not sent. Sentry sees the network
+address the report is sent from; the projects must have *Prevent Storing of IP Addresses* on.
+
+**When desktop reports are collected and sent: only after the user opts in.** Crash reports are
+off by default. With no choice made, or after turning them off, a crash captures and writes
+nothing and nothing is sent. After the user turns **Send crash reports** on in Settings → Security
+(the choice is saved), a crash is written to a small local folder (`crash-reports` in the app data
+directory; at most 8 reports of at most 32 KiB each, extra ones are dropped) and sent the next time
+the operator console starts, only if the build has a DSN, is a release build, and the user is still
+opted in at that moment, and at most 5 a day (counted in `crash-reports-sent` next to the consent
+file; reports over the limit are dropped). Turning **Send crash reports** off deletes any waiting
+reports.
+
+**Known limits** (accepted for the beta): a report is deleted from disk as it is picked up for
+sending, and a failed send is not retried, so a crash during a network outage is lost. The
+desktop envelope is posted with `Content-Type: application/json` (the shared HTTPS client has no
+other content type); Sentry's envelope endpoint is expected to accept it, which the staging check
+below confirms. Scrubbing is by rule, as said above.
+
+### Verify on staging
+
+1. Set `SENTRY_DSN` to the staging project's DSN (and `ENVIRONMENT=staging`) in Coolify, and
+   redeploy. This prints `True`:
+
+   ```sh
+   docker compose exec api python -c "import django; django.setup(); from django.conf import settings; print(settings.SENTRY_ENABLED)"
+   ```
+
+2. Trigger a test event without involving a user. The message is fixed; the API's test suite
+   checks that it scrubs to the result in step 3 (`tests/test_error_reporting.py`):
+
+   ```sh
+   docker compose exec api python -c "import django; django.setup(); import sentry_sdk; sentry_sdk.capture_message('staging sentry check reset?token=abc for a@b.example from 203.0.113.9'); sentry_sdk.flush()"
+   ```
+
+3. In Sentry, open the event: environment `staging`, release `selahcue-api@...`, and the message
+   reads exactly:
+
+   ```text
+   staging sentry check reset?[Filtered] for [email] from [ip]
+   ```
+
+   If any of the three values appears unscrubbed, unset `SENTRY_DSN` and redeploy before
+   investigating.
+4. Unset `SENTRY_DSN`, redeploy, and confirm step 1 prints `False`.
+
+Desktop: build the operator in release mode with `SELAHCUE_SENTRY_DSN` set to the staging
+project. Launch it once and confirm **Send crash reports** in Settings → Security is off; force a
+panic in a scratch build and confirm nothing arrives. Turn **Send crash reports** on, force a
+panic, relaunch, and check that the event arrives (this also confirms Sentry accepts the
+`application/json` envelope) with no path, user name, computer name or quoted text in it. Then turn
+**Send crash reports** off, repeat, and confirm nothing arrives.
 
 ---
 

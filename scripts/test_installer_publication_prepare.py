@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from _installer_publication_fixtures import ReleaseFixture, VERSION_PATH, completed_receipts, digest
+from _installer_publication_fixtures import (
+    CLOUD_GATES, CLOUD_OFF_GATE, GATES, ReleaseFixture, VERSION_PATH, completed_receipts, digest,
+)
 
 
 from installer_publication import prepare as prepare_module
@@ -65,6 +67,76 @@ class PrepareTests(unittest.TestCase):
     def reject_prepared_fixture(self, fixture):
         fixture.save()
         self.reject(fixture)
+
+    def reject_with(self, fixture, reason):
+        fixture.save()
+        with self.assertRaisesRegex(PublicationError, reason) as failure:
+            self.prepare(fixture)
+        self.assertEqual(failure.exception.exit_code, 2)
+        self.assertFalse((fixture.output / "prepare-receipt.json").exists())
+
+    def test_cloud_off_declaration_prepares_without_the_cloud_gates(self):
+        fixture = self.fixture()
+        fixture.cloud_off()
+        prepared = self.prepare(fixture)
+        self.assertEqual(prepared.acceptance.cloud_ai, "server_disabled")
+        ids = [gate.id for gate in prepared.acceptance.gates]
+        self.assertFalse(set(ids) & set(CLOUD_GATES))
+        self.assertEqual(set(ids), (set(GATES) - set(CLOUD_GATES)) | {CLOUD_OFF_GATE})
+        self.assertEqual(load_prepared_release(fixture.output).acceptance.cloud_ai, "server_disabled")
+
+    def test_cloud_claim_still_requires_every_cloud_gate(self):
+        requires = "differ from those its cloud AI state requires"
+        for omitted in (*CLOUD_GATES, CLOUD_GATES):
+            with self.subTest(omitted=omitted):
+                fixture = self.fixture()
+                dropped = {omitted} if isinstance(omitted, str) else set(omitted)
+                fixture.acceptance["gates"] = [g for g in fixture.acceptance["gates"] if g["id"] not in dropped]
+                self.assertEqual(fixture.acceptance["cloud_ai"], "accepted")
+                self.reject_with(fixture, requires)
+        # The server-disabled evidence cannot stand in for cloud acceptance under an "accepted" claim.
+        fixture = self.fixture()
+        fixture.cloud_off()
+        fixture.acceptance["cloud_ai"] = "accepted"
+        self.reject_with(fixture, "declared accepted but a server-disabled gate is present")
+        fixture = self.fixture()
+        fixture.acceptance["gates"].append({"id": CLOUD_OFF_GATE, "evidence": fixture.leaf(CLOUD_OFF_GATE)})
+        self.reject_with(fixture, "declared accepted but a server-disabled gate is present")
+
+    def test_ambiguous_cloud_declaration_is_refused(self):
+        for cloud_gate in CLOUD_GATES:
+            with self.subTest(partial_cloud_evidence=cloud_gate):
+                fixture = self.fixture()
+                fixture.cloud_off()
+                fixture.acceptance["gates"].append({"id": cloud_gate, "evidence": fixture.leaf(cloud_gate)})
+                self.reject_with(fixture, "declared server-disabled but cloud gate evidence is present")
+        for value in ("disabled", "off", "not_accepted", "Server_Disabled", "", True, False, None, ["server_disabled"]):
+            with self.subTest(value=value):
+                fixture = self.fixture()
+                fixture.cloud_off()
+                fixture.acceptance["cloud_ai"] = value
+                self.reject_with(fixture, "Unsupported enumerated field")
+        fixture = self.fixture()
+        del fixture.acceptance["cloud_ai"]
+        self.reject_with(fixture, "Invalid Acceptance field set")
+        # An "off" claim without the retained server-switch evidence is not a declaration either.
+        fixture = self.fixture()
+        fixture.cloud_off()
+        fixture.acceptance["gates"] = [g for g in fixture.acceptance["gates"] if g["id"] != CLOUD_OFF_GATE]
+        self.reject_with(fixture, "differ from those its cloud AI state requires")
+
+    def test_cloud_off_does_not_relax_any_non_cloud_gate(self):
+        for omitted in sorted(set(GATES) - set(CLOUD_GATES)):
+            with self.subTest(omitted=omitted):
+                fixture = self.fixture()
+                fixture.cloud_off()
+                fixture.acceptance["gates"] = [g for g in fixture.acceptance["gates"] if g["id"] != omitted]
+                self.reject_with(fixture, "differ from those its cloud AI state requires")
+        # Nor any inspection contract: the macOS signing observations stay exactly as strict.
+        fixture = self.fixture()
+        fixture.cloud_off()
+        fixture.inspections["universalMac"]["notarization"] = "not_applicable"
+        self.reject_with(fixture, "Invalid macOS signature observations")
 
     def test_source_profile_version_key_and_artifact_identity_must_agree(self):
         cases = (

@@ -72,6 +72,12 @@ x-api-env: &api-env
   DEFAULT_EMAIL: ${DEFAULT_EMAIL:-info@firstpavitech.com}
   SELAHCUE_PILOT_REGISTRATION_ENABLED: "0"
   SELAHCUE_PILOT_GRANT_ENABLED: "0"
+  # Sentry error reporting (17tnw2bme8h). Empty DSN = off: the SDK is never imported and nothing
+  # is sent. SENTRY_ENVIRONMENT empty = the ENVIRONMENT value; SENTRY_RELEASE empty =
+  # selahcue-api@<package version>. What a report contains: docs/ops/DEPLOYMENT.md section 6e.
+  SENTRY_DSN: ${SENTRY_DSN:-}
+  SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-}
+  SENTRY_RELEASE: ${SENTRY_RELEASE:-}
 
 # Shared by every process that runs the API image: web, worker, beat, migrate.
 x-api-common: &api-common
