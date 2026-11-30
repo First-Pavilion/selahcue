@@ -126,7 +126,8 @@ The first dry run found a harness bug. A relative checkpoint path produced relat
 | **Harness PID** | 23524 (`python3 -u soak.py`), under `xvfb-run` PID 23508 |
 | **Checkpoint** | `/home/user/soak-w8/soak-12h-20261130.jsonl` |
 | **Report on completion** | `soak-12h-20261130-report.json` and `.txt` beside it |
-| **Health at about 15 min** | See the pull request and the ticket comment. This record is updated with the final report when the run ends. |
+| **Health at 15.5 min** (19:10 UTC) | Healthy. Harness, Xvfb, operator (PID 23525) and output (PID 23568) all running, with no process lost.<br>930 s span, 32 samples, 96 steps, 0 step errors.<br>121 output checks (115 content), 0 unintended blanks, 0 blackout failures, 3 of 3 detector controls.<br>Private memory: operator 68.1 → 71.3 MiB; output 291.6 → 375.8 MiB (flat at 368 MiB from minute 5.5 to minute 13, then one 8 MiB step to 376 MiB); total 378.1 → 820.3 MiB, mostly WebKitWebProcess starting.<br>fds: output 36, operator 49. Threads: output 41, operator 27. |
+| **Final result** | Not yet available. This record is updated with the final report when the run ends. |
 
 Check progress with `python3 /home/user/soak-w8/soak.py --summarize /home/user/soak-w8/soak-12h-20261130.jsonl`. It exits 3 while the run is incomplete.
 
