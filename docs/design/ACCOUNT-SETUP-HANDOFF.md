@@ -21,7 +21,21 @@ The Account setup experience is how a church **activates a desktop install again
 
 ## 2. Method & placement
 
-Two entry points, two chrome treatments:
+> **AMENDED (2026-11-29, owner decision, ClickUp `17tnw2bm4bd`) — the setup card is a DIALOG.** This overrides the
+> chrome treatment of A0–A8 below for the shipped operator. On first run **and** when "Set up this device" is
+> pressed in Settings › Account, the same card (every state: chooser, sign-in, enrollment, pending, policy, licence,
+> offline, attention) opens as a modal dialog in the console's one dialog pattern (COMPONENT-SPECS §1.2): a dimmed
+> scrim that stops 56px above the bottom so BLACKOUT / CLEAR ALL stay visible and clickable, `role="dialog"`
+> `aria-modal`, labelled by the visible state's heading, focus trapped inside and returned to the control that
+> opened it, and the shared × in the top-right corner (the "Works offline" pill sits to its left). Esc and the ×
+> do exactly what the card's own dismiss button says ("Skip — set up later", "Continue offline" or "Back to
+> Account"); the backdrop does nothing, so a half-typed sign-in is never lost. While it is open the plain live keys
+> (B, Esc Esc, Enter, arrows) no longer reach Live from a focused card button, as they used to; only the
+> Ctrl/Cmd+Shift emergency chords pierce (UX-CANONICAL §3). Card content, copy, the 560px width (the shared `md`
+> size), the 46px fields and the states are unchanged; the card radius is the shared 14px. The in-Settings
+> Account page itself (A8–A10: status, plan, licence facts) is still a page, not a dialog.
+
+Two entry points, two chrome treatments (as designed; see the amendment above for what ships):
 
 - **First-run activation (A0–A7)** — a **focused full-screen** frame (top bar with wordmark + a persistent "Works offline" pill, deep-ink base, one centred card). A fresh install has no account yet, so activation is a distinct entry shown before the operator console when there is no cached entitlement. The "Works offline" pill in the bar is a standing honesty cue.
 - **In-Settings Account page (A8–A10)** — clones the **Settings shell chrome from `338:124`** (top bar, left sidebar, deep-ink base) pixel-for-pixel, adds an **Account** item to the sidebar, and rebuilds the content column. This is where the account/device/entitlement relationship lives after activation; **Providers & Privacy links here**.
