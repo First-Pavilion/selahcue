@@ -158,7 +158,7 @@ def _cloud_ai_switched_on_for_existing_suites(request):
     marker = request.node.get_closest_marker("django_db")
     if marker is None or request.node.get_closest_marker("cloud_ai_switch_default") is not None:
         return
-    from django.db import ProgrammingError, connection, transaction
+    from django.db import DatabaseError, connection, transaction
     from django.utils import timezone
 
     from selahcue_api.apps.usage.models import CloudAiGlobalSwitch
@@ -169,7 +169,7 @@ def _cloud_ai_switched_on_for_existing_suites(request):
                 "enabled": True, "changed_at": timezone.now(), "changed_by_actor_id": "pytest",
                 "reason": "test suite default",
             })
-    except ProgrammingError:
+    except DatabaseError:  # ProgrammingError on PostgreSQL, OperationalError on SQLite
         # Only legitimate when a migration test has rolled the schema back below
         # `selahcue_usage` (test_migration_remove_org_device_limit.py does): there is no switch
         # table, and no reservation code can run against that schema either.
