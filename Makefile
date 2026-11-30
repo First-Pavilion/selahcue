@@ -189,7 +189,9 @@ SPACE := $(EMPTY) $(EMPTY)
 COMMA := ,
 # `auto-update` (FR-155, 86ak0qmza) is listed for the same reason: it is a Cargo default of
 # selahcue-operator, tagged REQUIRED, and the dry-run scan only sees explicit tokens.
-OP_FEATURES ?= $(subst $(SPACE),$(COMMA),$(strip read-encrypted-transcripts native-account auto-update $(STT_FEATURES) $(AI_FEATURES)))
+# `crash-reports` (17tnw2bme8h) likewise: a REQUIRED Cargo default. A dev build never sends (no
+# baked DSN, and debug builds are refused by selahcue_crash::send_gate), so listing it is safe.
+OP_FEATURES ?= $(subst $(SPACE),$(COMMA),$(strip read-encrypted-transcripts native-account auto-update crash-reports $(STT_FEATURES) $(AI_FEATURES)))
 OPRUN       := $(if $(strip $(OP_FEATURES)),--features $(strip $(OP_FEATURES)),)
 # Word-list view of the FINAL feature set (whether auto-computed above or supplied directly via
 # OP_FEATURES=...) — this, not STT_FEATURES/AI_FEATURES, is what stt-preflight, release-ai-guard

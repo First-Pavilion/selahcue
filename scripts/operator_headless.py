@@ -2213,6 +2213,10 @@ EXPECTED_MIN_CHECKS = 3292
 # address, the no-restart pickup once NDI's runtime is installed, and review round 1's focus
 # retention, waiting/confirmation states and untrusted/unsupported copy.
 EXPECTED_MIN_CHECKS = 3309
+# 3309 -> 3314 (17tnw2bme8h): measured, 0 new FAIL. +5: Settings/Security's crash-report switch
+# reads the real status command, defaults on, sends the opt-out, reads off after it, and says so
+# plainly in a build that cannot send.
+EXPECTED_MIN_CHECKS = 3314
 
 
 def find_chrome():
@@ -3404,6 +3408,14 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
     // fallback) is what every unset-state test actually exercises. A driver test can set
     // window.__securityStatus to "not_encrypted"/"no_store_yet"/"unavailable" to exercise those.
     if (cmd === "security_status") return Promise.resolve({state: window.__securityStatus || "encrypted"});
+    // Crash reports opt-out (17tnw2bme8h). The mock keeps the saved choice in
+    // window.__crashEnabled (default on) and reports the build as able to send unless a test sets
+    // window.__crashInBuild = false, mirroring crash_reporting::status_for.
+    if (cmd === "crash_reports_status" || cmd === "set_crash_reports_enabled") {
+      if (cmd === "set_crash_reports_enabled") window.__crashEnabled = !!(args && args.enabled);
+      var crashOn = window.__crashEnabled !== false, crashBuild = window.__crashInBuild !== false;
+      return Promise.resolve({enabled: crashOn, in_build: crashBuild, state: !crashBuild ? "not_in_build" : (crashOn ? "on" : "off")});
+    }
     if (cmd === "render_console") return Promise.resolve(
       window.__renderAvailable
         ? {available:true,
@@ -18589,6 +18601,28 @@ DRIVER = r"""
         ok(!/\bON\b/.test(el("sec-atrest-badge").textContent),
            "Settings/Security (control): the warning state never also reads as ON");
         window.__securityStatus = null; // restore the default "encrypted" mock for later checks
+
+        // Crash reports (17tnw2bme8h): the switch reads the REAL status command, defaults to on,
+        // and writes the user's opt-out through set_crash_reports_enabled.
+        ok(window.__calls.some(function(c){ return c.cmd === "crash_reports_status"; }),
+           "Settings/Security: the crash-report switch is read from the real crash_reports_status() command");
+        ok(el("sec-crash-toggle").checked && !el("sec-crash-toggle").disabled && /^On:/.test(el("sec-crash-note").textContent),
+           "Settings/Security: crash reports default to ON in a build that can send, and say so");
+        el("sec-crash-toggle").checked = false;
+        el("sec-crash-toggle").dispatchEvent(new Event("change"));
+        await sleep(20);
+        ok(window.__calls.some(function(c){ return c.cmd === "set_crash_reports_enabled" && c.args && c.args.enabled === false; }),
+           "Settings/Security: turning the switch off sends the opt-out to the host (set_crash_reports_enabled {enabled:false})");
+        ok(!el("sec-crash-toggle").checked && /^Off:/.test(el("sec-crash-note").textContent),
+           "Settings/Security: after opting out the switch reads off and says nothing is sent");
+        window.__crashInBuild = false;
+        setSettingsPage("outputs");
+        setSettingsPage("security");
+        await sleep(20);
+        ok(/does not send crash reports/.test(el("sec-crash-note").textContent),
+           "Settings/Security: a build that cannot send says so plainly instead of claiming reports are on");
+        window.__crashInBuild = null;
+        window.__crashEnabled = null;
         setSettingsPage("outputs");
         setSettingsPage("security");
         await sleep(20);

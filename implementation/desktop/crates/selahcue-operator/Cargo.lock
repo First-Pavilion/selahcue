@@ -4232,6 +4232,14 @@ name = "selahcue-core"
 version = "0.1.0"
 
 [[package]]
+name = "selahcue-crash"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "selahcue-data"
 version = "0.1.0"
 dependencies = [
@@ -4327,6 +4335,7 @@ dependencies = [
  "selahcue-app",
  "selahcue-cloud",
  "selahcue-core",
+ "selahcue-crash",
  "selahcue-data",
  "selahcue-import",
  "selahcue-lan",

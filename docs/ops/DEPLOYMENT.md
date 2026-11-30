@@ -18,6 +18,7 @@ obtain each one.
 | Windows NDI runtime | NDI broadcast in the Windows build | — | **Self-provisioning in CI**; nothing to do |
 | Windows code-signing cert | Authenticode signing | Owner | Record the final package's observed signature status |
 | Django API env vars | Running the Platform API | Owner | Deployment-time |
+| Sentry DSNs (API runtime, desktop build) | Crash and error reporting (§6e) | Owner | Off until set |
 
 The translation publication workflow already references Actions secrets. Installer upload uses
 separate scoped credentials held by the release operator.
@@ -232,7 +233,9 @@ Key names follow the **First Pavilion house convention** — the same ones yhara
 | `DJANGO_CSRF_TRUSTED_ORIGINS` | empty | Exact `https://host[:port]` origins (no `*`, no path), only if the browser `Origin` differs from the forwarded `Host`. A bad entry refuses to boot. See §6c |
 | `MAIL_HOST` / `MAIL_PORT` / `MAIL_USERNAME` / `MAIL_PASSWORD` | mailhog on `:1025` in dev | **Required** to send email |
 | `DEFAULT_FROM_EMAIL` / `DEFAULT_EMAIL` | SelahCue defaults | Set to your verified sending domain |
-| `SENTRY_DSN` | empty | Read into settings, but nothing consumes it yet (no Sentry SDK is wired), so setting it changes nothing today. Intended for staging/prod only, never locally |
+| `SENTRY_DSN` | empty | Sentry error reporting. **Empty = off**: the SDK is never imported and nothing is sent. Set it in staging/prod only, never locally. Events are scrubbed of personal data before they leave the process; see §6e |
+| `SENTRY_ENVIRONMENT` | the `ENVIRONMENT` value | Sentry environment tag. Leave unset unless one `ENVIRONMENT` needs splitting. See §6e |
+| `SENTRY_RELEASE` | `selahcue-api@<package version>` | Sentry release tag; pass the image tag or git sha if you want releases per deploy. See §6e |
 | `SELAHCUE_CORS_ALLOWED_ORIGINS` | empty | Leave empty. It is read but **not enforced**: no CORS middleware is installed (the SPA is served same-origin), and `selahcue_accounts.W001` warns if it is set |
 | `SELAHCUE_TRUST_ACTOR_HEADERS` | follows `DEBUG` in dev; false elsewhere | **Startup refuses true outside exact `dev`, including staging and explicit opt-in.** See below |
 | `SELAHCUE_ENABLE_ADMIN_CATALOGUE` | false | **Keep false/unset in every shared deployment. Startup and the service refuse enablement outside exact `dev`.** The admin catalogue slice is mergeable before staff sign-in, but must remain disabled in production until that authenticator passes security review. This flag is not authentication. |
@@ -557,9 +560,9 @@ The cache connection therefore carries two timeouts, in seconds, both read from 
   concurrency. Development Compose uses Django's `manage.py runserver`.
 - **Alert on it.** Failing open is now quiet inside the app: the only in-app signal is one WARNING
   per worker per minute (`rate-limit store unavailable (TimeoutError)`, plus `limiter unavailable`
-  when a mail send is skipped). This repo configures no `LOGGING` and has no Sentry integration
-  wired (`SENTRY_DSN` is read into settings but nothing consumes it), so those lines reach only
-  whatever collects your process output: page on them there. It is also visible from outside:
+  when a mail send is skipped). This repo configures no `LOGGING`, and Sentry (§6e, when
+  `SENTRY_DSN` is set) turns WARNING lines into breadcrumbs on a later error, never into events
+  of their own, so those lines reach only whatever collects your process output: page on them there. It is also visible from outside:
   during an outage signup and native bootstrap login refuse admission, while fail-open
   routes can continue past their shared limits.
 - **The task broker has its own socket limits (17tnw2b2k4x).** The two broker timeout
@@ -815,6 +818,98 @@ it in the admin console, and activation never read it. Only then start the old i
 release), a column drop must be split into two releases: the first makes the column nullable (or
 gives it a database default) and stops reading it, the second drops it. Delaying the drop alone
 does not work, because of the `NOT NULL` point above.
+
+---
+
+## 6e. Error reporting (Sentry) — Platform API and desktop app
+
+ClickUp 17tnw2bme8h. Crash and error reporting goes to Sentry from two places: the Platform API
+(the `sentry-sdk` Python package) and the desktop app (a Rust panic hook plus the existing
+crash-loop journal, sent by the operator console). **Both are off unless a DSN is configured**,
+and both scrub personal data before anything leaves the machine. Performance tracing is off in
+both: errors and crashes only.
+
+### Settings
+
+| Where | Setting | Default | Effect |
+|-------|---------|---------|--------|
+| API runtime env | `SENTRY_DSN` | empty | Empty = off: `sentry_sdk` is never imported, no client, no network. Set in staging/prod only. |
+| API runtime env | `SENTRY_ENVIRONMENT` | the `ENVIRONMENT` value | Environment tag on every API event. |
+| API runtime env | `SENTRY_RELEASE` | `selahcue-api@<package version>` | Release tag on every API event. |
+| Desktop **build** env | `SELAHCUE_SENTRY_DSN` | unset | Baked into the operator at compile time (`option_env!`). Unset = the build can never send. Debug builds never send even when it is set. |
+| Desktop operator settings | Settings → Security → Crash reports | **On** in a release build that has a DSN | The user's opt-out. Read before every send; turning it off also deletes reports waiting to be sent. |
+
+Production Compose (`implementation/docker-compose.prod.yml`) passes the three API variables
+through `x-api-env`, each defaulting to empty. The DSN is a project key, not a password, but
+treat it as a secret anyway (anyone holding it can file events into the project), and never
+commit one. The desktop release pipeline does not set `SELAHCUE_SENTRY_DSN` yet: until it does,
+shipped desktop builds send nothing.
+
+**Sentry project settings to turn on** (defence in depth, owner action): *Prevent Storing of IP
+Addresses*, *Data Scrubber* and *Use Default Scrubbers* on both projects, and pick the data region
+(EU or US) deliberately: it decides where reports are stored for the privacy policy.
+
+### What crash reports contain
+
+This is the list the privacy policy cites. The code that enforces it is
+`implementation/api/selahcue_api/error_reporting.py` (API) and
+`implementation/desktop/crates/selahcue-crash/src/lib.rs` (desktop); change them together.
+
+**Platform API error reports contain:** the error type and message; the stack trace (function
+names, file names, line numbers, and the source lines around each frame of our own server code);
+the HTTP method and the URL path **without** its query string; the `Accept`, `Content-Length`,
+`Content-Type` and `Host` request headers; the environment and release tags; the server runtime
+(Python and Django versions, operating system). Messages from the request's earlier log lines
+may ride along as breadcrumbs, scrubbed the same way.
+
+**Removed before sending (API):** the signed-in user (id, email, username), the client IP address,
+request bodies (passwords, sermon text, anything posted), cookies and session tokens, the
+`Authorization` header and every other request header not listed above (including
+`X-Forwarded-For`, `User-Agent` and the `X-SelahCue-*` headers), URL query strings (reset and
+verification tokens), the server host name, local variables in stack frames, and background-task
+arguments. Any email address, IPv4 address or URL query string that still appears inside an error
+message, log line or breadcrumb is replaced with `[email]`, `[ip]` or `?[Filtered]`.
+
+**Desktop crash reports contain only:** what kind of crash it was (a panic, or a crash loop of N
+unstable launches in a minute); which process crashed (operator console or output window); the
+panic message, shortened to 512 characters, with every quoted value, file path, email address,
+user name and computer name replaced by a marker; the stack (function names, and for our own code
+the source file name and line number); the operating system family (`windows`, `macos`,
+`linux`) and CPU architecture; the app version; the time of the crash.
+
+**Never in a desktop report:** song lyrics, scripture text, service plans, transcripts, sermon
+notes, file contents or file paths, the user's home folder, user name or computer name, account or
+licence details, IP addresses chosen by us (Sentry sees the connecting address unless *Prevent
+Storing of IP Addresses* is on), and no install or device identifier: the only per-install id the
+app has is the licensing fingerprint, which is linked to the church account, so it is deliberately
+not sent. Panic messages are scrubbed by rule (quoted text is removed wholesale), because a
+panic message is free text the program wrote and cannot be checked field by field.
+
+**When desktop reports are sent:** a crash is written to a small local folder (`crash-reports` in
+the app data directory; at most 8 reports of at most 32 KiB each, extra ones are dropped) and sent
+the next time the operator console starts, and only then if the build has a DSN, is a release
+build, and the user has not turned crash reports off. A report is deleted from disk as it is
+picked up for sending; if sending fails it is not retried. Turning crash reports off deletes any
+waiting reports.
+
+### Verify on staging
+
+1. Set `SENTRY_DSN` to the staging project's DSN (and `ENVIRONMENT=staging`) in Coolify, and
+   redeploy. `docker compose exec api python -c "import django; django.setup(); from django.conf
+   import settings; print(settings.SENTRY_ENABLED)"` prints `True`.
+2. Trigger a test event without involving a user:
+   `docker compose exec api python -c "import django; django.setup(); import sentry_sdk;
+   sentry_sdk.capture_message('staging sentry check reset?token=abc for a@b.example from
+   203.0.113.9'); sentry_sdk.flush()"`.
+3. In Sentry, open the event: environment `staging`, release `selahcue-api@...`, and the message
+   reads `staging sentry check reset?[Filtered] for [email] from [ip]`. If any of the three
+   values appears unscrubbed, unset `SENTRY_DSN` and redeploy before investigating.
+4. Unset `SENTRY_DSN`, redeploy, and confirm step 1 prints `False`.
+
+Desktop: build the operator in release mode with `SELAHCUE_SENTRY_DSN` set to a staging project,
+launch it once, force a panic in a scratch build or plant a report, relaunch, and check the event
+arrives with no path, user name or quoted text in it; then turn **Settings → Security → Crash
+reports** off, repeat, and confirm nothing arrives.
 
 ---
 
