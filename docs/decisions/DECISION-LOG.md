@@ -4,6 +4,27 @@ Durable record of material product/scope/architecture decisions, with traceabili
 
 ---
 
+## DEC-021 - NDI: use NDI's official runtime, installed by the user on first use; no installer bundles it
+
+- **Date:** 2026-11-30
+- **Stage:** Desktop packaging, ClickUp [17tnw2bmc7j](https://app.clickup.com/t/17tnw2bmc7j) (follows 17tnw2bm4c4 / PR #463)
+- **Decided by:** User (product owner), "option 3"
+- **Type:** Architecture / packaging / security
+- **Status:** DECIDED
+
+**Decision.**
+- No SelahCue installer (Windows, macOS, Linux) ships an NDI runtime.
+- A release build loads NDI only from the location NDI's official runtime installer uses, and only after the file's code signature verifies as NDI's (Windows: WinVerifyTrust plus a signer-organisation allowlist; macOS: a designated requirement pinning NDI's Team ID W8U66ET244). There is no search-path fallback in release builds.
+- The Screens page offers **Install NDI Runtime** when the runtime is missing. It runs only when the user presses it, verifies NDI's installer the same way, and opens it visibly (NDI's licence, the OS admin prompt). NDI then turns on without a restart. Offline machines get NDI's download page as text and a link.
+
+**Rejected.** Installing the runtime automatically during setup: church booth PCs are often offline or locked down, and silent elevation is a risk.
+
+**Why.** The security review of PR #463 left three open items: the Windows workflow could silently run NDI's installer on the build machine, the version floor was only 6.0.0.0, and the vendored macOS dylib was signed by a third party (Pewbeam Inc), not NDI.
+
+**Affected items.** ADR-0013 (amended), `implementation/desktop/vendor/ndi/README.md`, the Windows/macOS/Linux packaging checks, `crates/selahcue-ndi-runtime`.
+
+**Reversibility.** Reversible: re-adding the bundled resource and its checks restores the old model.
+
 ## DEC-020 - Public beta licensing is a time-boxed BETA OrgPlanGrant; FREE stays the fallback; after the beta only the oldest device keeps working
 
 - **Date:** 2026-11-20
@@ -41,6 +62,7 @@ Durable record of material product/scope/architecture decisions, with traceabili
 - The off switch is not a full revert. With the env empty, device auth still runs the oldest-device check, which refuses devices over a staff-lowered key limit, and a non-beta staff grant still raises seats and emits `plan_ends_at`.
 - Churches that registered and activated before the switch was set get their grant on their next self-service activation. No backfill was built, because production has no self-service churches before launch.
 - The legal Terms still quote the old Free numbers. That is left for the legal workstream (W7).
+- **Cloud-cost exposure accepted (owner, 2026-11-30).** Each verified sign-up gets 180 cloud transcription minutes and 5 notes a week, 9 times Free for minutes (180 against 20) and 5 times Free for notes (5 against 1). Only the existing per-IP and global registration throttles limit sign-up farming. This is accepted because the beta is time-boxed (ends 5 May 2027). Raised by the four-reviewer gate on PR #438 (ClickUp 17tnw2bhkd2); see its review report.
 
 **Enforcement.** The switch is the two environment variables above; the grant window, rank and limits live in `apps/catalogue/beta.py` (migration 0011), and the device-limit rules in `apps/devices/limits.py` and `services.py`, covered by the API test suite run in `make ci`.
 
