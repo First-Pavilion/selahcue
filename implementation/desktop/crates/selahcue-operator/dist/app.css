@@ -2706,7 +2706,7 @@
         border-color: var(--sc-primary);
       }
 
-      .scr-ndi-install:hover:not(:disabled) {
+      .scr-ndi-install:hover:not([aria-disabled="true"]) {
         background: #5a48d0;
         border-color: #5a48d0;
       }
@@ -2728,6 +2728,13 @@
         overflow-wrap: anywhere;
       }
 
+      /* Neutral NDI install messages are instructions, so they use --sc-text-secondary
+         (about 8:1), not --sc-text-muted (below AA at 12px). Final review F2. */
+      .scr-ndi-install-msg.scr-signal-neutral,
+      .scr-signal-neutral.scr-ndi-checking {
+        color: var(--sc-text-secondary);
+      }
+
       .scr-ndi-runtime-detail {
         margin: 0;
         font-size: 11px;
@@ -2737,7 +2744,7 @@
       }
 
       .scr-ndi-install[aria-disabled="true"] {
-        opacity: 0.6;
+        opacity: 0.85;
         cursor: default;
       }
 

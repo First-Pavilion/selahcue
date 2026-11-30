@@ -668,11 +668,14 @@
       let ndiRuntime = null;
       let ndiRuntimeAt = 0;
       let ndiRuntimeInFlight = false;
+      // Set when the status command itself fails (an older shell, a join error): the page then
+      // behaves as before this feature instead of saying "Checking…" forever (final QA).
+      let ndiRuntimeUnknown = false;
       // The install flow (review of PR #475): idle → downloading → waiting (NDI's installer is
       // open) → installed (a short confirmation) | failed | stale (the installer seems to have
       // closed without installing). `focus` names what should hold keyboard focus after the
       // next rebuild, so a keyboard user is not dropped to the top of the page.
-      const NDI_WAIT_MS = 120000;
+      const NDI_WAIT_MS = 300000; // 5 min: licence + admin prompt on a locked-down PC
       const NDI_CONFIRM_MS = 10000;
       const ndiInstall = { phase: "idle", message: "", variant: "neutral", since: 0, focus: null, background: false };
       function ndiInstallBusy() {
@@ -718,7 +721,7 @@
         // A wait that ran out says so (once), and frees the button.
         if (ndiInstall.phase === "waiting" && Date.now() - ndiInstall.since >= NDI_WAIT_MS) {
           setNdiInstall("stale", "neutral",
-            "If NDI's installer closed without installing, press Install NDI Runtime again, or use NDI's download page below.",
+            "If NDI's installer is still open, finish it there. If it closed without installing, press Install NDI Runtime again, or use NDI's download page below.",
             null, true);
           rerenderNdi();
         }
@@ -738,11 +741,14 @@
             const nowReady = !!(ndiRuntime && ndiRuntime.state === "ready");
             if (nowReady && !wasReady && ndiInstall.phase !== "idle") {
               // The runtime arrived after an install from this page: say so, briefly.
-              setNdiInstall("installed", "ok", "NDI Runtime installed. You can now turn on Broadcast as NDI.", "toggle", true);
+              setNdiInstall("installed", "ok", "NDI Runtime installed.", "msg", true);
             }
             if (JSON.stringify(ndiRuntime) !== was) rerenderNdi();
           })
-          .catch(() => { /* an older shell without the command: leave the section as it was */ })
+          .catch(() => {
+            // An older shell without the command, or a failed check: leave the section as it was.
+            if (!ndiRuntime && !ndiRuntimeUnknown) { ndiRuntimeUnknown = true; rerenderNdi(); }
+          })
           .finally(() => { ndiRuntimeInFlight = false; ndiRuntimeAt = Date.now(); });
       }
       function startNdiInstall() {
@@ -753,7 +759,7 @@
           .then(() => invoke("install_ndi_runtime"))
           .then((msg) => { setNdiInstall("waiting", "neutral", String(msg || ""), "msg"); })
           .catch((e) => {
-            setNdiInstall("failed", "warn", String((e && e.message) || e || "The install did not start."), "install");
+            setNdiInstall("failed", "warn", String((e && e.message) || e || "The install did not start."), "msg");
           })
           .finally(() => {
             ndiRuntimeAt = 0; // re-check now, then every 3 s until NDI's installer finishes
@@ -851,7 +857,6 @@
           head.textContent = "NDI Runtime found, but not trusted";
           box.appendChild(head);
           note("The copy on this computer isn't signed by NDI, so SelahCue won't use it. Install NDI's official runtime to replace it.");
-          note(rt.detail, "scr-ndi-runtime-detail");
         } else {
           head.textContent = "NDI Runtime not installed";
           box.appendChild(head);
@@ -876,7 +881,7 @@
         if (ndiInstall.message && ndiInstall.phase !== "installed") {
           const msg = document.createElement("div");
           msg.className = "scr-signal scr-signal-" + ndiInstall.variant + " scr-ndi-install-msg";
-          msg.setAttribute("role", "status");
+          msg.setAttribute("role", ndiInstall.variant === "warn" ? "alert" : "status");
           msg.tabIndex = -1;
           msg.textContent = ndiInstall.message;
           box.appendChild(msg);
@@ -891,11 +896,13 @@
         copy.type = "button"; copy.className = "scr-ndi-copy"; copy.textContent = "Copy address";
         copy.setAttribute("aria-live", "polite"); // "Copied" / "Selected…" is announced
         copy.onclick = () => {
-          const done = () => { copy.textContent = "Copied"; };
+          const reset = () => { setTimeout(() => { copy.textContent = "Copy address"; }, 3000); };
+          const done = () => { copy.textContent = "Address copied"; reset(); };
           const select = () => {
             const r = document.createRange(); r.selectNodeContents(url);
             const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
             copy.textContent = "Selected — press Ctrl+C / ⌘C";
+            reset();
           };
           try {
             if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(rt.download_page).then(done, select);
@@ -955,7 +962,7 @@
         // the only tracked-view field none of the others above would change alongside it.
         // 17tnw2bmc7j: the runtime check and the install progress rebuild the inspector too.
         maybeRefreshNdiRuntime(false);
-        const key = JSON.stringify([outs, displays, themes, activeTheme, view.screen_themes || [], view.saved_themes || [], registry, selectedScreen, view.ndi_available, ndiRuntime, ndiInstall]);
+        const key = JSON.stringify([outs, displays, themes, activeTheme, view.screen_themes || [], view.saved_themes || [], registry, selectedScreen, view.ndi_available, ndiRuntime, ndiRuntimeUnknown, ndiInstall]);
         if (key === outputsKey) return; // pickers are interactive: rebuild only on change
         const list = document.getElementById("screens-list");
         // Physical output (display assignment + format + telemetry) is keyed by role.
@@ -1680,7 +1687,7 @@
           // 17tnw2bmc7j: NDI's official runtime is the user's to install. `ndiRuntime` is null until
           // the first check answers (rendered as checking, never as missing).
           const runtimeMissing = !ndiUnavailable && !!ndiRuntime && ndiRuntime.state !== "ready";
-          const runtimeChecking = !ndiUnavailable && !ndiRuntime;
+          const runtimeChecking = !ndiUnavailable && !ndiRuntime && !ndiRuntimeUnknown;
           // Honest status: runtime unavailable, broadcasting (with the source name), or off.
           if (ndiUnavailable) {
             setSignal("warn", "⚠ NDI runtime unavailable — build with the ndi feature to broadcast" +
@@ -1688,6 +1695,7 @@
           } else if (runtimeChecking && cfg.ndi_enabled) {
             // Never claim "Broadcasting" before the runtime check has answered.
             setSignal("neutral", "Checking the NDI Runtime…");
+            st.classList.add("scr-ndi-checking");
           } else if (runtimeMissing && cfg.ndi_enabled) {
             setSignal("warn", "⚠ Broadcast is saved as on, but nothing is on the network until the NDI Runtime is installed");
           } else if (cfg.ndi_enabled && cfg.ndi_name) {
@@ -1701,7 +1709,9 @@
             const done = document.createElement("div");
             done.className = "scr-signal scr-signal-ok scr-ndi-install-msg";
             done.setAttribute("role", "status"); done.tabIndex = -1;
-            done.textContent = ndiInstall.message;
+            done.textContent = ndiInstall.message + (cfg.ndi_enabled && cfg.ndi_name
+              ? " NDI is now broadcasting."
+              : " You can now turn on Broadcast as NDI.");
             ndi.appendChild(done);
           }
           insp.appendChild(ndi); insp.appendChild(divider());

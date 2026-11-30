@@ -7202,7 +7202,8 @@ DRIVER = r"""
       ok(!rtBox() && /Broadcasting NDI · Runtime Feed/.test(rtInspector().querySelector(".scr-signal").textContent),
          "17tnw2bmc7j: once NDI's runtime is installed the section re-checks and broadcasting resumes, no restart");
       var rtDone = rtInspector().querySelector(".scr-ndi-install-msg");
-      ok(!!rtDone && /NDI Runtime installed/.test(rtDone.textContent) && rtDone.getAttribute("role") === "status",
+      ok(!!rtDone && /NDI Runtime installed\. NDI is now broadcasting\./.test(rtDone.textContent) &&
+         !/turn on Broadcast/.test(rtDone.textContent) && rtDone.getAttribute("role") === "status",
          "17tnw2bmc7j (review): a finished install is confirmed in an announced line");
       // Failure path: a refused download is reported plainly and the button comes back.
       window.__ndiRuntimeFixture = rtNotInstalled;
@@ -7213,16 +7214,16 @@ DRIVER = r"""
       window.__ndiInstallCtl.reject("The downloaded file isn't signed by NDI, so SelahCue deleted it and didn't open it. Use NDI's download page below.");
       await waitFor(function(){ var m = rtBox() && rtBox().querySelector(".scr-ndi-install-msg"); return m && /isn't signed by NDI/.test(m.textContent); });
       var rtErr = rtBox() && rtBox().querySelector(".scr-ndi-install-msg");
-      ok(!!rtErr && rtErr.classList.contains("scr-signal-warn") && rtErr.getAttribute("role") === "status" &&
-         rtBtnEl().getAttribute("aria-disabled") === "false" && document.activeElement === rtBtnEl(),
-         "17tnw2bmc7j: a refused download is announced as a warning, the button is usable again and keeps focus");
+      ok(!!rtErr && rtErr.classList.contains("scr-signal-warn") && rtErr.getAttribute("role") === "alert" &&
+         rtBtnEl().getAttribute("aria-disabled") === "false" && document.activeElement === rtErr,
+         "17tnw2bmc7j: a refused download is announced as an alert that takes focus, and the button is usable again");
       // An untrusted install says it was found but refused; an OS with no NDI installer offers nothing to install.
       window.__ndiRuntimeFixture = {state:"untrusted", detail:"The installed NDI Runtime was refused: its signature is not NDI's (wrong team). Reinstall it from NDI.", download_page:"https://ndi.video/tools/", can_install:true, installing:false};
       rtRecheck();
       await waitFor(function(){ var t = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title"); return t && /not trusted/.test(t.textContent); });
       ok(rtBox().querySelector(".scr-ndi-runtime-title").textContent === "NDI Runtime found, but not trusted" &&
-         /wrong team/.test(rtBox().querySelector(".scr-ndi-runtime-detail").textContent),
-         "17tnw2bmc7j: a runtime with a bad signature says it was found but not trusted, with the reason as detail");
+         !/wrong team/.test(rtBox().textContent),
+         "17tnw2bmc7j: a runtime with a bad signature says it was found but not trusted, with no technical reason on the page");
       window.__ndiRuntimeFixture = {state:"unsupported", detail:"NDI publishes no runtime installer for this operating system", download_page:"https://ndi.video/tools/", can_install:false, installing:false};
       rtRecheck();
       await waitFor(function(){ var t = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title"); return t && /isn't available/.test(t.textContent); });

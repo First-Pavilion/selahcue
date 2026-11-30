@@ -245,7 +245,16 @@ pub fn classify_cached(
     let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return classify(path, verifier);
     };
-    if !meta.is_file() && !meta.file_type().is_symlink() {
+    // A symlink (or a Windows symlink reparse point) at the official path is refused outright,
+    // on every OS: NDI's installers write a regular file, and the cache stamp below describes
+    // the link, not whatever it points at (final security review).
+    if meta.file_type().is_symlink() {
+        return RuntimeStatus::Untrusted {
+            path,
+            reason: "the runtime path is a symbolic link, not NDI's installed file".into(),
+        };
+    }
+    if !meta.is_file() {
         return RuntimeStatus::NotInstalled { expected: path };
     }
     let stamp = FileStamp::of(&meta);
@@ -260,12 +269,20 @@ pub fn classify_cached(
     let verdict = match hit {
         Some(v) => v,
         None => {
-            let v = verifier(&path).map_err(|e| e.to_string());
-            *slot = Some(CachedVerdict {
-                path: path.clone(),
-                stamp,
-                verdict: v.clone(),
-            });
+            let raw = verifier(&path);
+            // Cache a real verdict only. "The check could not run" (a transient OS error) is
+            // retried next time instead of sticking for the life of the process (final QA).
+            let transient = matches!(raw, Err(verify::VerifyError::Unavailable(_)));
+            let v = raw.map_err(|e| e.to_string());
+            if transient {
+                *slot = None;
+            } else {
+                *slot = Some(CachedVerdict {
+                    path: path.clone(),
+                    stamp,
+                    verdict: v.clone(),
+                });
+            }
             v
         }
     };
@@ -395,6 +412,59 @@ mod tests {
             ),
             RuntimeStatus::NotInstalled { .. }
         ));
+    }
+
+    /// A check that could not run is not cached: the next call verifies again.
+    #[test]
+    fn an_unavailable_check_is_retried_not_cached() {
+        let path = temp_file("transient");
+        let cache = std::sync::Mutex::new(None);
+        let calls = std::cell::Cell::new(0);
+        let flaky = |_: &std::path::Path| {
+            calls.set(calls.get() + 1);
+            Err(verify::VerifyError::Unavailable("EIO".into()))
+        };
+        let ok = |_: &std::path::Path| Ok(());
+        assert!(matches!(
+            classify_cached(path.clone(), &cache, flaky, ok),
+            RuntimeStatus::Untrusted { .. }
+        ));
+        let fine = |_: &std::path::Path| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        assert_eq!(
+            classify_cached(path.clone(), &cache, fine, ok),
+            RuntimeStatus::Ready(path.clone())
+        );
+        assert_eq!(
+            calls.get(),
+            2,
+            "a transient failure must not be served from the cache"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    /// A symlink at the runtime path is refused before any verifier or cache is consulted.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_runtime_path_is_refused_without_verifying() {
+        let target = temp_file("symlink-target");
+        let link = target.with_file_name("libndi-link.dylib");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&target, &link).expect("symlink");
+        let cache = std::sync::Mutex::new(None);
+        let got = classify_cached(
+            link.clone(),
+            &cache,
+            |_: &std::path::Path| panic!("must not verify a symlink"),
+            |_: &std::path::Path| panic!("must not re-check a symlink"),
+        );
+        assert!(
+            matches!(&got, RuntimeStatus::Untrusted { reason, .. } if reason.contains("symbolic link")),
+            "{got:?}"
+        );
+        let _ = std::fs::remove_dir_all(target.parent().expect("parent"));
     }
 
     /// The wiring, with the real verifier: this test binary is not signed by NDI on any OS, so

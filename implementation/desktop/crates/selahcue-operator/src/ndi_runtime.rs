@@ -32,10 +32,15 @@ pub fn reply_for(status: &RuntimeStatus, installing: bool) -> NdiRuntimeReply {
     let can_install = selahcue_ndi_runtime::installer_url().is_some();
     let (state, detail) = match status {
         RuntimeStatus::Ready(_) => ("ready", "NDI Runtime installed".to_string()),
-        RuntimeStatus::NotInstalled { .. } => ("not_installed", "NDI Runtime not installed".to_string()),
-        RuntimeStatus::Untrusted { reason, .. } => (
+        RuntimeStatus::NotInstalled { .. } => {
+            ("not_installed", "NDI Runtime not installed".to_string())
+        }
+        RuntimeStatus::Untrusted { .. } => (
             "untrusted",
-            format!("The installed NDI Runtime was refused: its signature is not NDI's ({reason}). Reinstall it from NDI."),
+            // The technical reason stays out of the page (final review F5); the output host's
+            // one log line carries it.
+            "The NDI Runtime on this computer isn't signed by NDI, so SelahCue won't use it."
+                .to_string(),
         ),
         RuntimeStatus::Unsupported => (
             "unsupported",
@@ -179,7 +184,13 @@ mod tests {
             true,
         );
         assert_eq!(bad.state, "untrusted");
-        assert!(bad.detail.contains("wrong team") && bad.installing);
+        assert!(
+            !bad.detail.contains("wrong team")
+                && bad.detail.contains("isn't signed by NDI")
+                && bad.installing,
+            "the page shows no technical reason: {}",
+            bad.detail
+        );
         let unsupported = reply_for(&RuntimeStatus::Unsupported, false);
         assert_eq!(
             (unsupported.state, unsupported.can_install),

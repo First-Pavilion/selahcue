@@ -538,6 +538,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `recheck_cheap` (run on every cached "trusted" hit) really applies the owner/mode rule:
+    /// a root-owned 0555 system file passes, a user-owned file is refused (final QA).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_cheap_recheck_refuses_a_user_owned_file() {
+        assert_eq!(recheck_cheap(Path::new("/bin/bash")), Ok(()));
+        let dir = std::env::temp_dir().join(format!("selahcue-ndi-recheck-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let mine = dir.join("libndi.dylib");
+        std::fs::write(&mine, b"x").expect("file");
+        assert!(
+            matches!(recheck_cheap(&mine), Err(VerifyError::Rejected(m)) if m.contains("not root"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// `verify_pkg` is wired to the real pkgutil verdict: an unsigned package is refused.
     #[cfg(target_os = "macos")]
     #[test]
