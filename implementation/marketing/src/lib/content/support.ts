@@ -8,9 +8,9 @@
  * about every network or machine.
  *
  * DELIBERATELY ABSENT: a "Licensing & Billing" category. Billing is not built (the webhook
- * route answers 501), activation is not wired into the desktop app, and there is no
- * deactivate flow, so any article on seats or subscriptions would be describing something
- * that does not exist.
+ * route answers 501), so any article on subscriptions would be describing something that
+ * does not exist. Activation, and what the public beta and Free include, are covered by the
+ * beta quick start in Getting Started (17tnw2bme8j), using the same numbers as `betaOffer`.
  */
 import {
   articlePath,
@@ -21,12 +21,13 @@ import {
   relatedIn,
   type KnowledgeCollection,
 } from './knowledge.ts'
+import { betaOffer } from './betaOffer.ts'
 import { searchArticles } from './search.ts'
 import type { KnowledgeArticle, KnowledgeCategory } from './types.ts'
 
 
 export const supportCategories: readonly KnowledgeCategory[] = [
-  { id: 'getting-started', title: 'Getting Started', icon: '🚀', desc: 'The audience screen is blank, or something is not appearing' },
+  { id: 'getting-started', title: 'Getting Started', icon: '🚀', desc: 'Installing and activating, and an audience screen that is blank' },
   { id: 'display-outputs', title: 'Display & Outputs', icon: '🖥️', desc: 'Screens that are not listed, and NDI that will not switch on' },
   { id: 'scripture-bibles', title: 'Scripture & Bibles', icon: '📖', desc: 'Verses that will not open, and which translations you can use' },
   { id: 'timers-clocks', title: 'Timers & Clocks', icon: '⏱️', desc: 'Where the countdown appears' },
@@ -36,6 +37,143 @@ export const supportCategories: readonly KnowledgeCategory[] = [
 
 export const supportArticles: readonly KnowledgeArticle[] = [
   // ------------------------------------------------------------------ getting started
+  {
+    category: 'getting-started',
+    slug: 'beta-quick-start',
+    keywords: ['beta', 'start', 'activate', 'activation', 'account', 'sign in', 'pair', 'phone', 'help', 'report', 'broken'],
+    startHere: true,
+    title: 'Get started with the SelahCue beta',
+    summary: 'Install SelahCue, activate it, pair a phone, and what to do when something goes wrong.',
+    body: [
+      {
+        type: 'p',
+        text: `The SelahCue public beta is free until ${betaOffer.endsOn}. These are the four things to do first.`,
+      },
+      { type: 'h2', text: '1. Install SelahCue' },
+      {
+        type: 'p',
+        text: 'Download the installer from the [Download](/download) page. The beta installers are not code-signed, so Windows and macOS warn you the first time. [Install SelahCue during the beta](/support/getting-started/install-selahcue) shows how to check the file and get past the warning on each system.',
+      },
+      { type: 'h2', text: '2. Activate it' },
+      {
+        type: 'p',
+        text: 'You can present without activating. Activating connects the computer to your church’s SelahCue account, which is what unlocks the beta and the cloud features.',
+      },
+      {
+        type: 'ol',
+        items: [
+          'Create your church’s account on the [sign-up page](/signup), then open the verification link we email you. The link expires after 24 hours.',
+          'Open SelahCue. The **Activate SelahCue** card appears the first time; later you can find it under **Settings**, **Account**.',
+          'Choose **Sign in to your SelahCue account**, enter your email and password, and press **Continue**. If your administrator gave you an enrollment key, choose **Enter an organisation enrollment key** instead.',
+          'The computer needs an internet connection while it activates. You can keep presenting while it runs, and SelahCue keeps working offline afterwards.',
+        ],
+      },
+      {
+        type: 'callout',
+        variant: 'info',
+        title: 'During and after the beta',
+        text: `During the beta your church can activate up to ${betaOffer.devices} computers, with no watermark, and has ${betaOffer.cloudTranscriptionHours} hours of cloud transcription and ${betaOffer.sermonNotes} sermon notes each week whenever cloud features are switched on. After ${betaOffer.endsOn} your church moves to the Free plan, which runs on one computer: the first one you activated. The other computers keep presenting offline, but they can no longer refresh their licence or use cloud features.`,
+      },
+      { type: 'h2', text: '3. Pair a phone' },
+      {
+        type: 'p',
+        text: 'The SelahCue Controller phone app is not in the App Store or Google Play yet. When you have it:',
+      },
+      {
+        type: 'ol',
+        items: [
+          'Put the phone on the same Wi-Fi network as the computer.',
+          'On the computer, open **Settings**, **Network & Mobile**, and press **Manage devices**. The **Pair a device** panel shows a QR code.',
+          'In the phone app, choose **Scan the pairing QR** and scan the code.',
+          'On the computer, choose a role for the phone in the **Pending** request and press **Approve**. A code works once and lasts two minutes.',
+        ],
+      },
+      {
+        type: 'p',
+        text: 'Full steps are in [Pair a phone](/docs/mobile-control/pair-a-phone). If it does not connect, see [My phone will not pair](/support/mobile-control/phone-wont-pair).',
+      },
+      { type: 'h2', text: '4. When something breaks' },
+      {
+        type: 'ol',
+        items: [
+          '**Keep the service going first.** If the audience screen is blank, work through [Nothing is showing on the audience screen](/support/getting-started/nothing-on-the-audience-screen). SelahCue saves as you work and restores your session after a restart: see [SelahCue restarted: what was restored?](/support/troubleshooting/after-a-restart-or-crash).',
+          '**Look for your problem** in the [troubleshooting articles](/support#troubleshooting).',
+          '**Tell us.** Email `support@selahcueapp.com` with your operating system, the SelahCue version from **Settings**, **About & Licensing**, what you were doing, and any message on screen, word for word. A screenshot helps. This build cannot export a diagnostics file yet, so those details are what we need.',
+        ],
+      },
+      {
+        type: 'callout',
+        variant: 'warning',
+        title: 'Keep church content out of your email',
+        text: 'Do not send transcripts, sermon notes, song lyrics or other church content unless we ask for something specific.',
+      },
+      {
+        type: 'p',
+        text: 'The beta is pre-release software. Rehearse with it before a live service and keep a backup plan. The [Terms of Service](/terms) explain the beta in full.',
+      },
+    ],
+  },
+  {
+    category: 'getting-started',
+    slug: 'install-selahcue',
+    keywords: ['install', 'download', 'installer', 'smartscreen', 'gatekeeper', 'unsigned', 'windows protected your pc', 'run anyway', 'open anyway', 'smart app control', 'checksum', 'sha-256', 'sha256', 'dmg', 'deb', 'ubuntu'],
+    title: 'Install SelahCue during the beta',
+    summary: 'Download the installer, check it, and get past the warnings Windows and macOS show for unsigned beta installers.',
+    body: [
+      {
+        type: 'p',
+        text: 'During the public beta, SelahCue’s installers are not code-signed. Windows and macOS warn you the first time you open them. That is expected during the beta. The steps below show how to check the file and continue.',
+      },
+      { type: 'h2', text: 'Download and check the file' },
+      {
+        type: 'ol',
+        items: [
+          'Download the installer for your computer from the [Download](/download) page. Only download SelahCue from that page.',
+          'The Download page lists the **SHA-256** of each installer. Work out the SHA-256 of the file you downloaded and compare the two. On Windows, in PowerShell: `Get-FileHash <installer> -Algorithm SHA256`. On macOS, in Terminal: `shasum -a 256 <installer>`. On Ubuntu: `sha256sum <installer>`.',
+          'If the two values are different, do not open the file. Delete it, download it again, and tell us if it still does not match.',
+        ],
+      },
+      { type: 'h2', text: 'Windows' },
+      {
+        type: 'ol',
+        items: [
+          'Run the `-setup.exe` file you downloaded.',
+          'Windows SmartScreen shows **Windows protected your PC**. Choose **More info**, then **Run anyway**.',
+          'Finish the installer, then open **SelahCue Operator**. It starts the audience output window itself.',
+        ],
+      },
+      {
+        type: 'callout',
+        variant: 'warning',
+        title: 'If Windows blocks it with no Run anyway',
+        text: 'On Windows 11, Smart App Control in enforcement mode can block unsigned apps outright, and some church IT policies do the same. The warning then has no option to continue. Ask whoever manages that computer, or install SelahCue on a different one.',
+      },
+      { type: 'h2', text: 'macOS' },
+      {
+        type: 'p',
+        text: 'The macOS app is ad-hoc signed and is not notarised by Apple, so macOS blocks it the first time. On macOS 15 and later, Control-clicking the app and choosing **Open** no longer gets past this. Use **Open Anyway** instead.',
+      },
+      {
+        type: 'ol',
+        items: [
+          'Open the `.dmg` file and drag **SelahCue Operator** to **Applications**.',
+          'Open SelahCue Operator from Applications. macOS blocks it and shows a warning. Close the warning.',
+          'Open **System Settings**, then **Privacy & Security**. Scroll down to the message about SelahCue Operator and click **Open Anyway**.',
+          'Confirm that you want to open it, and enter an administrator name and password when macOS asks. SelahCue then opens.',
+        ],
+      },
+      { type: 'h2', text: 'Ubuntu' },
+      {
+        type: 'p',
+        text: 'The Ubuntu 24.04 installer is a `.deb` package. In a terminal, in the folder that holds it, run `sudo apt install ./<installer>.deb`.',
+      },
+      { type: 'h2', text: 'Next' },
+      {
+        type: 'p',
+        text: 'Activate SelahCue and pair a phone: see [Get started with the SelahCue beta](/support/getting-started/beta-quick-start).',
+      },
+    ],
+  },
   {
     category: 'getting-started',
     slug: 'nothing-on-the-audience-screen',

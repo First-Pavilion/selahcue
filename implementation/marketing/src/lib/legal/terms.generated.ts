@@ -24,16 +24,16 @@ export const termsOfService: LegalDocument = {
       {
         "kind": "paragraph",
         "inline": [
-          { "kind": "text", "text": "Version 0.4 (draft, 2026-11-15). Status: Draft — every " },
+          { "kind": "text", "text": "Version 0.5 (draft, 2026-11-30). Status: Draft — pending owner sign-off. Every " },
           { "kind": "placeholder", "name": "PLACEHOLDER" },
           { "kind": "text", "text": " must be filled and every launch-readiness condition in " },
           { "kind": "code", "text": "docs/legal/LEGAL-DRAFT-NOTES.md" },
-          { "kind": "text", "text": " §4 must be satisfied before publication. This draft describes the planned Free desktop release. Clauses the owner and counsel must accept as new risk allocations are listed in the notes file §6." }
+          { "kind": "text", "text": " §4 must be satisfied before publication. This draft describes the Free desktop release and the public beta that runs on top of it. Clauses the owner and counsel must accept as new risk allocations are listed in the notes file §6." }
         ]
       }
     ]
   },
-  "version": { "number": "0.4", "status": "draft", "date": "2026-11-15", "line": "Version 0.4 (draft, 2026-11-15)", "source": "banner" },
+  "version": { "number": "0.5", "status": "draft", "date": "2026-11-30", "line": "Version 0.5 (draft, 2026-11-30)", "source": "banner" },
   "facts": [
     {
       "inline": [
@@ -71,7 +71,8 @@ export const termsOfService: LegalDocument = {
     {
       "inline": [
         { "kind": "strong", "children": [{ "kind": "text", "text": "Effective date:" }] },
-        { "kind": "text", "text": " October 31, 2026" }
+        { "kind": "text", "text": " " },
+        { "kind": "placeholder", "name": "EFFECTIVE_DATE" }
       ],
       "children": []
     }
@@ -108,7 +109,21 @@ export const termsOfService: LegalDocument = {
           {
             "inline": [
               { "kind": "strong", "children": [{ "kind": "text", "text": "Ongoing Free access." }] },
-              { "kind": "text", "text": " Free includes 20 cloud transcription minutes and one sermon note per church per week. This release has no paid checkout." }
+              { "kind": "text", "text": " Free runs on one computer and includes 20 cloud transcription minutes and one sermon note per church per week. This release has no paid checkout." }
+            ],
+            "children": []
+          },
+          {
+            "inline": [
+              { "kind": "strong", "children": [{ "kind": "text", "text": "The public beta." }] },
+              { "kind": "text", "text": " Until the end of 5 May 2027, churches that sign up for themselves also get the Beta plan at no charge: up to 10 computers, no watermark, and 3 hours of cloud transcription and 5 sermon notes per church each week. Cloud features may be switched off at times, including at launch. Beta software can have bugs and is provided without warranty." }
+            ],
+            "children": []
+          },
+          {
+            "inline": [
+              { "kind": "strong", "children": [{ "kind": "text", "text": "After the beta." }] },
+              { "kind": "text", "text": " Your church carries on with Free. Only the first computer you activated stays connected. Your other computers keep presenting offline, but they stop refreshing their licence and cannot use cloud features." }
             ],
             "children": []
           },
@@ -635,7 +650,7 @@ export const termsOfService: LegalDocument = {
                   "kind": "strong",
                   "children": [{ "kind": "text", "text": "Downloads and Releases." }]
                 },
-                { "kind": "text", "text": " When a Release is available for your platform, you can download it from our website without an Account or activated Device. We publish installers at fixed release paths. The website identifies the release currently offered for each supported platform." }
+                { "kind": "text", "text": " When a Release is available for your platform, you can download it from our website without an Account or activated Device. We publish installers at fixed release paths. The website identifies the release currently offered for each supported platform. During the public beta the installers are not code-signed: Windows may show a SmartScreen warning and macOS a Gatekeeper warning before the Desktop Software first opens. Our website lists the SHA-256 checksum of each installer so you can check that the file you downloaded is the one we published. Download installers only from our website." }
               ],
               "clause": "5.5",
               "anchor": "s-5-5"
@@ -733,7 +748,9 @@ export const termsOfService: LegalDocument = {
             {
               "kind": "paragraph",
               "inline": [
-                { "kind": "text", "text": "Output from Devices on the free Plan shows a small SelahCue watermark. You must not remove or hide it." }
+                { "kind": "text", "text": "Output from Devices on the free Plan shows a small SelahCue watermark. You must not remove or hide it. The Beta plan described in section " },
+                { "kind": "ref", "anchor": "s-8", "text": "8" },
+                { "kind": "text", "text": " has no watermark while it lasts." }
               ],
               "clause": "7.2",
               "anchor": "s-7-2"
@@ -745,18 +762,18 @@ export const termsOfService: LegalDocument = {
     },
     {
       "label": "Part C",
-      "title": "Free access and allowances",
+      "title": "Free access, the public beta and allowances",
       "sections": [
         {
           "id": "s-8",
           "number": "8",
-          "title": "Ongoing Free access",
+          "title": "Ongoing Free access and the public beta",
           "level": 3,
           "blocks": [
             {
               "kind": "paragraph",
               "inline": [
-                { "kind": "text", "text": "Free includes 20 cloud transcription minutes and one sermon note per church per week. The allowances reset weekly. Section " },
+                { "kind": "text", "text": "Free includes one activated Device, and 20 cloud transcription minutes and one sermon note per church per week. The allowances reset weekly. Section " },
                 { "kind": "ref", "anchor": "s-12-4", "text": "12.4" },
                 { "kind": "text", "text": " explains how use of the notes feature counts towards the weekly allowance." }
               ],
@@ -770,6 +787,109 @@ export const termsOfService: LegalDocument = {
               ],
               "clause": "8.2",
               "anchor": "s-8-2"
+            },
+            {
+              "kind": "paragraph",
+              "inline": [
+                { "kind": "strong", "children": [{ "kind": "text", "text": "The public beta." }] },
+                { "kind": "text", "text": " While we run the public beta, an organisation that creates its own Account also receives the Beta plan, at no charge, on top of Free. The Beta plan starts when the organisation's Account is created, or when it first activates a Device if the Account was created before the beta started. It ends at the end of 5 May 2027 (00:00 UTC on 6 May 2027), whenever it started." }
+              ],
+              "clause": "8.3",
+              "anchor": "s-8-3"
+            },
+            {
+              "kind": "paragraph",
+              "inline": [
+                {
+                  "kind": "strong",
+                  "children": [{ "kind": "text", "text": "What the Beta plan includes." }]
+                },
+                { "kind": "text", "text": " While it lasts, the Beta plan replaces the Free limits with:" }
+              ],
+              "clause": "8.4",
+              "anchor": "s-8-4"
+            },
+            {
+              "kind": "list",
+              "items": [
+                {
+                  "inline": [{ "kind": "text", "text": "up to 10 activated Devices;" }],
+                  "children": []
+                },
+                {
+                  "inline": [{ "kind": "text", "text": "no watermark on output;" }],
+                  "children": []
+                },
+                {
+                  "inline": [
+                    { "kind": "text", "text": "no plan limit on the number of screen outputs or NDI outputs; and" }
+                  ],
+                  "children": []
+                },
+                {
+                  "inline": [
+                    { "kind": "text", "text": "180 cloud transcription minutes (3 hours) and 5 sermon notes per church per week, counted as described in section " },
+                    { "kind": "ref", "anchor": "s-12-4", "text": "12.4" },
+                    { "kind": "text", "text": "." }
+                  ],
+                  "children": []
+                }
+              ]
+            },
+            {
+              "kind": "paragraph",
+              "inline": [
+                {
+                  "kind": "strong",
+                  "children": [{ "kind": "text", "text": "Cloud Features during the beta." }]
+                },
+                { "kind": "text", "text": " The Cloud Features may not be available for all or part of the beta. We may switch them off on our servers, including at the start of the beta, and switch them on later, without changing these Terms. The allowances in sections " },
+                { "kind": "ref", "anchor": "s-8-1", "text": "8.1" },
+                { "kind": "text", "text": " and " },
+                { "kind": "ref", "anchor": "s-8-4", "text": "8.4" },
+                { "kind": "text", "text": " are the most you can use in a week while a Cloud Feature is available. They are not a promise that it is available. Unused allowance does not carry over to the next week and has no cash value." }
+              ],
+              "clause": "8.5",
+              "anchor": "s-8-5"
+            },
+            {
+              "kind": "paragraph",
+              "inline": [
+                {
+                  "kind": "strong",
+                  "children": [{ "kind": "text", "text": "When the beta ends." }]
+                },
+                { "kind": "text", "text": " Your Account continues on Free, and the Free limits in sections " },
+                { "kind": "ref", "anchor": "s-7", "text": "7" },
+                { "kind": "text", "text": " and " },
+                { "kind": "ref", "anchor": "s-8-1", "text": "8.1" },
+                { "kind": "text", "text": " apply from that moment, even part-way through a week. Only the Device your organisation activated first, among its active Devices, stays connected. Your other Devices are not deactivated and keep the Customer Content stored on them, and core presentation features keep working offline, but they can no longer refresh their licence files or use the Cloud Features, and you cannot activate a new Device beyond the Free allowance. If an Administrator removes the first Device, the next Device in order of activation takes its place." }
+              ],
+              "clause": "8.6",
+              "anchor": "s-8-6"
+            },
+            {
+              "kind": "paragraph",
+              "inline": [
+                {
+                  "kind": "strong",
+                  "children": [{ "kind": "text", "text": "Changes to the beta." }]
+                },
+                { "kind": "text", "text": " We may extend the beta. We may end it early or reduce what the Beta plan includes only after giving account holders at least 30 days' notice, unless a change is needed sooner for security, to comply with the law or to stop misuse of the Services." }
+              ],
+              "clause": "8.7",
+              "anchor": "s-8-7"
+            },
+            {
+              "kind": "paragraph",
+              "inline": [
+                { "kind": "strong", "children": [{ "kind": "text", "text": "Beta software." }] },
+                { "kind": "text", "text": " Releases and features offered during the beta are pre-release software. They can contain defects, change, or be removed, and they have not been tested on every combination of hardware, displays and networks. Rehearse with them before you rely on them in a live service and keep your own backups. Section " },
+                { "kind": "ref", "anchor": "s-16-6", "text": "16.6" },
+                { "kind": "text", "text": " explains the warranty position during the beta." }
+              ],
+              "clause": "8.8",
+              "anchor": "s-8-8"
             }
           ],
           "children": []
@@ -1050,7 +1170,9 @@ export const termsOfService: LegalDocument = {
             {
               "kind": "paragraph",
               "inline": [
-                { "kind": "text", "text": "The planned Free release includes two optional Cloud Features:" }
+                { "kind": "text", "text": "The Services can include two optional Cloud Features. They may be switched off on our servers for a time, as section " },
+                { "kind": "ref", "anchor": "s-8-5", "text": "8.5" },
+                { "kind": "text", "text": " explains:" }
               ],
               "clause": "12.1",
               "anchor": "s-12-1"
@@ -1192,6 +1314,13 @@ export const termsOfService: LegalDocument = {
                       "children": [{ "kind": "text", "text": "DigitalOcean Spaces" }]
                     },
                     { "kind": "text", "text": ", which stores and delivers our installers." }
+                  ],
+                  "children": []
+                },
+                {
+                  "inline": [
+                    { "kind": "strong", "children": [{ "kind": "text", "text": "Sentry" }] },
+                    { "kind": "text", "text": ", a service of Functional Software, Inc., which receives error and crash reports from our servers and the Desktop Software, as our Privacy Policy explains. You can turn crash reports off in the Desktop Software's settings." }
                   ],
                   "children": []
                 }
@@ -1420,6 +1549,26 @@ export const termsOfService: LegalDocument = {
               ],
               "clause": "16.5",
               "anchor": "s-16-5"
+            },
+            {
+              "kind": "paragraph",
+              "inline": [
+                {
+                  "kind": "strong",
+                  "children": [{ "kind": "text", "text": "No warranty during the beta." }]
+                },
+                { "kind": "text", "text": " The Beta plan and the Releases and features offered during the public beta are provided free of charge, \"as is\" and \"as available\". To the extent the law allows, section " },
+                { "kind": "ref", "anchor": "s-16-1", "text": "16.1" },
+                { "kind": "text", "text": " does not apply to them, and we give no warranty or promise about them, including about their availability, accuracy, quality or fitness for a particular purpose. Sections " },
+                { "kind": "ref", "anchor": "s-16-5", "text": "16.5" },
+                { "kind": "text", "text": ", " },
+                { "kind": "ref", "anchor": "s-17-1", "text": "17.1" },
+                { "kind": "text", "text": " and " },
+                { "kind": "ref", "anchor": "s-18", "text": "18" },
+                { "kind": "text", "text": " still apply." }
+              ],
+              "clause": "16.6",
+              "anchor": "s-16-6"
             }
           ],
           "children": []

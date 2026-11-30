@@ -23,6 +23,8 @@ const notarization: Record<Notarization, string> = {
   not_notarized: 'Not notarized', verified: 'Verified', not_applicable: 'Not applicable',
 }
 const byteCount = new Intl.NumberFormat('en-US')
+/** Step-by-step SmartScreen and Gatekeeper help for the unsigned beta installers (DEC-022). */
+const INSTALL_HELP = '/support/getting-started/install-selahcue'
 
 type State =
   | { status: 'checking' | 'error' }
@@ -125,6 +127,11 @@ onUnmounted(() => lifetime.abort())
               <p v-if="artifact.app_signature === 'ad_hoc'" class="platform-sub">
                 This app has an ad hoc signature. macOS may warn you when you open it.
               </p>
+              <p v-if="target === 'windows-x64' && artifact.package_signature === 'unsigned'" class="platform-sub windows-unsigned-note">
+                This installer is unsigned during the beta. Windows SmartScreen may warn you; choose More info,
+                then Run anyway.
+                <router-link :to="INSTALL_HELP">How to install during the beta</router-link>
+              </p>
             </template>
             <p v-else class="platform-sub">{{ label }}</p>
           </div>
@@ -158,6 +165,11 @@ onUnmounted(() => lifetime.abort())
   font: var(--font-small);
   color: var(--sc-text-secondary);
   overflow-wrap: anywhere;
+}
+
+.windows-unsigned-note a {
+  color: var(--sc-text);
+  text-decoration: underline;
 }
 
 .platform-status {

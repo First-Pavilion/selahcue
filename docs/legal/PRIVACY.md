@@ -1,15 +1,20 @@
 # SelahCue Controller — Privacy Policy
 
-> **STATUS: DRAFT — REQUIRES LEGAL REVIEW before store submission.** This draft is written
-> by /mobile-engineer, grounded in the app's *actual* runtime behaviour (verified in code), so
-> legal has an accurate technical basis. Replace every `{{PLACEHOLDER}}` and confirm jurisdiction,
-> controller/processor roles, and children's-data posture before publishing. Store submission needs
-> this hosted at a public URL (Apple App Privacy + Google Data safety forms must match it).
+> **STATUS: DRAFT — PENDING OWNER SIGN-OFF AND LEGAL REVIEW before store submission.** This draft
+> is written by /mobile-engineer, grounded in the app's *actual* runtime behaviour (verified in
+> code), so legal has an accurate technical basis. The publisher, address and contact were filled on
+> 2026-11-30 from the particulars the owner supplied for the platform drafts (owner commit
+> `e7566a96f`, `docs/legal/LEGAL-DRAFT-NOTES.md` §1). Replace every remaining `{{PLACEHOLDER}}` and
+> confirm controller/processor roles and children's-data posture before publishing. Store submission
+> needs this hosted at a public URL (Apple App Privacy + Google Data safety forms must match it).
+> **If crash reporting (for example Sentry) is ever added to this app, sections 1 and 3 and the
+> store forms below must change before that build ships.**
 
 - App: **SelahCue Controller** (mobile companion for the SelahCue desktop presentation app)
-- Publisher: `{{LEGAL_ENTITY_NAME}}`, `{{ADDRESS}}`
-- Contact: `{{PRIVACY_CONTACT_EMAIL}}`
-- Effective date: `{{DATE}}` · Version: 1.0 (draft)
+- Publisher: First Pavilion Technologies, trading as SelahCue, 4, Law Castle, Taiwo Street, Omida,
+  Abeokuta, Ogun State, Nigeria
+- Contact: `support@selahcueapp.com`
+- Effective date: `{{DATE}}` · Version: 1.1 (draft, 2026-11-30)
 
 ## 1. Summary (plain language)
 
@@ -34,7 +39,7 @@ The app holds no account, profile, contacts, photos, location, or advertising id
 Only **control messages** (e.g. "next slide", "go live", "start timer", "approve scripture") and
 read-only state (current/next item, timer, live transcript preview) exchanged with the **paired
 desktop on your local network**, over TLS 1.3 with the server certificate pinned by SHA-256. Nothing
-is sent to `{{LEGAL_ENTITY_NAME}}` or any third party. The app keeps no analytics or crash-reporting
+is sent to First Pavilion Technologies (SelahCue) or any third party. The app keeps no analytics or crash-reporting
 telemetry by default.
 
 ## 4. Sermon audio, transcripts, and notes
@@ -57,7 +62,9 @@ The app requests the **least privilege** needed and functions with camera denied
 ## 6. Children's privacy
 
 The app is a technical tool for church A/V volunteers and does not knowingly collect data from
-children. `{{LEGAL: confirm COPPA/age posture and target audience declaration for the stores.}}`
+children. The app itself has no accounts; the SelahCue account that activates a desktop is limited
+to people aged 18 or over by the SelahCue platform policies.
+`{{LEGAL: confirm COPPA/age posture and target audience declaration for the stores.}}`
 
 ## 7. Data sharing, sale, and international transfer
 
@@ -80,7 +87,8 @@ device on the desktop.
 ## 10. Changes & contact
 
 We will update this policy as the app changes and post the revised version at `{{PRIVACY_POLICY_URL}}`.
-Questions: `{{PRIVACY_CONTACT_EMAIL}}`.
+Questions: `support@selahcueapp.com`, or by post to First Pavilion Technologies, 4, Law Castle, Taiwo
+Street, Omida, Abeokuta, Ogun State, Nigeria.
 
 ---
 

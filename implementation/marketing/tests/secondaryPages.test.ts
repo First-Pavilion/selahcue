@@ -1240,7 +1240,7 @@ describe('Privacy and Terms (504:124, 504:203): type scale, header spacing, mark
   })
 
   for (const { file, label, children } of [
-    { file: 'PrivacyView.vue', label: 'privacy', children: 11 },
+    { file: 'PrivacyView.vue', label: 'privacy', children: 12 },
     { file: 'TermsView.vue', label: 'terms', children: 0 },
   ]) {
     test(`${label}: the eyebrow is the page pill reading LEGAL, not the green status badge (${label}-06)`, async () => {
