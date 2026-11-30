@@ -17,8 +17,13 @@ from selahcue_api.apps.catalogue.models import OrgPlanGrant
 from selahcue_api.apps.license_keys.models import AppLicenseKey
 
 pytestmark = pytest.mark.django_db
-END = datetime(2027, 5, 6, tzinfo=UTC)
-BETA_ON = {"SELAHCUE_BETA_PLAN_CODE": "BETA", "SELAHCUE_BETA_ENDS_AT": "2027-05-06T00:00:00+00:00"}
+# The beta end is anchored to the real clock, not pinned to the production date
+# (2027-05-06): registration and activation below run on the wall clock, so a
+# pinned end turns every "beta is on" test red the day the real beta ends
+# (17tnw2bmgen). A midnight-UTC end a year out keeps the configured value exact.
+END = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=365)
+END_AT = END.isoformat()
+BETA_ON = {"SELAHCUE_BETA_PLAN_CODE": "BETA", "SELAHCUE_BETA_ENDS_AT": END_AT}
 REASON = "Public beta: all features until the beta end date"
 
 
@@ -89,7 +94,7 @@ def test_repeated_registration_and_activation_keep_one_grant(client):
 
 
 @pytest.mark.parametrize("off", [
-    {"SELAHCUE_BETA_PLAN_CODE": "", "SELAHCUE_BETA_ENDS_AT": "2027-05-06T00:00:00+00:00"},
+    {"SELAHCUE_BETA_PLAN_CODE": "", "SELAHCUE_BETA_ENDS_AT": END_AT},
     {"SELAHCUE_BETA_PLAN_CODE": "BETA", "SELAHCUE_BETA_ENDS_AT": ""},
     {"SELAHCUE_BETA_PLAN_CODE": "", "SELAHCUE_BETA_ENDS_AT": ""},
 ])
@@ -111,12 +116,12 @@ def test_no_grant_when_beta_is_switched_off(client, off):
 def test_no_grant_after_the_beta_end():
     org = self_service_org()
     assert ensure_beta_grant(org, at=END) is None
-    assert ensure_beta_grant(org, at=datetime(2027, 6, 1, tzinfo=UTC)) is None
+    assert ensure_beta_grant(org, at=END + timedelta(days=26)) is None
     assert not OrgPlanGrant.objects.exists()
 
 
 @pytest.mark.parametrize("cfg", [
-    {"SELAHCUE_BETA_PLAN_CODE": "NOPE", "SELAHCUE_BETA_ENDS_AT": "2027-05-06T00:00:00+00:00"},
+    {"SELAHCUE_BETA_PLAN_CODE": "NOPE", "SELAHCUE_BETA_ENDS_AT": END_AT},
     {"SELAHCUE_BETA_PLAN_CODE": "BETA", "SELAHCUE_BETA_ENDS_AT": "not-a-date"},
 ])
 def test_bad_beta_config_does_not_break_registration_or_activation(cfg, client, caplog):
@@ -130,7 +135,7 @@ def test_bad_beta_config_does_not_break_registration_or_activation(cfg, client, 
     assert len(warnings) == 1
 
 
-@override_settings(SELAHCUE_BETA_PLAN_CODE="NOPE", SELAHCUE_BETA_ENDS_AT="2027-05-06T00:00:00+00:00")
+@override_settings(SELAHCUE_BETA_PLAN_CODE="NOPE", SELAHCUE_BETA_ENDS_AT=END_AT)
 def test_repeated_bad_config_logs_one_warning(caplog):
     with caplog.at_level("WARNING", logger=beta.logger.name):
         assert beta_window() is None

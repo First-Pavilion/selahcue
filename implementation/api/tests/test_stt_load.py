@@ -14,7 +14,7 @@ from selahcue_api.apps.providers import sessions
 from selahcue_api.apps.providers.contracts import MintFailureCode, OutcomeUnknown
 from selahcue_api.apps.providers.minting import MintReceipt
 from selahcue_api.apps.throttling.cloud import evaluate_cloud_budget
-from test_cloud_grant_postgres import command, current, live_org, real_budget, token_for, wire  # noqa: F401
+from test_cloud_grant_postgres import command, current, live_org, real_budget, token_for, wall_clock, wire  # noqa: F401
 from test_effective_org_plan import device
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -27,7 +27,10 @@ def p95(values):
 def test_fake_mint_failures_under_concurrent_grant_and_refresh(live_org, real_budget, monkeypatch):
     if connection.vendor != "postgresql":
         pytest.skip("PostgreSQL is required for this load measurement")
-    _, key, _, _, _ = live_org("PRO")
+    # Every request below goes through the HTTP views on the real clock, so the
+    # licence and tokens are minted relative to it, not to the fixed NOW.
+    at = wall_clock()
+    _, key, _, _, _ = live_org("PRO", at=at)
     # Seat the licence for every device this test authenticates: live_org's own device plus
     # the 32 below. `device_limit` defaults to 1, and device authentication refuses a device
     # outside the plan allowance (only the oldest `device_limit` devices keep service, see
@@ -35,7 +38,7 @@ def test_fake_mint_failures_under_concurrent_grant_and_refresh(live_org, real_bu
     # test measures fake mint failures under load, not seat limits.
     key.device_limit = 33
     key.save(update_fields=["device_limit"])
-    tokens = [token_for(device(key))[1] for _ in range(32)]
+    tokens = [token_for(device(key), at)[1] for _ in range(32)]
     lock = Lock()
     monitor_stop = Event()
     connections_seen = []
@@ -117,13 +120,14 @@ def test_fake_mint_failures_under_concurrent_grant_and_refresh(live_org, real_bu
 def test_two_request_slots_both_waiting_on_mint_queue_refresh(live_org, real_budget, monkeypatch):
     from threading import Barrier
 
-    _, key, _, _, _ = live_org()
+    at = wall_clock()
+    _, key, _, _, _ = live_org(at=at)
     # live_org's device plus the three below must all be inside the plan allowance, or device
     # authentication refuses them with 403 POLICY_DENIED before any mint (see the note in the
     # test above). This test is about request slots queuing on the mint, not seat limits.
     key.device_limit = 4
     key.save(update_fields=["device_limit"])
-    raws = [token_for(device(key))[1] for _ in range(3)]
+    raws = [token_for(device(key), at)[1] for _ in range(3)]
     in_mint = Barrier(3, timeout=5)
 
     def stalled_mint(*args, **kwargs):
