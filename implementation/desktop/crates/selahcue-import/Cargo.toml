@@ -9,12 +9,18 @@ description = "SelahCue presentation import (ADR-0024): bytes in, a bounded Slid
 
 [dependencies]
 selahcue-present = { path = "../selahcue-present" }
+# The plan model and the deck-identity rule (ADR-0031) the plan bundle (FR-139) reads into and
+# writes from. Already in this crate's graph through selahcue-present.
+selahcue-core = { path = "../selahcue-core" }
 # `MediaRef`, and the bounded still-image decode seam the picture stage probes through. The
 # decoder takes a byte slice and performs no I/O, so the pure crate can fully validate an image
 # and the shell only ever stages bytes that are already known good — no rejected image is ever
 # written, so there is no cleanup path to get wrong.
 selahcue-engine = { path = "../selahcue-engine" }
 serde = { version = "1", features = ["derive"] }
+# The plan bundle's manifest and plan (FR-139) are JSON. Pure, no I/O; adds itoa and zmij to the
+# graph (reviewed in scripts/import_guards.sh's allowlist).
+serde_json = "1"
 # DEFLATE for the hand-rolled ZIP reader. Already a direct first-party dependency (of
 # selahcue-scripture), so the whole ZIP capability adds NO new crate to the SBOM. `flate2`
 # defaults to the pure-Rust `miniz_oxide` back-end, and its `Decompress` API gives incremental

@@ -199,6 +199,28 @@ pub(crate) fn expect_ack_or_denied(reply: ServerMessage) -> Result<(), Transport
     }
 }
 
+/// An Ack (`true`) or a Denied (`false`) — for a multi-step command sequence that must stop at
+/// the first refusal (the plan-bundle import, FR-139).
+pub(crate) fn expect_ack(reply: ServerMessage) -> Result<bool, TransportError> {
+    match reply {
+        ServerMessage::Ack { .. } => Ok(true),
+        ServerMessage::Denied { .. } => Ok(false),
+        other => Err(unexpected_reply("ack or denied", other)),
+    }
+}
+
+/// One page of the plan document (FR-139 export), kept whole for `PlanDocumentPages`, or
+/// `None` when the host refused the page.
+pub(crate) fn expect_plan_document(
+    reply: ServerMessage,
+) -> Result<Option<ServerMessage>, TransportError> {
+    match reply {
+        page @ ServerMessage::PlanDocument { .. } => Ok(Some(page)),
+        ServerMessage::Denied { .. } => Ok(None),
+        other => Err(unexpected_reply("plan_document", other)),
+    }
+}
+
 pub(crate) fn expect_operator_state(
     reply: ServerMessage,
 ) -> Result<OperatorStateView, TransportError> {
@@ -317,15 +339,27 @@ mod tests {
                 accepts: &["operator_state"],
                 call: |r| expect_operator_state(r).map(|_| ()),
             },
+            Branch {
+                name: "expect_ack",
+                expected_label: "ack or denied",
+                accepts: &["ack", "denied"],
+                call: |r| expect_ack(r).map(|_| ()),
+            },
+            Branch {
+                name: "expect_plan_document",
+                expected_label: "plan_document",
+                accepts: &["plan_document", "denied"],
+                call: |r| expect_plan_document(r).map(|_| ()),
+            },
         ]
     }
 
     #[test]
     fn the_matrix_covers_every_branch_and_every_reply_variant() {
-        // 14 `expect_*` functions; one sample reply per `ServerMessage` variant (the fixture
+        // 16 `expect_*` functions; one sample reply per `ServerMessage` variant (the fixture
         // refuses to build unless its list covers an exhaustive `match` over the enum, so a new
         // variant cannot slip past this matrix).
-        assert_eq!(branches().len(), 14, "one row per expect_* function");
+        assert_eq!(branches().len(), 16, "one row per expect_* function");
         let kinds: std::collections::BTreeSet<_> = every_reply(SECRET)
             .iter()
             .map(ServerMessage::kind)
@@ -386,8 +420,9 @@ mod tests {
             }
         }
         // Every (branch, variant) pair was either accepted or checked as an error: none skipped.
-        // (The accepted count is the sum of the rows' `accepts`: 1+1+1+2+1+1+2+2+2+1+1+1+2+1 = 19.)
-        assert_eq!(accepted_pairs, 19);
+        // (The accepted count is the sum of the rows' `accepts`:
+        // 1+1+1+2+1+1+2+2+2+1+1+1+2+1+2+2 = 23; expect_plan_document takes a refused page too.)
+        assert_eq!(accepted_pairs, 23);
         assert_eq!(
             errors_checked + accepted_pairs,
             branches().len() * VARIANT_COUNT

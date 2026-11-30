@@ -179,6 +179,9 @@ selahcue-lan = { path = "../selahcue-lan", features = ["server"] }
 selahcue-core = { path = "../selahcue-core" }
 selahcue-scripture = { path = "../selahcue-scripture", features = ["download"] }
 selahcue-present = { path = "../selahcue-present" }
+# The portable plan-bundle format (FR-139): pure, no filesystem or network (scripts/import_guards.sh),
+# read here through the FR-138 safe-extraction choke point it contains.
+selahcue-import = { path = "../selahcue-import" }
 # Persisted deck library (schema v16 `deck` table via `deck_repo`). The operator-local deck DB
 # (`open_deck_db`, its own separate path — see that function's doc comment) stays unencrypted;
 # only the shared transcript store this shell reads (never writes) gets the `encryption` feature.

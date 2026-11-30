@@ -46,3 +46,7 @@ pub use server::{
 };
 #[cfg(feature = "server")]
 pub use tls::{client_config, server_config, SelfSigned, TransportError};
+
+// An export page (FR-139) must be a frame the control link can carry.
+#[cfg(feature = "server")]
+const _: () = assert!(protocol::MAX_PLAN_DOCUMENT_PAGE_BYTES <= server::MAX_MESSAGE_BYTES);

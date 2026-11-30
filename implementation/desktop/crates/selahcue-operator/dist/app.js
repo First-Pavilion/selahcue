@@ -93,10 +93,9 @@
         // directly. "Import" used to read "coming soon" here, which Cody's PR #85 review
         // correctly called a mislabel: the Service Plan surface's primary Import
         // ("Import a run sheet…" → planImportPlan) is real and working for an operator with
-        // edit permission; only the SEPARATE "Import a plan bundle…" control is genuinely
-        // unbuilt (its own honest disabled treatment lives on that surface, untouched by this
-        // ticket). So this button now names and links to the real capability instead of
-        // claiming it does not exist.
+        // edit permission, and so is the SEPARATE "Import a plan bundle…" (FR-139), which also
+        // lives on that surface. So this button names and links to the real capability instead
+        // of claiming it does not exist.
         if (!view.items.length) {
           const empty = document.createElement("div");
           empty.className = "plan-console-empty";
@@ -6214,8 +6213,14 @@
           try { res = await invoke("plan_deck_slides", { deckId: deckId }); } catch (e) { res = null; }
           if (!res || !res.available) { // the linked deck was removed (FR-007) → honest missing state
             strip.hidden = true; empty.hidden = false;
-            el("slides-empty-msg").textContent = "Presentation missing — the linked deck was removed.";
-            el("slides-empty-sub").textContent = "Re-link it from the service plan.";
+            // Deck number 0 is the link an imported plan bundle (FR-139) carries for a
+            // presentation this machine does not hold: it was never here, so it was not removed.
+            el("slides-empty-msg").textContent = deckId === 0
+              ? "Presentation missing — it is not in this library."
+              : "Presentation missing — the linked deck was removed.";
+            el("slides-empty-sub").textContent = deckId === 0
+              ? "Import or create it here, then re-link it from the service plan."
+              : "Re-link it from the service plan.";
             if (status) status.textContent = "Presentation missing.";
             return;
           }
@@ -9931,10 +9936,9 @@
           mk("plan-empty-duplicate", "Duplicate previous…", null, "plan-empty-no-library");
           mk("plan-empty-import", "Import a run sheet…", lifecycle ? () => planImportPlan(planLastView) : null, "plan-empty-later");
           // FR-139's portable bundle is a DIFFERENT thing from the run-sheet import above: it
-          // carries items AND their media references. No such format exists in any layer, and
-          // letting the run-sheet import stand in for it would ship an "Import" that silently
-          // drops every operator's media.
-          mk("plan-empty-bundle", "Import a plan bundle…", null, "plan-empty-no-bundle");
+          // carries the whole plan (lyrics, links, owners, durations) from another SelahCue,
+          // with a preview before anything changes (planImportBundle).
+          mk("plan-empty-bundle", "Import a plan bundle…", lifecycle ? () => planImportBundle(planLastView) : null, "plan-empty-later");
           empty.appendChild(acts);
 
           const reason = (id, text) => {
@@ -9947,7 +9951,6 @@
           if (!lifecycle) reason("plan-empty-later", PLAN_NO_LIFECYCLE_REASON);
           else if (!templates) reason("plan-empty-no-templates", "This host reported no usable starter templates.");
           reason("plan-empty-no-library", "Duplicating a past service needs a saved-plan library. This build keeps one plan at a time.");
-          reason("plan-empty-no-bundle", "A plan bundle carries items and their media together. That file format doesn't exist yet — paste a run sheet instead.");
           list.appendChild(empty);
           planClearInspector(view);
           return;
@@ -10525,6 +10528,161 @@
         });
       }
 
+      // --- plan bundles (FR-139) ---------------------------------------------------------------
+      //
+      // A plan BUNDLE is the whole plan as one file (lyrics, scripture links, owners, durations,
+      // presentation links by identity) for another SelahCue to import. The host does the
+      // export read and the whole-or-nothing install; the operator shell does the file dialogs,
+      // the safe read and the deck binding. Import is two steps: the shell parks a validated
+      // preview, this dialog shows it, and only the operator's Import installs it. Cancelling
+      // changes nothing (the parked preview is simply replaced by the next one).
+      //
+      // Wording rules (86ak196cr review, owner decision 2026-11-29): presentations are NOT part
+      // of the bundle and the preview says so; a presentation this library lacks is "not in this
+      // library", never "deleted"; media files are not carried and are listed by name.
+      const PLAN_BUNDLE_PREVIEW_ROWS = 8;
+      function planBundleKindLabel(tag) {
+        const k = PLAN_ADD_KINDS.find((x) => x[0] === tag);
+        return k ? k[1] : tag;
+      }
+      function planBundleErrorDetail(e) {
+        return e && e.message ? e.message : typeof e === "string" ? e : "";
+      }
+      function planExportBundle(view) {
+        if (!planLifecycleAvailable(view) || !planCanEdit(view)) return;
+        if (planLifecycleBusy) {
+          planNotice("status", "Still finishing the last change. Try again in a moment.");
+          return;
+        }
+        planLifecycleBusy = true;
+        invoke("export_plan_bundle")
+          .then((r) => {
+            if (!r || r.outcome !== "saved") return; // the operator cancelled the save dialog
+            planNotice(
+              "status",
+              "Exported " + r.items + (r.items === 1 ? " item" : " items") +
+                " to a plan bundle. Presentations and media files are not part of the bundle."
+            );
+          })
+          .catch((e) => {
+            console.error(e);
+            const detail = planBundleErrorDetail(e);
+            planNotice("alert", "Couldn't export the plan" + (detail ? " — " + detail : "") + ".");
+          })
+          .finally(() => { planLifecycleBusy = false; });
+      }
+      // A bounded list of lines under a heading, for the preview dialog.
+      function planBundleList(extra, id, heading, lines) {
+        if (!lines.length) return;
+        const h = document.createElement("p");
+        h.className = "pm-insp-lbl";
+        h.textContent = heading;
+        extra.appendChild(h);
+        const ul = document.createElement("ul");
+        ul.id = id;
+        ul.className = "plan-bundle-list";
+        lines.slice(0, PLAN_BUNDLE_PREVIEW_ROWS).forEach((t) => {
+          const li = document.createElement("li");
+          li.textContent = t;
+          ul.appendChild(li);
+        });
+        if (lines.length > PLAN_BUNDLE_PREVIEW_ROWS) {
+          const li = document.createElement("li");
+          li.textContent = "and " + (lines.length - PLAN_BUNDLE_PREVIEW_ROWS) + " more";
+          ul.appendChild(li);
+        }
+        extra.appendChild(ul);
+      }
+      async function planImportBundle(view) {
+        if (!planLifecycleAvailable(view) || !planCanEdit(view)) return;
+        let r = null;
+        try {
+          r = await invoke("preview_plan_bundle");
+        } catch (e) {
+          console.error(e);
+          const detail = planBundleErrorDetail(e);
+          planNotice("alert", "Couldn't open that plan bundle" + (detail ? " — " + detail : "") + ". Nothing was changed.");
+          return;
+        }
+        if (!r || r.outcome === "cancelled") return;
+        if (r.outcome !== "ready" || !r.preview) {
+          planNotice("alert", "Couldn't import that plan bundle — " + (r.reason || "it could not be read") + ". Nothing was changed.");
+          return;
+        }
+        const p = r.preview;
+        const kinds = (p.kinds || []).map((k) => k[1] + " " + planBundleKindLabel(k[0]).toLowerCase()).join(", ");
+        const current = planLastView || view;
+        const replaces = current && current.items && current.items.length
+          ? " It replaces the plan open now, “" + current.plan_name + "” (" + current.items.length +
+            (current.items.length === 1 ? " item" : " items") + "); Undo brings it back."
+          : "";
+        const decks = p.decks || [];
+        const matched = decks.filter((d) => d.in_library);
+        const missing = decks.filter((d) => !d.in_library);
+        const media = p.media_not_carried || [];
+        pmPrompt({
+          title: "Import a plan bundle",
+          describe:
+            "Creates a service of " + p.item_count + (p.item_count === 1 ? " item" : " items") +
+            (kinds ? " (" + kinds + ")" : "") + "." + replaces +
+            " Presentations are not part of the bundle.",
+          warning: planLiveItemTitle(current)
+            ? "“" + planLiveItemTitle(current) + "” is LIVE. The import replaces the run sheet you are editing; the audience output is unaffected."
+            : "",
+          label: "Service name",
+          value: p.name,
+          confirmLabel: "Import",
+          body: (extra) => {
+            planBundleList(
+              extra,
+              "plan-bundle-decks-missing",
+              missing.length + (missing.length === 1 ? " presentation is" : " presentations are") +
+                " not in this library (they import as “Presentation missing”):",
+              missing.map((d) => "Item " + d.item + ", “" + d.title + "”: " + (d.label ? "“" + d.label + "”" : "an unnamed presentation"))
+            );
+            planBundleList(
+              extra,
+              "plan-bundle-decks-linked",
+              matched.length + (matched.length === 1 ? " presentation links" : " presentations link") + " to this library:",
+              matched.map((d) => "Item " + d.item + ", “" + d.title + "” → “" + (d.label || "presentation") + "”")
+            );
+            planBundleList(
+              extra,
+              "plan-bundle-media",
+              media.length + (media.length === 1 ? " media file is" : " media files are") +
+                " not carried by the bundle (the items import unlinked; relink them here):",
+              media.map((m) => "Item " + m.item + ", “" + m.title + "”" + (m.name ? ": " + m.name : ""))
+            );
+            if (p.themed_items) {
+              const t = document.createElement("p");
+              t.className = "plan-import-kinds";
+              t.id = "plan-bundle-themes";
+              // The host DROPS an override naming a theme it does not hold (86ak0qn15 review):
+              // the item uses the default and the setting is gone, so "falls back" (which
+              // suggests it comes back once the theme is installed) would be untrue.
+              t.textContent = p.themed_items + (p.themed_items === 1 ? " item names" : " items name") +
+                " its own theme. A theme that isn't in this library is not kept: those items use the default theme.";
+              extra.appendChild(t);
+            }
+          },
+          validate: planNameProblem,
+          onConfirm: (name) => {
+            planLifecycleRun("import that plan bundle", true, () =>
+              invoke("confirm_plan_bundle", { token: r.token, name: name.trim() })
+            ).then((ok) => {
+              if (ok)
+                planNotice(
+                  "status",
+                  "Imported " + p.item_count + (p.item_count === 1 ? " item" : " items") +
+                    (missing.length ? ". " + missing.length + " presentation link" + (missing.length === 1 ? " needs" : "s need") + " relinking" : "") +
+                    (media.length ? ". " + media.length + " media item" + (media.length === 1 ? " needs" : "s need") + " relinking" : "") +
+                    "."
+                );
+            });
+          },
+        });
+      }
+
       // A control that cannot work yet: present, disabled, and pointing at the REASON. Never
       // hidden (an operator looking for Publish must be able to find it and learn when it
       // arrives) and never wired to a no-op (a control that looks live and silently does nothing
@@ -10717,9 +10875,26 @@
             dup.textContent = "⧉ Duplicate this service";
             dup.onclick = () => planDuplicatePlan(planLastView);
             box.appendChild(dup);
+            // The plan bundle (FR-139): move this service to another SelahCue, or bring one in.
+            const exp = document.createElement("button");
+            exp.type = "button";
+            exp.className = "pm-btn-ghost plan-sum-btn";
+            exp.id = "plan-sum-export";
+            exp.textContent = "⇪ Export plan…";
+            exp.onclick = () => planExportBundle(planLastView);
+            box.appendChild(exp);
+            const imp = document.createElement("button");
+            imp.type = "button";
+            imp.className = "pm-btn-ghost plan-sum-btn";
+            imp.id = "plan-sum-import-bundle";
+            imp.textContent = "⇩ Import plan bundle…";
+            imp.onclick = () => planImportBundle(planLastView);
+            box.appendChild(imp);
           } else {
             box.appendChild(planDisabledAction("plan-sum-publish", "↑ Publish to team", "plan-sum-later"));
             box.appendChild(planDisabledAction("plan-sum-duplicate", "⧉ Duplicate this service", "plan-sum-later"));
+            box.appendChild(planDisabledAction("plan-sum-export", "⇪ Export plan…", "plan-sum-later"));
+            box.appendChild(planDisabledAction("plan-sum-import-bundle", "⇩ Import plan bundle…", "plan-sum-later"));
             box.appendChild(planReasonNote("plan-sum-later", PLAN_NO_LIFECYCLE_REASON));
           }
         }
@@ -10805,9 +10980,18 @@
           w.textContent = link.label ? "⚠ “" + link.label + "” is missing" : "⚠ presentation missing";
           const m = document.createElement("div");
           m.className = "plan-deck-card-meta";
-          m.textContent = link.label
-            ? "“" + link.label + "” was deleted from the library. Relink a deck or remove this item."
-            : "The linked deck was deleted from the library — relink it.";
+          // Deck number 0 is a link imported from a plan bundle (FR-139) whose presentation
+          // this machine does not hold. It was never in this library, so "deleted" would be
+          // false (86ak196cr review).
+          if (link.id === 0) {
+            m.textContent = link.label
+              ? "“" + link.label + "” is not in this library. Presentations are not part of a plan bundle: import or create it here, then relink it."
+              : "This presentation is not in this library. Relink a deck or remove this item.";
+          } else {
+            m.textContent = link.label
+              ? "“" + link.label + "” was deleted from the library. Relink a deck or remove this item."
+              : "The linked deck was deleted from the library — relink it.";
+          }
           card.appendChild(w);
           card.appendChild(m);
           return card;
