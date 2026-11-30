@@ -148,7 +148,7 @@ export const privacyPolicy: LegalDocument = {
                 "kind": "strong",
                 "children": [{ "kind": "text", "text": "Error and crash reports." }]
               },
-              { "kind": "text", "text": " Our servers send error reports to Sentry, our service provider. The desktop app sends crash reports only if you turn them on in its settings; they are off unless you do. We configure reporting to remove personal data and church content first." }
+              { "kind": "text", "text": " Our servers send error reports to Sentry, our service provider. The desktop app sends crash reports only if you turn them on in its settings; they are off unless you do. Reports are designed to remove personal data and church content before they are sent, but an error message may still contain fragments of the text the software was handling." }
             ],
             "children": []
           },
@@ -1055,7 +1055,7 @@ export const privacyPolicy: LegalDocument = {
                           "kind": "strong",
                           "children": [{ "kind": "text", "text": "What a desktop crash report contains." }]
                         },
-                        { "kind": "text", "text": " The kind of crash, which part of the app crashed, the crash message with quoted values, file paths, email addresses, user names and computer names replaced by a marker, where in the software it happened, the operating system family and processor type, the app version and the time of the crash. It contains no install or device identifier." }
+                        { "kind": "text", "text": " The kind of crash, which part of the app crashed, the crash message, where in the software it happened (function names and, where available, source file names and line numbers), the operating system family and processor type, the app version and the time of the crash. Before a report is saved, the app replaces quoted text, file and folder paths, email addresses, your user name and computer name, access tokens, network addresses and long lists of numbers in the crash message with a marker. It contains no install or device identifier. At most 5 reports are sent a day." }
                       ],
                       "children": []
                     },
@@ -1065,7 +1065,7 @@ export const privacyPolicy: LegalDocument = {
                           "kind": "strong",
                           "children": [{ "kind": "text", "text": "What a server error report contains." }]
                         },
-                        { "kind": "text", "text": " The type of error and its message, where in our server code it happened, the kind of web request and the page address without its query string, a few technical request headers, and our server software versions." }
+                        { "kind": "text", "text": " The type of error and its message, where in our server code it happened (including a few lines of the server's source code), the kind of web request and the page address without its query string, a few technical request headers, and our server software versions." }
                       ],
                       "children": []
                     },
@@ -1075,7 +1075,17 @@ export const privacyPolicy: LegalDocument = {
                           "kind": "strong",
                           "children": [{ "kind": "text", "text": "What we configure reporting to remove." }]
                         },
-                        { "kind": "text", "text": " We configure our reporting to remove personal data before a report is sent, including request bodies, cookies and session tokens, sign-in details, user and account details, email addresses, IP addresses, file paths that contain a user name, and service content such as slides, songs, scripture, service plans, audio, transcripts and sermon notes. Any email address or IP address that still appears in an error message is replaced with a marker." }
+                        { "kind": "text", "text": " We configure our reporting to remove personal data before a report is sent, including request bodies, cookies and session tokens, sign-in details, user and account details, email addresses, IP addresses, file paths, query strings and service content such as slides, songs, scripture, service plans, audio, transcripts and sermon notes. Any email address, IP address or query string that still appears in an error message is replaced with a marker." }
+                      ],
+                      "children": []
+                    },
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "Limits of this removal." }]
+                        },
+                        { "kind": "text", "text": " Removal works by rules applied to text the software wrote when it failed. Reports are designed to remove personal data, but an error message may still contain fragments of the text the software was handling, such as part of a file name or a slide. We use these reports only to find and fix faults." }
                       ],
                       "children": []
                     },
