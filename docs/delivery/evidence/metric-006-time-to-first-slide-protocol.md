@@ -32,9 +32,13 @@ Reset the machine to this exact state before **every** participant:
 
 1. The app is freshly installed from the public beta package (as in the installed-app checklists,
    sections A), on the same machine model for every participant.
-2. **Never launched.** Remove all app data and credentials left by a previous participant (the
-   leftover locations are listed in the checklists, sections J), or restore a clean snapshot. The
+2. **Never launched, from a clean VM (or disk) snapshot: mandatory.** Uninstalling is not enough:
+   the shared data directory and the "SelahCue" credentials survive an uninstall (checklists,
+   sections J). Take the snapshot after step 1 and restore it before every participant. The
    first-run **Activate SelahCue** dialog must appear on launch.
+   - Participants will see the seeded demo plan **Sunday Service** that a clean start creates
+     (`selahcue-desktop/src/main.rs`). That is part of the real first-run experience: leave it, and
+     record whether participants try to use it.
 3. **No account.** The participant is not given an account, email or enrollment key. Account setup
    is optional ("Live presentation works without activation"), and the participant decides what to
    do with the dialog.
@@ -135,19 +139,15 @@ For each participant, record:
 
 ## 7. Pass rule
 
-The PRD gives only the target (≤10 minutes). The rule below is this protocol's reading of it.
-**TO CONFIRM:** the owner ratifies it before the first session.
+The PRD gives only the target (≤10 minutes). **Proposed rule, owner to ratify** before the first
+session:
 
-METRIC-006 **passes** when both of these hold:
+> METRIC-006 **passes** when every participant reaches the first slide **unassisted within
+> 10:00**, or, with 5 or more participants, all but one do.
 
-1. **Every** participant, or every participant but one when there are 5 or more, completed
-   **unassisted** within **10:00**; and
-2. the **median** time to first slide across all participants is **≤ 10:00**. For this median, a
-   participant who was not completed counts as 20:00, and an assisted completion counts at its
-   actual time.
-
-With 3 participants this means 3 of 3 unassisted within 10:00. With 5, it means at least 4 of 5.
-Otherwise METRIC-006 **fails**. Report the result exactly as measured. Do not re-run a
+With 3 participants this means 3 of 3; with 5, at least 4 of 5. Otherwise METRIC-006 **fails**.
+Report the median time to first slide alongside the verdict, as context (it is not a separate
+condition: the rule above already implies it is within 10:00). Report the result exactly as measured. Do not re-run a
 participant, and do not drop an outlier.
 
 If the participants included both Windows and macOS, apply the rule to the combined group, and
