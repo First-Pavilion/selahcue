@@ -248,15 +248,22 @@ NDI_DIR := $(abspath $(DESKTOP)/vendor/ndi/$(NDI_OS))
 # DYLD_FALLBACK_LIBRARY_PATH is NOT in that search, so without NDI_RUNTIME_DIR_V6 the dev run
 # silently comes up with NDI off. The packaged apps find it on their own (next to the .exe on
 # Windows, Contents/Frameworks via the installer's rpath on macOS).
+# NDI_RUNTIME is the exact file grafton-ndi 3 loads from that directory on this OS (Linux loads the
+# versioned soname, which scripts/fetch_ndi_sdk.sh links). The NDI gates below key off it, not off
+# the SDK headers: the build no longer reads any SDK file, so headers without the runtime would
+# build NDI in and then come up with it off.
 ifeq ($(UNAME),Darwin)
 NDI_LOADER := DYLD_FALLBACK_LIBRARY_PATH="$(NDI_DIR)/lib" NDI_RUNTIME_DIR_V6="$(NDI_DIR)/lib"
+NDI_RUNTIME := $(NDI_DIR)/lib/libndi.dylib
 else ifeq ($(UNAME),Linux)
 NDI_LOADER := LD_LIBRARY_PATH="$(NDI_DIR)/lib/x86_64-linux-gnu" NDI_RUNTIME_DIR_V6="$(NDI_DIR)/lib/x86_64-linux-gnu"
+NDI_RUNTIME := $(NDI_DIR)/lib/x86_64-linux-gnu/libndi.so.6
 else
 NDI_LOADER := NDI_RUNTIME_DIR_V6="$(NDI_DIR)/lib/x64"
+NDI_RUNTIME := $(NDI_DIR)/lib/x64/Processing.NDI.Lib.x64.dll
 endif
 
-# Auto-enable NDI for the dev run targets when the SDK has been vendored, so ONE `make run` brings
+# Auto-enable NDI for the dev run targets when the NDI runtime has been vendored, so ONE `make run` brings
 # up the output window + operator WITH NDI when it's available — and still runs (NDI off) when it
 # isn't, with a one-line note. Force NDI (or force-off) explicitly with `make run NDI=1` / `NDI=0`.
 NDI ?= auto
@@ -265,16 +272,16 @@ NDI_ON :=
 else ifeq ($(NDI),1)
 NDI_ON := 1
 else
-NDI_ON := $(wildcard $(NDI_DIR)/include/Processing.NDI.Lib.h)
+NDI_ON := $(wildcard $(NDI_RUNTIME))
 endif
 ifeq ($(strip $(NDI_ON)),)
 DESKTOP_FEATURES := --features encryption
 DESKTOP_ENV :=
-NDI_STATUS := off (no vendored SDK — run scripts/fetch_ndi_sdk.sh to enable NDI output)
+NDI_STATUS := off (no vendored NDI runtime at $(NDI_RUNTIME) — run scripts/fetch_ndi_sdk.sh to enable NDI output)
 else
 DESKTOP_FEATURES := --features encryption,ndi
-DESKTOP_ENV := NDI_SDK_DIR="$(NDI_DIR)" $(NDI_LOADER)
-NDI_STATUS := on (vendored SDK)
+DESKTOP_ENV := $(NDI_LOADER)
+NDI_STATUS := on (vendored runtime)
 endif
 
 # At-rest encryption (FR-154; 86akgrz3b) — unconditionally on for both the output window
@@ -594,16 +601,16 @@ OUTPUT_ARGS ?=
 output: ## Run only the output window (native audience output + LAN control server; NDI auto; OUTPUT_ARGS=... passes flags, see `selahcue-output --help`)
 	$(DESKTOP_ENV) $(CARGO) run $(WS) -p selahcue-desktop $(DESKTOP_FEATURES) $(PROFILE_FLAG) $(if $(OUTPUT_ARGS),-- $(OUTPUT_ARGS))
 
-ndi-preflight: ## (internal) verify the repo-vendored NDI SDK is populated for this OS
-	@test -f "$(NDI_DIR)/include/Processing.NDI.Lib.h" || { \
-	  echo "ERROR: the NDI SDK is not vendored at $(NDI_DIR)."; \
+ndi-preflight: ## (internal) verify the repo-vendored NDI runtime is present for this OS
+	@test -f "$(NDI_RUNTIME)" || { \
+	  echo "ERROR: the NDI runtime is not vendored at $(NDI_RUNTIME)."; \
 	  echo "  Install/unzip the NDI SDK (https://ndi.video/), then vendor it into the repo:"; \
 	  echo "      scripts/fetch_ndi_sdk.sh            # or pass the SDK path as an argument"; \
 	  echo "  Details: implementation/desktop/vendor/ndi/README.md"; \
 	  exit 1; }
 
-output-ndi: ndi-preflight ## Force the output window WITH NDI (errors if the SDK isn't vendored; `make run` enables NDI automatically; takes OUTPUT_ARGS like `output`)
-	NDI_SDK_DIR="$(NDI_DIR)" $(NDI_LOADER) $(CARGO) run $(WS) -p selahcue-desktop --features ndi $(PROFILE_FLAG) $(if $(OUTPUT_ARGS),-- $(OUTPUT_ARGS))
+output-ndi: ndi-preflight ## Force the output window WITH NDI (errors if the runtime isn't vendored; `make run` enables NDI automatically; takes OUTPUT_ARGS like `output`)
+	$(NDI_LOADER) $(CARGO) run $(WS) -p selahcue-desktop --features ndi $(PROFILE_FLAG) $(if $(OUTPUT_ARGS),-- $(OUTPUT_ARGS))
 
 operator: stt-preflight release-ai-guard stage-operator-binaries ## Run only the operator shell (connects to a running output window, else a standalone demo)
 	@echo ">> live transcript (STT): $(STT_STATUS)"
@@ -1057,7 +1064,7 @@ build: ## Build the desktop workspace
 # prerequisite that builds anything else (the plain workspace build, say, which has no `ndi`)
 # is a different cargo cache entry — it leaves the real compile to happen inside the background
 # job, where a failure is easy to miss and a long link looks like a hung start. Same crate, same
-# features, same profile, same env (grafton-ndi's build script needs NDI_SDK_DIR) — so by the
+# features, same profile, same env (the NDI runtime search path) — so by the
 # time we background it, `cargo run` has nothing left to do but launch.
 # `make ci`/`check`/`clippy` deliberately do NOT use this: they stay on the default, native-free
 # build so CI never needs the NDI SDK.
