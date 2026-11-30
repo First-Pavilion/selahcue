@@ -2,6 +2,7 @@ from datetime import datetime
 
 import strawberry
 from django.conf import settings
+from django.utils import timezone
 from strawberry.extensions import DisableIntrospection
 
 from selahcue_api.apps.catalogue.admin import read_admin_catalogue, set_admin_price, set_admin_grant, rename_admin_plan, require_admin_catalogue_permission
@@ -13,6 +14,7 @@ from selahcue_api.apps.accounts.services import (
     create_customer,
     search_customers,
 )
+from selahcue_api.apps.devices.limits import effective_device_limit
 from selahcue_api.apps.license_keys.models import AppLicenseKey
 from selahcue_api.apps.license_keys.services import (
     GenerateLicenseKeyData,
@@ -111,10 +113,12 @@ class AdminLicenseKeySummary:
     feature_scope: str
     starts_at: str
     expires_at: str
-    # How many device instances this licence admits: the ONE device limit. Activation enforces
-    # it, the signed manifest publishes it as `instances_limit` and the refresh endpoint reports
-    # it as `instances.limit`. It is copied from the plan at issuance (86ak5mn0m); the org has no
-    # limit of its own, so this is the only number the console can show for "how many devices".
+    # How many device instances this licence admits RIGHT NOW: `effective_device_limit`, the
+    # one number activation enforces, the signed manifest publishes as `instances_limit` and the
+    # refresh endpoint reports as `instances.limit`. It is the key's own `device_limit` (copied
+    # from the plan at issuance, 86ak5mn0m), raised while a staff plan grant such as the beta is
+    # active (17tnw2bhkd2). Read-only here: no admin mutation takes a device limit as input, so
+    # showing the effective number cannot change what an edit writes.
     device_limit: int
 
 
@@ -219,7 +223,7 @@ def license_key_to_summary(license_key: AppLicenseKey) -> AdminLicenseKeySummary
         feature_scope=license_key.feature_scope,
         starts_at=license_key.starts_at.isoformat(),
         expires_at=license_key.expires_at.isoformat(),
-        device_limit=license_key.device_limit,
+        device_limit=effective_device_limit(license_key, timezone.now()),
     )
 
 
@@ -235,7 +239,7 @@ def license_key_to_type(license_key: AppLicenseKey) -> AdminLicenseKey:
         feature_scope=license_key.feature_scope,
         starts_at=license_key.starts_at.isoformat(),
         expires_at=license_key.expires_at.isoformat(),
-        device_limit=license_key.device_limit,
+        device_limit=effective_device_limit(license_key, timezone.now()),
         _model=license_key,
     )
 

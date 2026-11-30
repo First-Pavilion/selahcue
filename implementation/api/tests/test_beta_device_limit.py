@@ -417,3 +417,30 @@ def test_one_instant_per_manifest_at_exactly_the_beta_end(client, clock, monkeyp
     assert signed["plan_ends_at"] is None
     assert signed["instances_limit"] == 1
     assert signed["grants"]["watermark"] is True  # Free value, not Beta's False
+
+
+@override_settings(**BETA_ON, SELAHCUE_TRUST_ACTOR_HEADERS=True)
+def test_admin_shows_the_effective_limit_not_the_keys_own(client, clock):
+    from test_admin_license_key_slice import post_admin_graphql
+
+    org, email = self_service_org()
+    assert activate(client, login(client, email), 1).status_code == 200
+    assert licence_of(org).device_limit == 1  # premise: the Free key's own limit
+    query = """
+        query ($search: String!) {
+          adminCustomers(search: $search, first: 5) {
+            nodes { licenseKeys { nodes { deviceLimit } } }
+          }
+        }
+    """
+
+    def shown():
+        reply = post_admin_graphql(client, query, {"search": "Grace"}, permissions="view_customers")
+        body = reply.json()
+        assert "errors" not in body, body
+        nodes = body["data"]["adminCustomers"]["nodes"][0]["licenseKeys"]["nodes"]
+        return [node["deviceLimit"] for node in nodes]
+
+    assert shown() == [10]
+    clock["now"] = END  # beta over: back to the key's own number
+    assert shown() == [1]
