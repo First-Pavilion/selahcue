@@ -6,11 +6,11 @@
 - Parent goal ID: NONE
 - Title: Installers ship no NDI; the app loads only NDI's signed, official runtime and offers a user-started install
 - Role: backend-engineer
-- Status: ACTIVE
+- Status: GATE_REVIEW
 - Execution engine: goal
 - ClickUp task: https://app.clickup.com/t/17tnw2bmc7j
 - Created: 2026-11-30T07:00:00Z
-- Updated: 2026-11-30T07:00:00Z
+- Updated: 2026-11-30T09:30:00Z
 - Maximum iterations: 8
 - Independent verification required: yes
 
@@ -71,12 +71,12 @@ All mandatory rows must be `PASS` for `VERIFIED_COMPLETE`.
 
 | ID | Mandatory | Criterion | Verifier | Expected result | Evidence | Status |
 |---|---|---|---|---|---|---|
-| C-001 | yes | Installer configs list no NDI file | `scripts/check_windows_bundle.py --self-test`, `python3 scripts/test_macos_installer.py` | all tests pass | PR description | PENDING |
-| C-002 | yes | Release loading uses only the verified official path | `cargo test -p selahcue-ndi-runtime` and `--release` | pass | PR description | PENDING |
-| C-003 | yes | Download is size-capped with a biting test | mutation of the cap makes the test fail | RED then GREEN | PR description | PENDING |
-| C-004 | yes | Screens page shows not-installed state, button, link | `python3 scripts/operator_headless.py` | pass | PR description | PENDING |
-| C-005 | yes | Local gates pass | make check/clippy/test, operator clippy/test, ndi clippy, actionlint, validators, self-tests, launch reachability | all green | PR description | PENDING |
-| C-006 | yes | Independent review | Cody, Shadow, Quinn, Uma | no open blocking findings | review Artifact | PENDING |
+| C-001 | yes | Installer configs list no NDI file | `scripts/check_windows_bundle.py --self-test`, `python3 scripts/test_macos_installer.py` | all tests pass | PR #475 + report https://claude.ai/artifact/NxGWfDvTAeUhVsAHxqxecp | PASS |
+| C-002 | yes | Release loading uses only the verified official path | `cargo test -p selahcue-ndi-runtime` and `--release` | pass | PR #475 + report https://claude.ai/artifact/NxGWfDvTAeUhVsAHxqxecp; live release load of /usr/local/lib/libndi.dylib passed | PASS |
+| C-003 | yes | Download is size-capped with a biting test | mutation of the cap makes the test fail | RED then GREEN | PR #475 + report https://claude.ai/artifact/NxGWfDvTAeUhVsAHxqxecp (Quinn mutation run) | PASS |
+| C-004 | yes | Screens page shows not-installed state, button, link | `python3 scripts/operator_headless.py` | pass | 3284/3284, PR #475 + report https://claude.ai/artifact/NxGWfDvTAeUhVsAHxqxecp | PASS |
+| C-005 | yes | Local gates pass | make check/clippy/test, operator clippy/test, ndi clippy, actionlint, validators, self-tests, launch reachability | all green | PR #475 + report https://claude.ai/artifact/NxGWfDvTAeUhVsAHxqxecp (pwsh/killpg-limited tests noted) | PASS |
+| C-006 | yes | Independent review | Cody, Shadow, Quinn, Uma | no open blocking findings | PR #475 + report https://claude.ai/artifact/NxGWfDvTAeUhVsAHxqxecp | PASS |
 
 Allowed criterion statuses: `PENDING`, `PASS`, `FAIL`, `BLOCKED`, `NOT_APPLICABLE`.
 
@@ -93,11 +93,21 @@ Allowed criterion statuses: `PENDING`, `PASS`, `FAIL`, `BLOCKED`, `NOT_APPLICABL
 
 - Target criterion: C-001..C-005
 - Hypothesis: one shared crate serves both the host (load) and the operator (status, install).
-- Change or investigation: see PR.
-- Verifier executed: pending
-- Result: pending
-- New evidence: pending
-- Decision: iterate
+- Change or investigation: 66b4d50e (implementation), c6b24d4b (merge of origin/main 59304570).
+- Verifier executed: local gates listed in C-005; headless gate; live release load.
+- Result: PASS.
+- New evidence: PR #475 description.
+- Decision: iterate (independent review).
+
+### Iteration 2
+
+- Target criterion: C-006
+- Hypothesis: independent review finds gaps the author's tests cannot.
+- Change or investigation: Cody, Shadow, Quinn, Uma on c6b24d4b; fixes in 0ebc63e3, bcf946ce, 77d44809; each reviewer re-checked.
+- Verifier executed: reviewer re-checks; mutation runs (9 mutations RED); gates re-run.
+- Result: PASS, no open blocking findings. Open: Windows DLL signer confirmation, minimum version decision.
+- New evidence: https://claude.ai/artifact/NxGWfDvTAeUhVsAHxqxecp
+- Decision: gate-review
 
 ## Risks and rollback
 
@@ -112,9 +122,9 @@ Allowed criterion statuses: `PENDING`, `PASS`, `FAIL`, `BLOCKED`, `NOT_APPLICABL
 
 ## Final evaluation
 
-- Validator command: `python3 ~/.claude/skills/goal/scripts/validate_goal_contract.py docs/delivery/goals/TASK-17tnw2bmc7j-ndi-install-on-first-use.md`
-- Validator result: pending
-- Independent verification result: pending
-- Terminal state: pending
-- Remaining failed or blocked criteria: pending
-- ClickUp final evidence comment: pending
+- Validator command: `python3 ~/.claude/skills/goal/scripts/validate_goal_contract.py docs/delivery/goals/TASK-17tnw2bmc7j-ndi-install-on-first-use.md --completion`
+- Validator result: see PR #475
+- Independent verification result: Cody approve; Shadow pass with accepted risk; Quinn pass after fixes; Uma approve with changes (done)
+- Terminal state: GATE_REVIEW (owner: Windows signer confirmation run, minimum-version decision, ready/merge instruction)
+- Remaining failed or blocked criteria: none
+- ClickUp final evidence comment: https://app.clickup.com/t/17tnw2bmc7j
