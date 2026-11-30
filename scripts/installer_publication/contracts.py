@@ -36,6 +36,25 @@ GATE_IDS = (
     "package-secret-controls", "entitlement-key-enforcement", "cloud-transcription",
     "cloud-notes", "quota-provider-reconciliation", "presentation-offline-degradation",
 )
+# Cloud AI is an explicit acceptance declaration, never an omission. "accepted" requires every
+# gate in GATE_IDS, the three cloud gates included. "server_disabled" records that cloud AI is
+# switched off on the server for this release: the three cloud gates must then be absent (cloud
+# evidence beside an "off" claim is ambiguous and refused), the server-disabled gate must carry
+# retained evidence of the switch, and every other gate stays required. The website manifest
+# states the result as `cloud_ai` ("accepted" or "not_accepted").
+CLOUD_AI_STATES = ("accepted", "server_disabled")
+CLOUD_GATE_IDS = ("cloud-transcription", "cloud-notes", "quota-provider-reconciliation")
+CLOUD_OFF_GATE_ID = "cloud-ai-server-disabled"
+MANIFEST_CLOUD_AI = {"accepted": "accepted", "server_disabled": "not_accepted"}
+
+
+def required_gate_ids(cloud_ai: str) -> tuple[str, ...]:
+    """The exact gate set an acceptance record must carry for its declared cloud AI state."""
+    if cloud_ai == "accepted":
+        return GATE_IDS
+    require(cloud_ai == "server_disabled", "Unsupported cloud AI declaration")
+    return tuple(gate for gate in GATE_IDS if gate not in CLOUD_GATE_IDS) + (CLOUD_OFF_GATE_ID,)
+
 
 _EXTENSIONS = dict(zip(ARTIFACT_IDS, (".exe", ".dmg", ".deb"), strict=True))
 _CONTENT_TYPES = dict(zip(ARTIFACT_IDS, (
@@ -221,6 +240,7 @@ class Acceptance:
     reviewer: str
     reviewed_at: str
     decision: str
+    cloud_ai: str
     gates: tuple[Gate, ...]
 
 
@@ -664,17 +684,26 @@ def _accepted_artifact(value) -> AcceptedArtifact:
 
 def _gate(value) -> Gate:
     row = _record(value, Gate)
-    return Gate(_enum(row["id"], GATE_IDS), _ref(row["evidence"]))
+    return Gate(_enum(row["id"], GATE_IDS + (CLOUD_OFF_GATE_ID,)), _ref(row["evidence"]))
 
 
 def parse_acceptance(raw: bytes) -> Acceptance:
     row = _record(read_json(raw), Acceptance)
-    gates = _array(row["gates"], _gate, len(GATE_IDS), len(GATE_IDS))
+    cloud_ai = _enum(row["cloud_ai"], CLOUD_AI_STATES)
+    gates = _array(row["gates"], _gate, 1, len(GATE_IDS) + 1)
     _distinct(gates, "id")
+    ids = {gate.id for gate in gates}
+    if cloud_ai == "server_disabled":
+        require(not ids & set(CLOUD_GATE_IDS),
+                "Cloud AI is declared server-disabled but cloud gate evidence is present; declare one state")
+    else:
+        require(CLOUD_OFF_GATE_ID not in ids,
+                "Cloud AI is declared accepted but a server-disabled gate is present; declare one state")
+    require(ids == set(required_gate_ids(cloud_ai)), "Acceptance gates differ from those its cloud AI state requires")
     return Acceptance(
         1, _hex(row["source_commit"], 40), semver(row["version"]), _sha(row["profile_sha256"]),
         _artifacts(row["artifacts"], _accepted_artifact), _text(row["reviewer"]), _timestamp(row["reviewed_at"]),
-        _enum(row["decision"], ("accepted_for_publication",)), gates,
+        _enum(row["decision"], ("accepted_for_publication",)), cloud_ai, gates,
     )
 
 
