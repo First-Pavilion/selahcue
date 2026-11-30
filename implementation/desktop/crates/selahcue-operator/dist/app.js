@@ -4809,15 +4809,16 @@
           clearAll();
           return;
         }
-        // The download/update dialog (#dl-modal) is modal too, but it is a static element toggled by
-        // [hidden], not a .pm-confirm-back, so it used to fall through: with focus on one of its
-        // buttons ←/→ moved Live to the previous/next slide behind it, and its own Esc (Cancel) also
-        // armed the double-Esc, so a second Esc right after it closed ran Clear All. Its own listener
-        // handles Esc + the Tab trap; here every other key stops, and Esc never arms Clear All.
-        // The emergency CHORDS above still pierce; ⌘K (the palette) does not, since a palette command
-        // could drive Live behind the dialog.
-        const dlBack = document.getElementById("dl-modal-back");
-        if (dlBack && !dlBack.hidden) {
+        // An open dialog is modal (17tnw2bm4bd; owner decision 2026-11-29, UX-CANONICAL §3): every
+        // dialog — confirm, prompt, link picker, media library, the download dialog, the Transcripts
+        // consent and regeneration dialogs, account setup — carries the `.pm-confirm-back` sentinel
+        // (scDialog / scDialogOpen), and while one is up NO other key reaches Live: not B, not Esc
+        // (and Esc never ARMS Clear All, so Esc, close, Esc is not a double-tap), not Enter / Space /
+        // arrows / Backspace / ".", not ⌘1–7, and not ⌘K, since a palette command could drive Live
+        // behind the dialog. Only the two emergency CHORDS above pierce, and the emergency bar stays
+        // clickable (the scrim stops 56px above it). The dialog's own listener (scDialog) handles Esc
+        // and the Tab trap.
+        if (document.querySelector(".pm-confirm-back")) {
           disarm();
           return;
         }
@@ -4828,10 +4829,6 @@
           if (window.__cmdPalette) window.__cmdPalette.open();
           return;
         }
-        // A destructive-confirm alertdialog is modal: suppress surface navigation (⌘1–7) and
-        // everything below it while it is up (its own capture listener handles Esc + the Tab trap).
-        // The emergency blackout / clear-all CHORDS above still pierce — that is deliberate safety.
-        if (document.querySelector(".pm-confirm-back")) return;
         // While a modal (palette / shortcuts) is open, Esc closes it and transport/
         // emergency-arming keys are suppressed (the palette input's own listener drives
         // its arrows/Enter). The emergency CHORDS above still pierce.
@@ -6011,7 +6008,16 @@
         const progbytes = $("dl-modal-progbytes"), progpct = $("dl-modal-progpct");
         const note = $("dl-modal-note"), live = $("dl-modal-live");
         const btnHide = $("dl-modal-hide"), btnSecondary = $("dl-modal-secondary"), btnPrimary = $("dl-modal-primary");
+        const btnX = $("dl-modal-x"); // the shared ×: the same safe step as Hide, offered exactly when Hide is
         const pill = $("dl-pill");
+        // On the shared dialog stack while it is on screen (scDialogOpen): the `.pm-confirm-back`
+        // sentinel goes on the scrim, so no plain live key reaches Live behind it, and the one Esc /
+        // Tab-trap listener drives it. Never dismissed by the backdrop (a stray click must not cancel a
+        // download), and Esc does nothing while it verifies (a verify can't be safely aborted).
+        let stackHandle = null;
+        function onEscape() { if (state !== "verifying" && !btnSecondary.hidden) btnSecondary.click(); }
+        function register() { if (!stackHandle) stackHandle = scDialogOpen({ back: back, dlg: dialog, onEscape: onEscape }); }
+        function release() { if (stackHandle) { scDialogRelease(stackHandle); stackHandle = null; } }
 
         // Asset descriptors — the SAME dialog serves the Whisper model + (later) a Bible translation.
         const MODEL = {
@@ -6053,6 +6059,7 @@
         }
         function announce(msg) { if (live) live.textContent = msg; }
         function btn(el, show, label, disabled) {
+          if (el === btnHide && btnX) btnX.hidden = !show;
           if (!show) { el.hidden = true; return; }
           el.hidden = false; if (label != null) el.textContent = label; el.disabled = !!disabled;
         }
@@ -6063,15 +6070,28 @@
           }, 0);
         }
         function openModal() {
-          if (back.hidden) { prevFocus = document.activeElement; back.hidden = false; }
+          // Review fix 3: focus moves INTO the dialog when it appears. Left on the control behind
+          // the scrim, a native Enter / Space would activate that control again (the keymap guard
+          // stops the live keys, not a button's own activation). The title takes it: Enter / Space
+          // there do nothing, so a stray key cannot Cancel the download either; ready / failed
+          // then move focus to their primary action as before.
+          if (back.hidden) {
+            prevFocus = document.activeElement;
+            back.hidden = false;
+            title.tabIndex = -1;
+            scDialogFocus(title);
+          }
+          register();
           pill.hidden = true; backgrounded = false;
         }
         function closeModal() {
           clearTimeout(readyTimer);
+          release();
           back.hidden = true; pill.hidden = true; state = "idle"; active = false; backgrounded = false;
           if (prevFocus && prevFocus.focus) try { prevFocus.focus(); } catch (e) {}
         }
         function hideToBackground() {
+          release();
           back.hidden = true; backgrounded = true; pill.hidden = false;
           pill.textContent = "Downloading… " + lastPct + "%";
           try { pill.focus(); } catch (e) {}
@@ -6178,6 +6198,7 @@
         }
 
         btnHide.addEventListener("click", hideToBackground);
+        if (btnX) btnX.addEventListener("click", hideToBackground);
         pill.addEventListener("click", () => { pill.hidden = true; openModal(); reRender(); focusMain(); });
         btnSecondary.addEventListener("click", () => {
           // Cancel / Not now — abort the in-flight download + stop the pending listen, then close.
@@ -6190,19 +6211,7 @@
           // Retry / Try again — re-run the download+listen flow; incoming phases re-render the dialog.
           if (asset.retry) asset.retry();
         });
-        // Focus trap + Esc=Cancel (never during Verifying — can't safely abort a verify).
-        dialog.addEventListener("keydown", (ev) => {
-          if (ev.key === "Escape") {
-            if (state !== "verifying" && !btnSecondary.hidden) { ev.preventDefault(); btnSecondary.click(); }
-            return;
-          }
-          if (ev.key !== "Tab") return;
-          const f = Array.prototype.filter.call(dialog.querySelectorAll("button"), (b) => !b.hidden && !b.disabled);
-          if (!f.length) return;
-          const first = f[0], last = f[f.length - 1];
-          if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
-          else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
-        });
+        // Focus trap + Esc=Cancel (never during Verifying): the shared dialog listener (register()).
 
         // The SAME dialog serves the speech model (stt://phase) and any Bible translation
         // (bible://phase, whose payload carries the translation name + catalog id). Each wrapper
@@ -6856,10 +6865,19 @@
           else if (e.key === "ArrowUp") { e.preventDefault(); active = Math.max(0, active - 1); paint(); }
           else if (e.key === "Enter") { e.preventDefault(); runAt(active); }
           else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
-          // Trap Tab: #cmd-input is the only focusable node in the dialog, so keep it here
-          // (aria-modal requires focus not to escape to the page behind the palette).
-          else if (e.key === "Tab") { e.preventDefault(); }
+          // Trap Tab between the input and the shared × (the dialog's only two focusable nodes):
+          // aria-modal requires focus not to escape to the page behind the palette.
+          else if (e.key === "Tab") { e.preventDefault(); if (paletteX) paletteX.focus(); }
         });
+        // The shared dialog × (17tnw2bm4bd: one header and close across every dialog).
+        const paletteX = document.getElementById("cmd-close");
+        if (paletteX) {
+          paletteX.addEventListener("click", closePalette);
+          paletteX.addEventListener("keydown", (e) => {
+            if (e.key === "Tab") { e.preventDefault(); input.focus(); }
+            else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
+          });
+        }
         palette.addEventListener("click", (e) => { if (e.target === palette) closePalette(); });
         if (shortcuts) shortcuts.addEventListener("click", (e) => { if (e.target === shortcuts) closeShortcuts(); });
         const scClose = document.getElementById("sc-close");
@@ -7015,8 +7033,17 @@
           else if (e.key === "ArrowUp") { e.preventDefault(); active = Math.max(0, active - 1); paint(); }
           else if (e.key === "Enter") { e.preventDefault(); openAt(active); }
           else if (e.key === "Escape") { e.preventDefault(); close(); }
-          else if (e.key === "Tab") { e.preventDefault(); } // trap focus (aria-modal: #gsearch-input is the only tabbable node)
+          // Trap focus between the input and the shared × (aria-modal: the only two tabbable nodes).
+          else if (e.key === "Tab") { e.preventDefault(); if (searchX) searchX.focus(); }
         });
+        const searchX = document.getElementById("gsearch-close");
+        if (searchX) {
+          searchX.addEventListener("click", close);
+          searchX.addEventListener("keydown", (e) => {
+            if (e.key === "Tab") { e.preventDefault(); input.focus(); }
+            else if (e.key === "Escape") { e.preventDefault(); close(); }
+          });
+        }
         modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
 
         window.__gsearch = { open, close, isOpen };
@@ -7850,7 +7877,7 @@
       let pmDrag = null; // active canvas drag: {index, startX, startY, ox, oy, w, h}
       let pmLastSelKey = null; // (slide id):(element index) of the last selection, to announce a change
       // The open media-library modal's state, or null: {back, mode: "insert"|"replace", target,
-      // selected: Set<asset id>, opener, prevFilter, removing: null | {trigger}}.
+      // selected: Set<asset id>, opener, prevFilter, dialog: the scDialog handle}.
       // The library is a MODAL picker (PRESENTATION-MEDIA-LIBRARY-MODAL-spec.md) built on demand by
       // pmOpenMediaModal and removed by pmCloseMediaModal; pmRenderMedia draws into it only while open.
       let pmMediaModal = null;
@@ -8091,13 +8118,158 @@
         if (pmToastTimer) { clearTimeout(pmToastTimer); pmToastTimer = null; }
       }
 
+      // === The console's ONE dialog pattern (scDialog) — COMPONENT-SPECS.md §1.2 ==================
+      // Every modal dialog (confirm, prompt, link picker, media library, download, the Transcripts
+      // consent and regeneration dialogs, account setup) is a `.pm-confirm-back` scrim holding one
+      // `.sc-dlg` card, registered on ONE stack here:
+      //   * the scrim stops 56px above the bottom (`inset: 0 0 56px 0`), so the emergency bar
+      //     (BLACKOUT / CLEAR ALL) stays visible and clickable;
+      //   * `.pm-confirm-back` is the sentinel the global keymap looks for: while one exists, no
+      //     plain live key (B, Esc Esc, Enter, arrows, Space, Backspace, ⌘1–7, ⌘K) reaches Live.
+      //     Only the Ctrl/Cmd+Shift+B and Ctrl/Cmd+Shift+. chords pierce (owner, 2026-11-29);
+      //   * ONE capture listener owns Esc and the Tab trap, for the TOP dialog only, so a confirm
+      //     stacked over the media library closes alone and focus goes back into the library;
+      //   * one header (`.sc-dlg-head`: title + the shared × `.sc-dlg-x`), widths from a fixed set
+      //     (`.sc-dlg-sm` 420, `.sc-dlg-md` 560, `.sc-dlg-lg` 760) and one radius (14px). The
+      //     download dialog keeps its Figma-pinned 360px / 16px card (DLM-007).
+      // A static dialog (the download dialog, the account card) registers an existing element with
+      // scDialogOpen(); a built one comes from scDialog(), which pmConfirm/pmPrompt also use.
+      const scDialogStack = [];
+      function scDialogTop() { return scDialogStack.length ? scDialogStack[scDialogStack.length - 1] : null; }
+      function scDialogFocusables(dlg) {
+        // Visible + enabled, queried live (tiles, search hits and form views come and go).
+        // getClientRects, not offsetParent: offsetParent is null inside a position:fixed dialog.
+        return Array.prototype.filter.call(
+          dlg.querySelectorAll("button, input, textarea, select, [href], [tabindex]"),
+          (n) => !n.disabled && n.tabIndex !== -1 && !n.closest("[hidden]") &&
+            (n.offsetWidth > 0 || n.offsetHeight > 0 || n.getClientRects().length > 0)
+        );
+      }
+      // Focus without scrolling the page sideways (the console can be wider than the window).
+      function scDialogFocus(el) {
+        if (!el || !el.focus) return;
+        try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+      }
+      // Register an open dialog. o: { back, dlg, onEscape?, onKey?, backdrop? }. `back` carries the
+      // `.pm-confirm-back` sentinel exactly as long as it is registered. Returns the handle that
+      // scDialogRelease takes.
+      function scDialogOpen(o) {
+        const h = { back: o.back, dlg: o.dlg, onEscape: o.onEscape || null, onKey: o.onKey || null, onBackdrop: null };
+        h.back.classList.add("pm-confirm-back", "sc-dlg-back");
+        h.back.style.zIndex = String(200 + scDialogStack.length * 2); // each layer above the last
+        if (o.backdrop) {
+          h.onBackdrop = (ev) => { if (ev.target === h.back && scDialogTop() === h) o.backdrop(); };
+          h.back.addEventListener("mousedown", h.onBackdrop);
+        }
+        scDialogStack.push(h);
+        return h;
+      }
+      function scDialogRelease(h) {
+        if (!h) return;
+        const i = scDialogStack.indexOf(h);
+        if (i >= 0) scDialogStack.splice(i, 1);
+        if (h.onBackdrop) h.back.removeEventListener("mousedown", h.onBackdrop);
+        h.back.classList.remove("pm-confirm-back");
+        h.back.style.zIndex = "";
+      }
+      document.addEventListener("keydown", (ev) => {
+        const top = scDialogTop();
+        if (!top) return;
+        // The emergency chords belong to the global keymap (window, capture: it already ran).
+        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.code === "KeyB" || ev.code === "Period")) return;
+        if (ev.key === "Escape") {
+          // Swallowed even when this dialog may not be dismissed (the download dialog while it
+          // verifies): a stray Esc never closes the layer below or reaches anything else.
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          if (top.onEscape) top.onEscape();
+          return;
+        }
+        if (ev.key === "Tab") {
+          // The console behind the scrim is not inert and holds GO LIVE / Next: Tab stays inside.
+          ev.preventDefault();
+          const els = scDialogFocusables(top.dlg);
+          if (!els.length) return;
+          const i = els.indexOf(document.activeElement);
+          const n = ev.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i < 0 || i >= els.length - 1 ? 0 : i + 1);
+          scDialogFocus(els[n]);
+          return;
+        }
+        if (top.onKey) top.onKey(ev);
+      }, true);
+      // The shared header: the title and the one × button. Returns { head, title, x }.
+      function scDialogHeader(o) {
+        const head = document.createElement("div");
+        head.className = "sc-dlg-head" + (o.headClass ? " " + o.headClass : "");
+        const title = document.createElement(o.titleTag || "h2");
+        title.className = "sc-dlg-title" + (o.titleClass ? " " + o.titleClass : "");
+        if (o.titleId) title.id = o.titleId;
+        title.textContent = o.title || "";
+        head.appendChild(title);
+        let x = null;
+        if (o.close !== false) {
+          x = document.createElement("button");
+          x.type = "button";
+          x.className = "sc-dlg-x" + (o.closeClass ? " " + o.closeClass : "");
+          if (o.closeId) x.id = o.closeId;
+          x.setAttribute("aria-label", o.closeLabel || "Close");
+          x.textContent = "✕";
+          head.appendChild(x);
+        }
+        return { head, title, x };
+      }
+      // Build and open a dialog. opts: { title, titleId, size: "sm"|"md"|"lg", role, className,
+      // backId, backClass, headClass, titleClass, closeId, closeClass, closeLabel, close: false,
+      // onEscape (default: close; null: Esc does nothing), onX, onKey, backdrop (fn, default none),
+      // onClose, stack }. `stack: true` opens over another dialog (a confirm over the media
+      // library); otherwise one is refused while any dialog is up (it would duplicate fixed ids).
+      // The caller appends body and actions to `.dlg` and calls `.close()` (idempotent).
+      function scDialog(opts) {
+        if (!opts.stack && document.querySelector(".pm-confirm-back")) return null;
+        const back = document.createElement("div");
+        back.className = "pm-confirm-back sc-dlg-back" + (opts.backClass ? " " + opts.backClass : "");
+        if (opts.backId) back.id = opts.backId;
+        const dlg = document.createElement("div");
+        dlg.className = "sc-dlg sc-dlg-" + (opts.size || "sm") + (opts.className ? " " + opts.className : "");
+        dlg.setAttribute("role", opts.role || "dialog");
+        dlg.setAttribute("aria-modal", "true");
+        if (opts.titleId) dlg.setAttribute("aria-labelledby", opts.titleId);
+        const hd = scDialogHeader(opts);
+        dlg.appendChild(hd.head);
+        back.appendChild(dlg);
+        document.body.appendChild(back);
+        let closed = false;
+        const api = { back, dlg, head: hd.head, title: hd.title, x: hd.x, handle: null };
+        back._scClose = () => api.close();
+        api.close = () => {
+          if (closed) return;
+          closed = true;
+          scDialogRelease(api.handle);
+          back.remove();
+          if (opts.onClose) opts.onClose();
+        };
+        api.handle = scDialogOpen({
+          back, dlg,
+          onEscape: opts.onEscape === undefined ? api.close : opts.onEscape,
+          onKey: opts.onKey,
+          backdrop: opts.backdrop || null,
+        });
+        if (hd.x) hd.x.onclick = () => (opts.onX || opts.onEscape || api.close)();
+        return api;
+      }
+      window.scDialog = scDialog;
+      window.scDialogOpen = scDialogOpen;
+      window.scDialogRelease = scDialogRelease;
+      window.scDialogHeader = scDialogHeader;
+      window.scDialogFocus = scDialogFocus;
+
       // Where focus goes back when a dialog closes. The control that opened it can be rebuilt while
       // the dialog is up (the console re-renders the plan, screens and theme lists from the 1s poll),
       // leaving the original element detached, so focus() on it would drop to <body> (WCAG 2.4.3).
       // Remember how to find its equivalent: its own id, or its accessible name / text inside the
       // nearest row that carries a stable data-* key, and look that up again on close.
       function pmFocusReturn(prev) {
-        if (!prev || !prev.focus) return () => {};
+        if (!prev || !prev.focus) return () => false;
         const id = prev.id;
         const name = prev.getAttribute && prev.getAttribute("aria-label");
         const text = prev.textContent;
@@ -8118,30 +8290,48 @@
               target = Array.prototype.filter.call(newRow.querySelectorAll("button"), (b) => b.textContent === text)[0] || null;
             }
           }
-          if (target && target.focus) target.focus();
+          if (target && target.focus && !target.closest("[hidden]")) { target.focus(); return true; }
+          return false;
         };
       }
 
       // A modal confirm dialog (role=alertdialog) for a destructive action: Cancel-focused,
       // Esc cancels, focus is trapped inside, and the backdrop click cancels (C-001/C-002/C-009).
+      // Built on scDialog. `opts.stack` opens it OVER another dialog (the media library's
+      // remove step): Esc and the backdrop then close only this confirm, and focus returns into
+      // the dialog below. Optional: cancelLabel, cancelId, okId, onCancel, fallbackFocus (where
+      // focus goes when the control that opened it is gone).
       function pmConfirm(opts) {
-        // One modal at a time: never stack confirms (would duplicate the fixed ids + double-trap).
-        if (document.querySelector(".pm-confirm-back")) return;
+        // One modal at a time unless explicitly stacked (would duplicate the fixed ids).
+        if (!opts.stack && document.querySelector(".pm-confirm-back")) return;
+        if (document.getElementById("pm-confirm-title")) return; // never two confirms
         const restoreFocus = pmFocusReturn(document.activeElement);
-        const back = document.createElement("div");
-        back.className = "pm-confirm-back";
-        const dlg = document.createElement("div");
-        dlg.className = "pm-confirm";
-        dlg.setAttribute("role", "alertdialog");
-        dlg.setAttribute("aria-modal", "true");
         const titleId = "pm-confirm-title";
         const bodyId = "pm-confirm-body";
-        dlg.setAttribute("aria-labelledby", titleId);
-        const h = document.createElement("h2");
-        h.className = "pm-confirm-title";
-        h.id = titleId;
-        h.textContent = opts.title || "Are you sure?";
-        dlg.appendChild(h);
+        let api = null;
+        const close = () => {
+          if (!api) return;
+          const a = api;
+          api = null;
+          a.close();
+          if (!restoreFocus() && opts.fallbackFocus && opts.fallbackFocus.isConnected) opts.fallbackFocus.focus();
+        };
+        const cancelNow = () => { close(); if (opts.onCancel) opts.onCancel(); };
+        api = scDialog({
+          stack: !!opts.stack,
+          title: opts.title || "Are you sure?",
+          titleId: titleId,
+          titleClass: "pm-confirm-title",
+          size: "sm",
+          role: "alertdialog",
+          className: "pm-confirm",
+          closeLabel: "Cancel",
+          onEscape: cancelNow,
+          backdrop: cancelNow,
+        });
+        if (!api) return;
+        const dlg = api.dlg;
+        if (opts.dlgId) dlg.id = opts.dlgId;
         const p = document.createElement("p");
         p.className = "pm-confirm-body";
         p.id = bodyId;
@@ -8164,37 +8354,18 @@
         const cancel = document.createElement("button");
         cancel.type = "button";
         cancel.className = "pm-btn-ghost";
-        cancel.textContent = "Cancel";
+        cancel.textContent = opts.cancelLabel || "Cancel";
+        if (opts.cancelId) cancel.id = opts.cancelId;
         const ok = document.createElement("button");
         ok.type = "button";
         ok.className = "pm-btn-danger";
         ok.textContent = opts.confirmLabel || "Delete";
+        if (opts.okId) ok.id = opts.okId;
         row.appendChild(cancel);
         row.appendChild(ok);
         dlg.appendChild(row);
-        back.appendChild(dlg);
-        document.body.appendChild(back);
-
-        const close = () => {
-          document.removeEventListener("keydown", onKey, true);
-          back.remove();
-          restoreFocus();
-        };
-        cancel.onclick = close;
+        cancel.onclick = cancelNow;
         ok.onclick = () => { close(); if (opts.onConfirm) opts.onConfirm(); };
-        back.onmousedown = (ev) => { if (ev.target === back) close(); };
-        // Focus trap + Esc: keep Tab within [cancel, ok]; Esc cancels (WCAG modal semantics).
-        const onKey = (ev) => {
-          if (ev.key === "Escape") { ev.preventDefault(); close(); return; }
-          if (ev.key === "Tab") {
-            const els = [cancel, ok];
-            const i = els.indexOf(document.activeElement);
-            ev.preventDefault();
-            const next = ev.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i >= els.length - 1 ? 0 : i + 1);
-            els[next].focus();
-          }
-        };
-        document.addEventListener("keydown", onKey, true);
         cancel.focus(); // Cancel-focused: the safe default for a destructive confirm.
       }
 
@@ -8249,10 +8420,26 @@
       function pmPrompt(opts) {
         if (document.querySelector(".pm-confirm-back")) return;
         const restoreFocus = pmFocusReturn(document.activeElement);
-        const back = document.createElement("div"); back.className = "pm-confirm-back";
-        const dlg = document.createElement("div"); dlg.className = "pm-confirm"; dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true");
-        dlg.setAttribute("aria-labelledby", "pm-prompt-title");
-        const h = document.createElement("h2"); h.className = "pm-confirm-title"; h.id = "pm-prompt-title"; h.textContent = opts.title || "Name"; dlg.appendChild(h);
+        // Built on scDialog (the shared header, ×, scrim, stack, Esc and Tab trap). A stray click
+        // on the backdrop closes a NAME prompt harmlessly; it must not throw away a dialog the
+        // operator has typed into at length (a 60-line run sheet pasted into the import dialog is
+        // gone with no undo), so a prompt with a body ignores it.
+        let api = null;
+        const close = () => { if (!api) return; const a = api; api = null; a.close(); restoreFocus(); };
+        let submit = () => {};
+        api = scDialog({
+          title: opts.title || "Name",
+          titleId: "pm-prompt-title",
+          titleClass: "pm-confirm-title",
+          size: opts.size || "sm",
+          className: "pm-confirm",
+          closeLabel: "Cancel",
+          onEscape: close,
+          backdrop: opts.body ? null : close,
+          onKey: (ev) => { if (ev.key === "Enter" && document.activeElement === input) { ev.preventDefault(); submit(); } },
+        });
+        if (!api) return;
+        const dlg = api.dlg;
         let describedBy = "";
         if (opts.describe) {
           const d = document.createElement("p"); d.className = "pm-confirm-body"; d.id = "pm-prompt-describe"; d.textContent = opts.describe;
@@ -8284,8 +8471,6 @@
         const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "pm-btn-ghost"; cancel.textContent = "Cancel";
         const ok = document.createElement("button"); ok.type = "button"; ok.className = "pm-btn-primary"; ok.textContent = opts.confirmLabel || "OK";
         row.appendChild(cancel); row.appendChild(ok); dlg.appendChild(row);
-        back.appendChild(dlg); document.body.appendChild(back);
-        const close = () => { document.removeEventListener("keydown", onKey, true); back.remove(); restoreFocus(); };
         // The field a refusal BLAMES has to be the field that is wrong. `validate` may return a
         // plain string (the name is at fault) or `{ message, field }` naming another control —
         // the import dialog's run-sheet textarea, whose problems were previously reported under
@@ -8298,7 +8483,7 @@
           invalidField.removeAttribute("aria-describedby");
           invalidField = null;
         };
-        const submit = () => {
+        submit = () => {
           const v = input.value;
           if (opts.validate) {
             const why = opts.validate(v);
@@ -8318,20 +8503,7 @@
           }
           close(); if (opts.onConfirm) opts.onConfirm(v);
         };
-        cancel.onclick = close; ok.onclick = submit;
-        // A stray click on the backdrop closes a NAME prompt harmlessly. It must not throw away
-        // a dialog the operator has typed into at length — a 60-line run sheet pasted into the
-        // import dialog is gone with no undo and no confirmation.
-        back.onmousedown = (ev) => { if (ev.target === back && !opts.body) close(); };
-        const focusables = () => Array.prototype.slice.call(
-          dlg.querySelectorAll("input, textarea, select, button, [href], [tabindex]:not([tabindex='-1'])")
-        ).filter((e) => !e.disabled && !e.hidden && e.getClientRects().length > 0);
-        const onKey = (ev) => {
-          if (ev.key === "Escape") { ev.preventDefault(); close(); }
-          else if (ev.key === "Enter" && document.activeElement === input) { ev.preventDefault(); submit(); }
-          else if (ev.key === "Tab") { const els = focusables(); if (!els.length) return; const i = els.indexOf(document.activeElement); ev.preventDefault(); const n = ev.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i >= els.length - 1 ? 0 : i + 1); els[n].focus(); }
-        };
-        document.addEventListener("keydown", onKey, true);
+        cancel.onclick = close; ok.onclick = () => submit();
         input.focus(); input.select();
       }
 
@@ -8903,18 +9075,29 @@
         if (document.querySelector(".pm-confirm-back")) return; // one modal at a time
         const isScripture = item.kind === "scripture";
         const prevFocus = document.activeElement;
-        const back = document.createElement("div");
-        back.className = "pm-confirm-back";
-        const dlg = document.createElement("div");
-        dlg.className = "pm-confirm pm-link";
-        dlg.setAttribute("role", "dialog");
-        dlg.setAttribute("aria-modal", "true");
-        dlg.setAttribute("aria-labelledby", "pm-link-title");
-        const h = document.createElement("h2");
-        h.className = "pm-confirm-title";
-        h.id = "pm-link-title";
-        h.textContent = isScripture ? "Link a scripture" : "Link a presentation";
-        dlg.appendChild(h);
+        // The shared dialog (scDialog): header + ×, scrim, Esc and the Tab trap. The background
+        // console (GO LIVE / Next) is NOT inert, so the trap keeps Tab inside — otherwise Enter
+        // could fire a live control from behind the backdrop (a live-cueing-invariant breach).
+        let api = null;
+        const close = () => {
+          if (!api) return;
+          const a = api;
+          api = null;
+          a.close();
+          if (prevFocus && prevFocus.focus) prevFocus.focus();
+        };
+        api = scDialog({
+          title: isScripture ? "Link a scripture" : "Link a presentation",
+          titleId: "pm-link-title",
+          titleClass: "pm-confirm-title",
+          size: "md",
+          className: "pm-confirm pm-link",
+          closeLabel: "Cancel",
+          onEscape: close,
+          backdrop: close,
+        });
+        if (!api) return;
+        const dlg = api.dlg;
         const sub = document.createElement("p");
         sub.className = "pm-confirm-body";
         // Context-neutral copy: this modal opens from BOTH the console (where selecting a row
@@ -8940,14 +9123,6 @@
         cancel.textContent = "Cancel";
         actions.appendChild(cancel);
         dlg.appendChild(actions);
-        back.appendChild(dlg);
-        document.body.appendChild(back);
-
-        const close = () => {
-          document.removeEventListener("keydown", onKey, true);
-          back.remove();
-          if (prevFocus && prevFocus.focus) prevFocus.focus();
-        };
         // Disable every control while a command is in flight (aria-busy so AT knows the dialog is
         // working) — prevents a double-submit and the close-before-resolve race.
         const setBusy = (on) => {
@@ -9003,36 +9178,6 @@
             });
         };
         cancel.onclick = close;
-        back.onmousedown = (ev) => {
-          if (ev.target === back) close();
-        };
-        // Focus trap + Esc (WCAG 2.4.3 / 2.1.1): the background console (which holds live-control
-        // buttons like Go Live / Next) is NOT inert, so Tab MUST be contained within the dialog —
-        // otherwise focus could land on a live-control button behind the backdrop and Enter would
-        // fire it (a live-cueing-invariant breach). The focusable set changes as search hits / deck
-        // rows appear, so it is queried live on each Tab rather than captured once.
-        const onKey = (ev) => {
-          if (ev.key === "Escape") {
-            ev.preventDefault();
-            close();
-            return;
-          }
-          if (ev.key === "Tab") {
-            // Visible + enabled focusables, queried live. Use getClientRects/offset size (not
-            // offsetParent, which is null for a position:fixed dialog) so the trap works in the
-            // real WKWebView shell where the modal is fixed-positioned.
-            const els = Array.prototype.filter.call(
-              dlg.querySelectorAll("button, input, select, [tabindex]"),
-              (n) => !n.disabled && n.tabIndex !== -1 && (n.offsetWidth > 0 || n.offsetHeight > 0 || n.getClientRects().length > 0)
-            );
-            ev.preventDefault();
-            if (!els.length) return;
-            const i = els.indexOf(document.activeElement);
-            const next = ev.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i >= els.length - 1 ? 0 : i + 1);
-            els[next].focus();
-          }
-        };
-        document.addEventListener("keydown", onKey, true);
         // An already-linked item can be unlinked (clears the reference; the deck/passage is untouched).
         if (item.link) {
           const unlink = document.createElement("button");
@@ -12644,13 +12789,12 @@
       // ---- Media library MODAL (PRESENTATION-MEDIA-LIBRARY-MODAL-spec.md) ---------------------------
       // A picker in the style of Google's "Open" dialog: choose, then confirm. Opened from the toolbar
       // Image button, the Inspector header's "Media library…", or Inspector → Replace… (replace mode).
-      // A DOM overlay, not <dialog> (WKWebView-safe — the same pattern as pmPrompt/openLinkModal).
-      //
-      // It carries the `.pm-confirm-back` sentinel class so every global key guard (undo/redo, ⌘1–7,
-      // plan shortcuts) keeps ignoring keystrokes while it is open, but its CSS overrides the scrim to
-      // stop 56px above the bottom so BLACKOUT / Clear stay reachable mid-service (the `.dl-modal-back`
-      // rule). It never intercepts the emergency chords. The same sentinel is why the remove
-      // confirmation is INLINE: pmConfirm refuses to open over any other `.pm-confirm-back`.
+      // A DOM overlay, not <dialog> (WKWebView-safe), built on the shared scDialog: the
+      // `.pm-confirm-back` sentinel (every global key guard ignores keystrokes while it is open), the
+      // scrim that stops 56px above the bottom (BLACKOUT / Clear stay reachable mid-service), the
+      // shared header and ×, and the one Esc / Tab-trap listener. It never intercepts the emergency
+      // chords. Remove asks in a pmConfirm STACKED over it (17tnw2bm4bd): Esc closes only that
+      // confirm, and focus goes back into the library.
       const PM_MEDIA_MAX_INSERT = 24; // matches the host's MAX_INSERT_BATCH
 
       function pmOpenMediaModal(opts) {
@@ -12659,19 +12803,19 @@
         const mode = opts && opts.mode === "replace" ? "replace" : "insert";
         const st = {
           back: null,
+          dialog: null,
           mode: mode,
           target: opts && opts.target != null ? opts.target : null,
           selected: new Set(),
           opener: document.activeElement,
           prevFilter: pmMediaFilter,
-          removing: null,
         };
         pmMediaFilter = mode === "replace" ? "image" : "all"; // replace can only take an image
         pmMediaQuery = "";
-        st.back = pmBuildMediaModal(st);
-        document.body.appendChild(st.back);
+        st.dialog = pmBuildMediaModal(st);
+        if (!st.dialog) return;
+        st.back = st.dialog.back;
         pmMediaModal = st;
-        document.addEventListener("keydown", pmMediaKey, true);
         if (pmDv) pmRenderMedia(pmDv);
         const q = pmEl("pm-media-q");
         if (q) q.focus();
@@ -12680,38 +12824,15 @@
       function pmCloseMediaModal() {
         const st = pmMediaModal;
         if (!st) return;
-        document.removeEventListener("keydown", pmMediaKey, true);
+        // A remove confirm stacked over the library goes with it (it asks about a tile in it).
+        const over = document.getElementById("pm-media-confirm");
+        if (over) { const b = over.closest(".sc-dlg-back"); if (b && b._scClose) b._scClose(); }
         if (pmMediaIO) { pmMediaIO.disconnect(); pmMediaIO = null; }
-        st.back.remove();
+        st.dialog.close();
         pmMediaModal = null;
         pmMediaFilter = st.prevFilter;
         pmMediaQuery = "";
         if (st.opener && st.opener.focus && document.contains(st.opener)) st.opener.focus();
-      }
-
-      // Esc and the Tab trap, at the document in the capture phase: the background console holds
-      // live-control buttons (Go Live / Next) and is not inert, so Tab MUST stay inside the dialog or
-      // Enter could fire one from behind the scrim. Esc backs out one layer: the inline remove bar
-      // first, then the modal. The focusable set is queried live (tiles and the remove bar come and go).
-      function pmMediaKey(ev) {
-        const st = pmMediaModal;
-        if (!st) return;
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (st.removing) pmMediaCancelRemove(); else pmCloseMediaModal();
-          return;
-        }
-        if (ev.key === "Tab") {
-          const els = Array.prototype.filter.call(
-            st.back.querySelectorAll("button, input, select, [tabindex]"),
-            (n) => !n.disabled && n.tabIndex !== -1 && (n.offsetWidth > 0 || n.offsetHeight > 0 || n.getClientRects().length > 0)
-          );
-          ev.preventDefault();
-          if (!els.length) return;
-          const i = els.indexOf(document.activeElement);
-          els[ev.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i >= els.length - 1 ? 0 : i + 1)].focus();
-        }
       }
 
       function pmBuildMediaModal(st) {
@@ -12722,23 +12843,24 @@
           if (text != null) e.textContent = text;
           return e;
         };
-        const back = mk("div", "pm-confirm-back pm-media-back");
-        back.id = "pm-media-back";
-        back.onmousedown = (ev) => { if (ev.target === back) pmCloseMediaModal(); };
-        const dlg = mk("div", "pm-media-modal");
-        dlg.setAttribute("role", "dialog");
-        dlg.setAttribute("aria-modal", "true");
-        dlg.setAttribute("aria-labelledby", "pm-media-title");
-
-        const head = mk("div", "pm-media-mhead");
-        const title = mk("h2", "pm-media-title", replace ? "Replace image" : "Media library");
-        title.id = "pm-media-title";
-        const x = mk("button", "pm-media-x", "✕");
-        x.type = "button";
-        x.id = "pm-media-close";
-        x.setAttribute("aria-label", "Close media library");
-        x.onclick = pmCloseMediaModal;
-        head.append(title, x);
+        // The shared dialog: scrim + sentinel, header (title + the shared ×), Esc and Tab trap.
+        const api = scDialog({
+          title: replace ? "Replace image" : "Media library",
+          titleId: "pm-media-title",
+          titleClass: "pm-media-title",
+          headClass: "pm-media-mhead",
+          size: "lg",
+          className: "pm-media-modal",
+          backId: "pm-media-back",
+          backClass: "pm-media-back",
+          closeId: "pm-media-close",
+          closeClass: "pm-media-x",
+          closeLabel: "Close media library",
+          onEscape: pmCloseMediaModal,
+          backdrop: pmCloseMediaModal,
+        });
+        if (!api) return null;
+        const dlg = api.dlg;
 
         const tools = mk("div", "pm-media-tools");
         const search = mk("div", "pm-media-search");
@@ -12790,11 +12912,6 @@
         audio.setAttribute("role", "list");
         audio.setAttribute("aria-label", "Audio tracks");
 
-        const confirm = mk("div", "pm-media-confirm");
-        confirm.id = "pm-media-confirm";
-        confirm.setAttribute("role", "alert");
-        confirm.hidden = true;
-
         const foot = mk("div", "pm-media-mfoot");
         const info = mk("div", "pm-media-info");
         const total = mk("span", null, "— of media");
@@ -12816,12 +12933,11 @@
         ok.onclick = () => pmMediaCommit(null);
         foot.append(info, sel, cancel, ok);
 
-        const kids = [head, tools];
+        const kids = [tools];
         if (replace) kids.push(mk("div", "pm-replace-hint", "Pick the image that replaces the selected element."));
-        kids.push(note, grid, audioH, audio, confirm, foot);
+        kids.push(note, grid, audioH, audio, foot);
         dlg.append.apply(dlg, kids);
-        back.appendChild(dlg);
-        return back;
+        return api;
       }
 
       // Selection state → every tile's class / aria-pressed / check mark, plus the footer. Done in
@@ -12906,76 +13022,35 @@
         }
       }
 
-      // Inline remove confirmation (the shared pmConfirm cannot open over this modal).
+      // Remove asks in the shared confirm, STACKED over the library (17tnw2bm4bd; it used to be an
+      // inline bar because pmConfirm could not open over another dialog). Keep is focused (the safe
+      // default); Esc, Keep or the backdrop close only the confirm, and focus returns to the tile's
+      // remove button (or the search field if the tile is gone). After Remove, focus goes to the
+      // search field: the confirming control is gone, and focus must not fall behind the scrim.
       function pmMediaStartRemove(a, trigger) {
         const st = pmMediaModal;
-        const bar = pmEl("pm-media-confirm");
-        if (!st || !bar) return;
-        st.removing = { trigger: trigger };
+        if (!st) return;
         // What happens to the stored file depends on whether OTHER saved decks still show it, not just
         // the open deck's `uses` — `pmRemoveMediaWords` says which, from the counts the view carries.
         const c = pmRemoveMediaWords(a);
-        // Un-hide FIRST, then fill: a role="alert" region must be on the a11y tree when its content
-        // changes to be announced reliably (same order as `pmShowError`).
-        bar.hidden = false;
-        bar.textContent = "";
-        const msg = document.createElement("p");
-        msg.className = "pm-media-confirm-msg";
-        msg.id = "pm-media-confirm-msg";
-        const strong = document.createElement("strong");
-        strong.textContent = "Remove " + a.name + "? ";
-        msg.appendChild(strong);
-        msg.appendChild(document.createTextNode(c.body));
-        bar.appendChild(msg);
-        let describedBy = "pm-media-confirm-msg";
-        if (c.warning) {
-          const w = document.createElement("p");
-          w.className = "pm-media-confirm-warn";
-          w.id = "pm-media-confirm-warn";
-          w.textContent = c.warning;
-          bar.appendChild(w);
-          describedBy += " pm-media-confirm-warn";
-        }
-        const row = document.createElement("div");
-        row.className = "pm-media-confirm-actions";
-        const keep = document.createElement("button");
-        keep.type = "button";
-        keep.className = "pm-btn-ghost";
-        keep.id = "pm-media-keep";
-        keep.textContent = "Keep";
-        // Focus lands on Keep (the safe default), so what is being asked rides on the button's
-        // description: the bar's own text is what a screen reader reads next to "Keep".
-        keep.setAttribute("aria-describedby", describedBy);
-        keep.onclick = pmMediaCancelRemove;
-        const rm = document.createElement("button");
-        rm.type = "button";
-        rm.className = "pm-btn-danger";
-        rm.id = "pm-media-remove";
-        rm.textContent = "Remove";
-        rm.onclick = () => {
-          const id = a.id;
-          pmMediaClearRemove();
-          pmRemoveMedia(id);
-          const q = pmEl("pm-media-q");
-          if (q) q.focus();
-        };
-        row.append(keep, rm);
-        bar.appendChild(row);
-        keep.focus(); // the safe default
-      }
-      function pmMediaClearRemove() {
-        const st = pmMediaModal;
-        if (st) st.removing = null;
-        const bar = pmEl("pm-media-confirm");
-        if (bar) { bar.hidden = true; bar.textContent = ""; }
-      }
-      function pmMediaCancelRemove() {
-        const st = pmMediaModal;
-        const trigger = st && st.removing ? st.removing.trigger : null;
-        pmMediaClearRemove();
-        const q = pmEl("pm-media-q");
-        if (trigger && document.contains(trigger) && trigger.focus) trigger.focus();
-        else if (q) q.focus();
+        if (trigger && trigger.focus) trigger.focus(); // the control focus returns to
+        pmConfirm({
+          stack: true,
+          dlgId: "pm-media-confirm",
+          title: "Remove " + a.name + "?",
+          body: c.body,
+          warning: c.warning,
+          cancelLabel: "Keep",
+          cancelId: "pm-media-keep",
+          confirmLabel: "Remove",
+          okId: "pm-media-remove",
+          fallbackFocus: pmEl("pm-media-q"),
+          onConfirm: () => {
+            pmRemoveMedia(a.id);
+            const q = pmEl("pm-media-q");
+            if (q) q.focus();
+          },
+        });
       }
 
       // The words of the remove-media bar for asset `a` (a DeckView `media.assets` row): `{body,
@@ -13098,7 +13173,7 @@
           const meta = document.createElement("div");
           meta.className = "pm-asset-meta";
           meta.textContent = a.missing ? "File moved" : a.kind.toUpperCase() + (a.size_label ? " · " + a.size_label : "");
-          // Remove-from-library → the inline confirmation bar, which warns when the asset is still
+          // Remove-from-library → the stacked remove confirm, which warns when the asset is still
           // used on k slides (C-002): removing it leaves those slides with missing media.
           const rm = document.createElement("button");
           rm.type = "button";
