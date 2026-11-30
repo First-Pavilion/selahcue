@@ -107,6 +107,20 @@ export const supportArticles: readonly KnowledgeArticle[] = [
         title: 'Keep church content out of your email',
         text: 'Do not send transcripts, sermon notes, song lyrics or other church content unless we ask for something specific.',
       },
+      { type: 'h2', text: 'Not in the beta yet' },
+      {
+        type: 'ul',
+        items: [
+          '**Songs.** There is no song editor or hymn library yet. Make each song a presentation with one slide per verse or chorus.',
+          '**Lower thirds.** There are no lower-third items yet. Apply the built-in **lower-third** theme to an output to show text in a band at the bottom of the screen.',
+          '**After repeated crashes** SelahCue tells you to relaunch. It does not yet ask whether to resume or start clean.',
+          '**If a screen is unplugged and plugged back in,** choose the display for that output again on the **Screens & Outputs** page.',
+        ],
+      },
+      {
+        type: 'p',
+        text: 'These are coming in beta updates after launch.',
+      },
       {
         type: 'p',
         text: 'The beta is pre-release software. Rehearse with it before a live service and keep a backup plan. The [Terms of Service](/terms) explain the beta in full.',

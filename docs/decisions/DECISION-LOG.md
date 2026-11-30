@@ -4,6 +4,28 @@ Durable record of material product/scope/architecture decisions, with traceabili
 
 ---
 
+## DEC-024 - The public beta launches without four PRD MVP features; they are disclosed and built as post-launch beta updates
+
+- **Date:** 2026-11-30
+- **Stage:** Public Beta W8 (installed-app acceptance, PR #483) and W7 support page
+- **Decided by:** User (product owner), "Launch, disclose, build after"
+- **Type:** Product scope
+- **Status:** DECIDED
+
+**Decision.** The 15 Dec 2026 public beta launches without these PRD MVP features. The beta support page discloses them, and they are built as beta updates after launch, song editor first:
+- **Songs (FR-019, FR-020, FR-021, FR-024).** There is no song or lyrics editor, public-domain hymn bundle, CCLI fields or lyric-part navigation. Workaround: a presentation with one slide per verse or chorus.
+- **Lower-third items (FR-049).** Only the built-in `lower-third` theme and the per-layer clear of its band exist.
+- **Crash-loop choice (FR-075).** The crash-loop breaker shows a notice to relaunch, with no "Resume last live state" or "Start clean" choice. The Storage & Backups settings copy promised that choice; this change corrects it to match the notice.
+- **Display reconnection restore (FR-041).** Nothing re-applies an output's display assignment when a monitor comes back. The operator reassigns it on the Screens & Outputs page.
+
+**Why.** These features are not in the approved public-beta design's W3 list (`docs/superpowers/specs/2026-11-19-public-beta-design.md`), and the release-candidate freeze is 5 Dec 2026. Building them before the freeze would put the live render path and recovery at risk, and the 12-hour soak would have to be re-run.
+
+**Consequences.** PRD §32 "all MVP-priority FR acceptance criteria pass" is not met for these items in the beta. The general MVP launch still requires them. The installed-app checklists record them as expected Fails (`docs/delivery/evidence/public-beta-w8-acceptance-index.md`).
+
+**Affected items.** the operator's Storage & Backups copy (`selahcue-operator/dist/index.html`), `implementation/marketing/src/lib/content/support.ts` (beta quick start, "Not in the beta yet"), the W8 acceptance index and checklists, and the PRD §32 launch criteria for the general MVP release.
+
+**Reversibility.** Reversible: each feature ships when it is ready.
+
 ## DEC-023 - Cloud AI has a server-side switch: a database flag, default off, global off wins over any org
 
 - **Date:** 2026-11-30
