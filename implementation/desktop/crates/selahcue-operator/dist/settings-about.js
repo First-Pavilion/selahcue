@@ -208,12 +208,25 @@
     return pending.then(function (st) {
       updateBusy = false;
       renderUpdate(st);
+      // Install is two steps on the host: the click only moves to "installing"; moments later the
+      // host re-checks that nothing went live before it starts the installer. Follow the outcome
+      // so a cancelled install ("something went live") is shown, not left as "Installing".
+      if (cmd === "update_install" && st && st.phase === "installing") followInstall(0);
     }).catch(function () {
       updateBusy = false;
       return refreshUpdate();
     }).then(function () {
       if (updatePoll) { clearInterval(updatePoll); updatePoll = null; }
     });
+  }
+
+  function followInstall(n) {
+    setTimeout(function () {
+      invoke("update_status").then(function (st) {
+        renderUpdate(st);
+        if (st && st.phase === "installing" && n < 40) followInstall(n + 1);
+      }).catch(function () {});
+    }, n === 0 ? 50 : 200);
   }
 
   function wireUpdateButtons() {

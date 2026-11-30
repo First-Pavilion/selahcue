@@ -2167,6 +2167,10 @@ EXPECTED_MIN_CHECKS = 3183
 # re-enabled when cleared, and update state only on the About page. Sleeps are kept at 5 ms so
 # the run stays inside the 90 s virtual-time budget (at 40 ms it overran: NO RESULTS BLOCK).
 EXPECTED_MIN_CHECKS = 3206
+# 3206 -> 3207 (86ak0qmza security review round 1): measured, 0 new FAIL. +1: going live between
+# the Install click and the host's re-check cancels the install, and the page follows the host
+# back to VERIFIED with the reason.
+EXPECTED_MIN_CHECKS = 3207
 
 
 def find_chrome():
@@ -3119,7 +3123,15 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
       }
       if (cmd === "update_install") {
         if (U.live_blocker) return snap({error_code:"live", message:"Not while live: " + U.live_blocker + "."});
-        U.phase = "installing"; U.message = "Installing… SelahCue will restart on the new version.";
+        U.phase = "installing"; U.message = "Preparing to install…";
+        // The host's step 2 re-checks liveness before launching; window.__updFinishLive makes
+        // that re-check find something live, which cancels the install (back to verified).
+        var wentLive = window.__updFinishLive;
+        setTimeout(function(){
+          if (wentLive) Object.assign(U, {phase:"verified", error_code:"live",
+            message:"The update was not installed: " + wentLive + ". It is still ready; install it when nothing is live."});
+          else U.message = "Installing… SelahCue will restart on the new version.";
+        }, 20);
       }
       return snap();
     }
@@ -17616,6 +17628,17 @@ DRIVER = r"""
           el("ab-install-update").click(); await sleep(5);
           ok(_updCalls("update_install") === 1 && el("ab-update-badge").textContent === "INSTALLING",
              "Updates: with nothing live, Install hands off to the host and reads INSTALLING");
+
+          // Something went live between the click and the host's re-check: the install is
+          // cancelled (no exit), and the page follows the host back to VERIFIED and says why.
+          window.__upd.phase = "verified";
+          window.__updFinishLive = "a timer is running";
+          _updReopen(); await sleep(5);
+          el("ab-install-update").click(); await sleep(90);
+          ok(el("ab-update-badge").textContent === "VERIFIED" && /not installed: a timer is running/.test(el("ab-update-msg").textContent) &&
+             !el("ab-install-update").hidden,
+             "Updates: going live before the installer starts cancels the install and the page says so (\"" + el("ab-update-msg").textContent.slice(0, 60) + "\")");
+          window.__updFinishLive = null;
 
           // Failed: a rejected (bad signature) feed is a visible security failure, not silence.
           window.__upd.phase = "idle";

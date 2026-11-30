@@ -14,20 +14,54 @@ the entitlement signing key (`e506b735`). Never use one key for both.
    - a debug build also trusts the development key.
 3. The Ed25519 signature (`verify_strict`) has to verify over
    `b"selahcue-update-feed/1\n" || payload`. The payload is parsed only after it verifies.
-4. The signed payload gives the version, the minimum safe version and, for each platform, the
-   installer URL (HTTPS only), its size and its SHA-256.
-5. Anti-rollback. The offered version has to be **strictly newer** than the installed version. It
+4. The signed payload gives:
+   - the channel;
+   - the version and the minimum safe version;
+   - `issued_at`, and optionally `expires_at`, both in the form `YYYY-MM-DDTHH:MM:SSZ`;
+   - for each platform, the installer URL (HTTPS only), its size and its SHA-256.
+5. Channel. The signed `channel` has to equal `UPDATE_CHANNEL` in `trust.rs` (`beta`). A feed for
+   any other channel is refused and never raises the ratchet.
+6. Freshness, which protects against a freeze attack. The feed is refused as "out of date" if:
+   - it was issued more than `MAX_FEED_AGE_SECS` (14 days) ago;
+   - it is past its `expires_at`;
+   - it claims to be issued in the future.
+
+   One day of clock skew is tolerated each way. A feed issued before the newest feed this install
+   has already verified is also refused. Without this check, an attacker could keep serving an old,
+   validly signed feed forever. The client would never learn of a security release, and a fresh
+   install could be steered to an old version.
+7. Anti-rollback. The offered version has to be **strictly newer** than the installed version. It
    also has to be **at least the floor**, which is the highest of:
    - `MIN_ACCEPTED_VERSION`, compiled in;
    - the feed's signed `min_version`;
    - the persisted ratchet. This is the highest version, or `min_version`, of any feed this install
-     has verified. It is kept in `<app data>/updates/ratchet.json`.
-6. The installer is streamed to `<app data>/updates/*.part`, hashed as it arrives and capped at its
-   signed size. It is renamed into place only if the size and the SHA-256 match. It is hashed again
-   immediately before it is handed to the OS installer.
-7. Download and install are refused while anything is live. The check reads host truth: a live
-   item, scripture, a slide, a free slide, a blackout or a timer. Install is also refused when the
-   host cannot be asked.
+     has verified, together with the newest `issued_at` it has seen. It is kept in
+     `<app data>/updates/ratchet.json`.
+
+   If the ratchet cannot be written, the update is **not offered** and the page says why.
+8. The installer is streamed to `<app data>/updates/*.part`, hashed as it arrives and capped at its
+   signed size. It is renamed into place only if the size and the SHA-256 match.
+9. Install happens in two steps:
+   1. When the operator clicks, the phase moves to Installing under one lock, so a second click is
+      refused.
+   2. Moments later, liveness is read again. If anything went live in between, the install is
+      cancelled: no installer starts and the app does not exit.
+
+   Then the staged file is opened once and hashed again through that same descriptor. On Unix it
+   is opened with `O_NOFOLLOW`. On Windows it is opened with a share mode that denies writes and
+   deletes, and that handle stays open until the installer process has been spawned.
+10. Download and install are refused while anything is live. The check reads host truth: a live
+    item, scripture, a slide, a free slide, a blackout, a timer or a stage message. Running
+    transcription (an open listening session, or a pending partial transcript) also counts.
+    Download and install are also refused when the host cannot be asked.
+
+## Re-signing the feed at least every 14 days
+
+Because of the freshness rule, a published `update.json` stops working 14 days after it was signed.
+Clients then report "update information is out of date". **Re-run `emit-update-feed` and republish
+at least every 14 days, even when there is no new release.** A weekly re-sign leaves margin. The
+command stamps the signing time itself. Re-signing the same release gives a new `issued_at`. The
+version and `min_version` stay the same, so installs that have already seen the feed accept it.
 
 The code is in `implementation/desktop/crates/selahcue-operator/src/updater.rs` and
 `src/updater/trust.rs`. The publisher is `scripts/installer_publication/update_feed.py`.
@@ -139,10 +173,28 @@ release, publish a higher version that contains the fix or the revert.
 |---|---|
 | Windows | Runs the verified NSIS installer with `/P /UPDATE /R` (passive, update, relaunch). The operator exits, the installer replaces it and relaunches the new version. |
 | macOS | Opens the verified DMG with the system. The operator drags the new app into Applications, then reopens it. This is not automatic, because DMG distribution has no in-place updater. |
-| Linux | Opens the verified `.deb` with the system package installer, which asks for administrator rights. |
+| Linux | Opens the verified `.deb` with the system package installer (`/usr/bin/xdg-open` or `/bin/xdg-open`, by absolute path only, never looked up on `PATH`), which asks for administrator rights. |
 
 On every platform, an interrupted download leaves only a `*.part` file. That file is deleted at the
 next start and never installed. The installed app is untouched until the OS installer runs.
+
+### Remaining time-of-check-to-time-of-use window, and why the NSIS install mode matters
+
+The staged installer sits in the user's app-data directory. On Unix that directory has mode
+`0700`. On Windows the handle denies writes and deletes from the final re-hash until the installer
+has been spawned. After the spawn, the OS loads the image itself.
+
+Anyone who can write to that directory is the same user, who can already change the installed
+app. That holds while the app installs **per user**, which is the current Tauri NSIS default, with
+no elevation. **If the NSIS install mode is ever changed to per-machine** (`installMode:
+"perMachine"`, so the installer elevates through UAC), a same-user attacker who wins that window
+would be running code with administrator rights. That is an elevation of privilege. Before making
+that change, stage the installer in a directory only administrators can write to, or verify it
+again inside the elevated installer.
+
+The Windows installer workflow also byte-scans the exact operator exe it bundles for the
+development updater key. That is `scripts/dev_key_scan.py --updater-release`, which runs right
+after the developer-key secret scan.
 
 ## Not done yet
 

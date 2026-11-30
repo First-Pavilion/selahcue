@@ -31,13 +31,39 @@ fn sha_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// Unix seconds -> `YYYY-MM-DDTHH:MM:SSZ` (civil-from-days), the inverse of `parse_utc`.
+fn format_utc(t: i64) -> String {
+    let days = t.div_euclid(86_400);
+    let secs = t.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        secs / 3600,
+        secs % 3600 / 60,
+        secs % 60
+    )
+}
+
 fn payload(version: &str, min_version: &str, installer: &[u8]) -> Vec<u8> {
+    payload_at(version, min_version, installer, system_now())
+}
+
+fn payload_at(version: &str, min_version: &str, installer: &[u8], issued_at: i64) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "schema": 1,
         "channel": "beta",
         "version": version,
         "min_version": min_version,
         "release_id": format!("r-{version}"),
+        "issued_at": format_utc(issued_at),
         "targets": {
             TARGET: {
                 "url": "https://downloads.selahcue.example/selahcue.deb",
@@ -390,7 +416,12 @@ struct FakeLauncher {
 }
 
 impl InstallerLauncher for FakeLauncher {
-    fn launch(&self, path: &Path, _target: &str) -> Result<bool, UpdateError> {
+    fn launch(
+        &self,
+        path: &Path,
+        _target: &str,
+        _held: &std::fs::File,
+    ) -> Result<bool, UpdateError> {
         self.launched
             .lock()
             .unwrap()
@@ -621,7 +652,7 @@ fn a_replayed_older_signed_feed_is_refused_as_a_downgrade_below_the_ratchet() {
         &key,
     );
     assert_eq!(r.updater.check(), Ok(Some(v("0.3.0"))));
-    assert_eq!(load_ratchet(&path), Some(v("0.3.0")));
+    assert_eq!(load_ratchet(&path).map(|r| r.floor), Some(v("0.3.0")));
     *r.fetch.feed.lock().unwrap() = Ok(feed(&payload("0.2.0", "0.1.0", b"x"), &key));
     match r.updater.check() {
         Err(UpdateError::BelowFloor { offered, floor }) => {
@@ -763,7 +794,7 @@ fn demo_view() -> selahcue_app::OperatorView {
 fn nothing_live_in_a_fresh_demo_and_each_live_signal_blocks() {
     let idle = demo_view();
     assert_eq!(
-        live_blocker(&idle),
+        live_blocker(&idle, false),
         None,
         "positive control: a fresh console is not live"
     );
@@ -786,7 +817,10 @@ fn nothing_live_in_a_fresh_demo_and_each_live_signal_blocks() {
     let shell = crate::demo_shell();
     cases.push(("timer", shell.start_timer(300)));
     for (name, view) in cases {
-        assert!(live_blocker(&view).is_some(), "{name} must block an update");
+        assert!(
+            live_blocker(&view, false).is_some(),
+            "{name} must block an update"
+        );
     }
 }
 
@@ -810,7 +844,7 @@ fn going_live_for_real_blocks_install_and_clearing_allows_it() {
     );
     r.updater.check().unwrap();
     r.updater.download().unwrap();
-    let blocked = r.updater.install(Ok(live_blocker(&live)));
+    let blocked = r.updater.install(Ok(live_blocker(&live, false)));
     assert!(matches!(blocked, Err(UpdateError::Live(_))), "{blocked:?}");
     assert_eq!(
         r.updater.install(Err(())),
@@ -822,12 +856,15 @@ fn going_live_for_real_blocks_install_and_clearing_allows_it() {
         "never applied while live"
     );
     assert_eq!(
-        r.updater.status(Ok(live_blocker(&live))).phase,
+        r.updater.status(Ok(live_blocker(&live, false))).phase,
         Phase::Verified,
         "still installable later"
     );
     let cleared = demo_view();
-    assert_eq!(r.updater.install(Ok(live_blocker(&cleared))), Ok(true));
+    assert_eq!(
+        r.updater.install(Ok(live_blocker(&cleared, false))),
+        Ok(true)
+    );
 }
 
 // --- trust configuration ------------------------------------------------------------------
@@ -930,4 +967,305 @@ fn a_feed_signed_by_the_python_publisher_verifies_here() {
         verify_feed(raw, &trusted_keys(), TARGET),
         Err(UpdateError::UnknownKey)
     );
+}
+
+// --- security review round 1 (freshness, channel, ratchet write, live, TOCTOU, races) --------
+
+#[test]
+fn parse_utc_is_strict_and_correct() {
+    assert_eq!(parse_utc("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(parse_utc("2026-11-30T12:00:00Z"), Some(1_796_040_000));
+    assert_eq!(parse_utc("2024-02-29T23:59:59Z"), Some(1_709_251_199));
+    for bad in [
+        "2026-02-29T00:00:00Z",
+        "2026-11-30 12:00:00Z",
+        "2026-11-30T12:00:00+00:00",
+        "2026-11-30T12:00:00.5Z",
+        "2026-13-01T00:00:00Z",
+        "2026-11-30T24:00:00Z",
+        "",
+        "+026-11-30T12:00:00Z",
+    ] {
+        assert_eq!(parse_utc(bad), None, "{bad:?}");
+    }
+    let t = system_now();
+    assert_eq!(parse_utc(&format_utc(t)), Some(t), "round trip");
+}
+
+fn feed_issued(key: &SigningKey, version: &str, issued_at: i64, installer: &[u8]) -> Vec<u8> {
+    feed(&payload_at(version, "0.1.0", installer, issued_at), key)
+}
+
+#[test]
+fn a_feed_older_than_the_maximum_age_is_refused_as_out_of_date() {
+    let key = fresh_key();
+    let now = 1_796_040_000;
+    let fresh_enough = now - MAX_FEED_AGE_SECS + 60;
+    let r = rig(
+        "0.1.0",
+        feed_issued(&key, "0.2.0", fresh_enough, b"x"),
+        b"x".to_vec(),
+        &key,
+    );
+    let r = Rig {
+        updater: r.updater.with_clock(move || now),
+        ..r
+    };
+    assert_eq!(
+        r.updater.check(),
+        Ok(Some(v("0.2.0"))),
+        "positive control: 13 days 23 hours old is accepted"
+    );
+
+    let stale = now - MAX_FEED_AGE_SECS - CLOCK_SKEW_SECS - 1;
+    let r = rig(
+        "0.1.0",
+        feed_issued(&key, "0.2.0", stale, b"x"),
+        b"x".to_vec(),
+        &key,
+    );
+    let dir = r.dir.path().to_path_buf();
+    let r = Rig {
+        updater: r.updater.with_clock(move || now),
+        ..r
+    };
+    assert_eq!(r.updater.check(), Err(UpdateError::FeedStale));
+    let st = r.updater.status(NOTHING_LIVE);
+    assert!(
+        st.rejected && st.offered_version.is_none() && st.message.contains("out of date"),
+        "{st:?}"
+    );
+    assert_eq!(
+        load_ratchet(&dir),
+        None,
+        "a stale feed never raises the ratchet"
+    );
+
+    let future = now + CLOCK_SKEW_SECS + 60;
+    let r = rig(
+        "0.1.0",
+        feed_issued(&key, "0.2.0", future, b"x"),
+        b"x".to_vec(),
+        &key,
+    );
+    let r = Rig {
+        updater: r.updater.with_clock(move || now),
+        ..r
+    };
+    assert_eq!(
+        r.updater.check(),
+        Err(UpdateError::FeedStale),
+        "a feed from the future is refused too"
+    );
+}
+
+#[test]
+fn a_signed_expiry_is_enforced_and_must_follow_issue() {
+    let key = fresh_key();
+    let now = 1_796_040_000;
+    let mut p: serde_json::Value =
+        serde_json::from_slice(&payload_at("0.2.0", "0.1.0", b"x", now - 3 * 86_400)).unwrap();
+    p["expires_at"] = format_utc(now - CLOCK_SKEW_SECS - 1).into();
+    let raw = feed(&serde_json::to_vec(&p).unwrap(), &key);
+    let release = verify_feed(&raw, &trust_of(&[&key]), TARGET).unwrap();
+    assert_eq!(
+        check_fresh(&release, now, None),
+        Err(UpdateError::FeedStale)
+    );
+    p["expires_at"] = format_utc(now + 3600).into();
+    let release = verify_feed(
+        &feed(&serde_json::to_vec(&p).unwrap(), &key),
+        &trust_of(&[&key]),
+        TARGET,
+    )
+    .unwrap();
+    assert_eq!(check_fresh(&release, now, None), Ok(()), "positive control");
+    p["expires_at"] = format_utc(now - 3 * 86_400).into(); // equal to issued_at
+    assert_eq!(
+        verify_feed(
+            &feed(&serde_json::to_vec(&p).unwrap(), &key),
+            &trust_of(&[&key]),
+            TARGET
+        ),
+        Err(UpdateError::PayloadMalformed)
+    );
+    let mut p: serde_json::Value =
+        serde_json::from_slice(&payload("0.2.0", "0.1.0", b"x")).unwrap();
+    p["issued_at"] = "yesterday".into();
+    assert_eq!(
+        verify_feed(
+            &feed(&serde_json::to_vec(&p).unwrap(), &key),
+            &trust_of(&[&key]),
+            TARGET
+        ),
+        Err(UpdateError::PayloadMalformed)
+    );
+    p.as_object_mut().unwrap().remove("issued_at");
+    assert_eq!(
+        verify_feed(
+            &feed(&serde_json::to_vec(&p).unwrap(), &key),
+            &trust_of(&[&key]),
+            TARGET
+        ),
+        Err(UpdateError::PayloadMalformed),
+        "issued_at is required"
+    );
+}
+
+#[test]
+fn a_feed_issued_before_one_already_seen_is_refused_even_if_newer() {
+    let key = fresh_key();
+    let now = system_now();
+    let r = rig(
+        "0.1.0",
+        feed_issued(&key, "0.2.0", now - 60, b"x"),
+        b"x".to_vec(),
+        &key,
+    );
+    assert_eq!(r.updater.check(), Ok(Some(v("0.2.0"))));
+    assert_eq!(
+        load_ratchet(r.dir.path()).map(|x| x.issued_at),
+        Some(now - 60)
+    );
+    // Re-fetching the same feed is fine (equal issue time).
+    assert_eq!(r.updater.check(), Ok(Some(v("0.2.0"))));
+    *r.fetch.feed.lock().unwrap() = Ok(feed_issued(&key, "0.3.0", now - 3600, b"x"));
+    assert_eq!(r.updater.check(), Err(UpdateError::FeedOlderThanSeen));
+}
+
+#[test]
+fn a_feed_for_another_channel_is_refused_and_never_raises_the_ratchet() {
+    let key = fresh_key();
+    let mut p: serde_json::Value =
+        serde_json::from_slice(&payload("9.0.0", "9.0.0", b"x")).unwrap();
+    p["channel"] = "nightly".into();
+    let r = rig(
+        "0.1.0",
+        feed(&serde_json::to_vec(&p).unwrap(), &key),
+        b"x".to_vec(),
+        &key,
+    );
+    assert_eq!(r.updater.check(), Err(UpdateError::ChannelMismatch));
+    assert_eq!(
+        load_ratchet(r.dir.path()),
+        None,
+        "a foreign channel must not raise the floor"
+    );
+    assert_eq!(trust::UPDATE_CHANNEL, "beta");
+}
+
+#[test]
+fn an_unwritable_ratchet_means_the_update_is_not_offered() {
+    let key = fresh_key();
+    let r = rig(
+        "0.1.0",
+        feed(&payload("0.2.0", "0.1.0", b"x"), &key),
+        b"x".to_vec(),
+        &key,
+    );
+    // A directory where the temporary ratchet file must go makes the write fail.
+    std::fs::create_dir(r.dir.path().join("ratchet.json.tmp")).unwrap();
+    assert_eq!(r.updater.check(), Err(UpdateError::RatchetUnwritable));
+    let st = r.updater.status(NOTHING_LIVE);
+    assert!(
+        st.offered_version.is_none() && st.error_code == Some("ratchet_unwritable"),
+        "{st:?}"
+    );
+    assert_eq!(r.updater.download(), Err(UpdateError::WrongState));
+}
+
+#[test]
+fn a_stage_message_and_transcription_also_block() {
+    let idle = demo_view();
+    let mut x = idle.clone();
+    x.stage_message = Some("Wrap up".into());
+    assert!(live_blocker(&x, false).is_some(), "stage message");
+    let mut x = idle.clone();
+    x.partial_transcript = Some("and so".into());
+    assert!(live_blocker(&x, false).is_some(), "partial transcript");
+    assert!(
+        live_blocker(&idle, true).is_some(),
+        "an open transcription session"
+    );
+    assert_eq!(live_blocker(&idle, false), None, "positive control");
+}
+
+fn verified_rig() -> Rig {
+    let key = fresh_key();
+    let installer = b"i".repeat(64);
+    let r = rig(
+        "0.1.0",
+        feed(&payload("0.2.0", "0.1.0", &installer), &key),
+        installer,
+        &key,
+    );
+    r.updater.check().unwrap();
+    r.updater.download().unwrap();
+    r
+}
+
+#[test]
+fn a_second_concurrent_install_is_refused_and_only_one_installer_starts() {
+    let r = verified_rig();
+    assert_eq!(r.updater.begin_install(NOTHING_LIVE), Ok(()));
+    assert_eq!(
+        r.updater.begin_install(NOTHING_LIVE),
+        Err(UpdateError::WrongState)
+    );
+    assert_eq!(r.updater.finish_install(NOTHING_LIVE), Ok(true));
+    assert_eq!(
+        r.updater.finish_install(NOTHING_LIVE),
+        Err(UpdateError::WrongState)
+    );
+    assert_eq!(r.launcher.launched.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn going_live_between_click_and_launch_cancels_the_install_and_keeps_it_ready() {
+    let r = verified_rig();
+    r.updater.begin_install(NOTHING_LIVE).unwrap();
+    assert_eq!(r.updater.status(NOTHING_LIVE).phase, Phase::Installing);
+    let went_live = r
+        .updater
+        .finish_install(Ok(Some("scripture is on the audience output")));
+    assert!(
+        matches!(went_live, Err(UpdateError::Live(_))),
+        "{went_live:?}"
+    );
+    assert!(
+        r.launcher.launched.lock().unwrap().is_empty(),
+        "nothing launched, so nothing exits"
+    );
+    let st = r.updater.status(NOTHING_LIVE);
+    assert_eq!(st.phase, Phase::Verified);
+    assert!(st.message.contains("not installed"), "{st:?}");
+    r.updater.begin_install(NOTHING_LIVE).unwrap();
+    assert_eq!(
+        r.updater.finish_install(Err(())),
+        Err(UpdateError::LiveUnknown)
+    );
+    r.updater.begin_install(NOTHING_LIVE).unwrap();
+    assert_eq!(
+        r.updater.finish_install(NOTHING_LIVE),
+        Ok(true),
+        "installable once clear"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_staged_file_swapped_for_a_symlink_is_never_followed() {
+    let r = verified_rig();
+    let staged = std::fs::read_dir(r.dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "deb"))
+        .unwrap();
+    // Identical bytes behind a symlink: only O_NOFOLLOW can tell.
+    let elsewhere = r.dir.path().join("elsewhere");
+    std::fs::copy(&staged, &elsewhere).unwrap();
+    std::fs::remove_file(&staged).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &staged).unwrap();
+    assert_eq!(r.updater.install(NOTHING_LIVE), Err(UpdateError::Storage));
+    assert!(r.launcher.launched.lock().unwrap().is_empty());
 }

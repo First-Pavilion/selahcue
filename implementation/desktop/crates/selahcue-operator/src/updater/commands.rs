@@ -33,10 +33,15 @@ pub fn build(app: &tauri::App) -> UpdaterHandle {
 
 /// Host truth for the live guard, read the same way the console's own poll reads it. An error
 /// (host unreachable) is reported as "unknown", which refuses an install.
+/// Transcription runs in this process (the STT session), so it is read here, not from the host.
 async fn live_now(state: &crate::AppState) -> Result<Option<&'static str>, ()> {
+    #[cfg(feature = "stt")]
+    let transcribing = crate::listening::is_listening();
+    #[cfg(not(feature = "stt"))]
+    let transcribing = false;
     crate::view_body(state, crate::read_endpoint)
         .await
-        .map(|v| live_blocker(&v))
+        .map(|v| live_blocker(&v, transcribing))
         .map_err(|_| ())
 }
 
@@ -84,26 +89,31 @@ pub async fn update_install(
     state: State<'_, crate::AppState>,
     updater: State<'_, UpdaterHandle>,
 ) -> Result<UpdateStatus, String> {
-    // Liveness is read at the moment of the click, from the host, and the install refuses when
-    // it cannot be read.
+    // Step 1, at the click: host-truth liveness, refused when unknown, and the phase moves to
+    // Installing under one lock so a second click cannot start a second installer.
     let live = live_now(&state).await;
-    let outcome = updater.install(live);
-    let status = updater.status(live);
-    if matches!(outcome, Ok(true)) {
-        // Windows: the NSIS installer replaces this app and relaunches it. Give the webview a
-        // moment to render "Installing…", then exit (which also stops the output window).
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(600));
-            app.exit(0);
-        });
-    }
-    match outcome {
-        Ok(_) => Ok(status),
-        // A refusal (live, unknown, re-hash failure) is a normal reply the page renders.
-        Err(e) => Ok(UpdateStatus {
+    if let Err(e) = updater.begin_install(live) {
+        // A refusal (live, unknown, wrong state) is a normal reply the page renders.
+        return Ok(UpdateStatus {
             error_code: Some(e.code()),
             message: e.message(),
-            ..status
-        }),
+            ..updater.status(live)
+        });
     }
+    let status = updater.status(live);
+    // Step 2, after the page has shown "Installing": liveness is read AGAIN before anything is
+    // launched, so a service that started in between cancels the install and the app stays up.
+    // Only after the installer has been handed off does the app exit (Windows), immediately.
+    let u = Arc::clone(&updater);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        let live_again = {
+            let state = app.state::<crate::AppState>();
+            tauri::async_runtime::block_on(live_now(&state))
+        };
+        if matches!(u.finish_install(live_again), Ok(true)) {
+            app.exit(0);
+        }
+    });
+    Ok(status)
 }

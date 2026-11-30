@@ -94,8 +94,14 @@ pub enum UpdateError {
     BadSignature,
     PayloadMalformed,
     VersionMalformed,
-    NotNewer { offered: String, installed: String },
-    BelowFloor { offered: String, floor: String },
+    NotNewer {
+        offered: String,
+        installed: String,
+    },
+    BelowFloor {
+        offered: String,
+        floor: String,
+    },
     NoTargetForPlatform,
     TargetInvalid,
     PackageTooLarge,
@@ -107,6 +113,15 @@ pub enum UpdateError {
     LiveUnknown,
     WrongState,
     LaunchFailed,
+    /// The signed `issued_at` is older than [`MAX_FEED_AGE_SECS`], past its `expires_at`, or
+    /// implausibly far in the future (freeze-attack protection).
+    FeedStale,
+    /// The signed `issued_at` is older than one this install has already verified.
+    FeedOlderThanSeen,
+    /// The signed `channel` is not this build's [`trust::UPDATE_CHANNEL`].
+    ChannelMismatch,
+    /// The anti-rollback record could not be written, so the update is not offered.
+    RatchetUnwritable,
 }
 
 impl UpdateError {
@@ -136,6 +151,10 @@ impl UpdateError {
             Self::LiveUnknown => "live_unknown",
             Self::WrongState => "wrong_state",
             Self::LaunchFailed => "launch_failed",
+            Self::FeedStale => "feed_stale",
+            Self::FeedOlderThanSeen => "feed_older_than_seen",
+            Self::ChannelMismatch => "channel_mismatch",
+            Self::RatchetUnwritable => "ratchet_unwritable",
         }
     }
 
@@ -158,6 +177,9 @@ impl UpdateError {
                 | Self::PackageTooLarge
                 | Self::SizeMismatch
                 | Self::HashMismatch
+                | Self::FeedStale
+                | Self::FeedOlderThanSeen
+                | Self::ChannelMismatch
         )
     }
 
@@ -192,6 +214,10 @@ impl UpdateError {
             Self::LiveUnknown => "Couldn't confirm that nothing is live, so the update was not installed.".into(),
             Self::WrongState => "That update step isn't available right now.".into(),
             Self::LaunchFailed => "The installer could not be started. The installed app is unchanged.".into(),
+            Self::FeedStale => "The update information is out of date (or this computer's clock is wrong), so it was not trusted. Check again later.".into(),
+            Self::FeedOlderThanSeen => "The update information is older than information this computer has already seen, so it was refused (rollback protection).".into(),
+            Self::ChannelMismatch => "The update is for a different release channel than this copy of SelahCue. Nothing was installed.".into(),
+            Self::RatchetUnwritable => "SelahCue couldn't save its downgrade protection record on this computer, so the update was not offered. Check the disk, then try again.".into(),
         }
     }
 }
@@ -216,6 +242,11 @@ struct FeedPayload {
     version: String,
     min_version: String,
     release_id: String,
+    /// When the publisher signed this feed, `YYYY-MM-DDTHH:MM:SSZ`.
+    issued_at: String,
+    /// Optional hard expiry, same format.
+    #[serde(default)]
+    expires_at: Option<String>,
     targets: BTreeMap<String, TargetEntry>,
 }
 
@@ -242,6 +273,10 @@ pub struct SignedRelease {
     pub sha256: [u8; 32],
     pub key_id: String,
     pub development_key: bool,
+    /// Signed issue time, Unix seconds.
+    pub issued_at: i64,
+    /// Signed expiry, Unix seconds.
+    pub expires_at: Option<i64>,
 }
 
 /// Strict version grammar: `MAJOR.MINOR.PATCH[-pre]`, no build metadata (semver ignores it for
@@ -346,9 +381,21 @@ pub fn verify_feed(
     {
         return Err(UpdateError::PayloadMalformed);
     }
+    // Only a matching channel is acted on (and only then can it raise the ratchet).
+    if payload.channel != trust::UPDATE_CHANNEL {
+        return Err(UpdateError::ChannelMismatch);
+    }
     let version = parse_version(&payload.version)?;
     let min_version = parse_version(&payload.min_version)?;
     if min_version > version {
+        return Err(UpdateError::PayloadMalformed);
+    }
+    let issued_at = parse_utc(&payload.issued_at).ok_or(UpdateError::PayloadMalformed)?;
+    let expires_at = match payload.expires_at.as_deref() {
+        None => None,
+        Some(t) => Some(parse_utc(t).ok_or(UpdateError::PayloadMalformed)?),
+    };
+    if expires_at.is_some_and(|e| e <= issued_at) {
         return Err(UpdateError::PayloadMalformed);
     }
     let entry = payload
@@ -380,7 +427,115 @@ pub fn verify_feed(
         sha256,
         key_id: key.key_id.clone(),
         development_key: key.development,
+        issued_at,
+        expires_at,
     })
+}
+
+/// Oldest signed feed this client accepts (freeze-attack protection): the publisher must re-sign
+/// the feed at least this often (docs/ops/UPDATER-KEY-CUSTODY.md, "Re-signing").
+pub const MAX_FEED_AGE_SECS: i64 = 14 * 24 * 60 * 60;
+/// Tolerance for a wrong local clock, applied to every time comparison.
+pub const CLOCK_SKEW_SECS: i64 = 24 * 60 * 60;
+
+/// Parse the strict UTC form `YYYY-MM-DDTHH:MM:SSZ` (RFC 3339, no fraction, no offset) into Unix
+/// seconds. Anything else is `None`.
+pub fn parse_utc(text: &str) -> Option<i64> {
+    let b = text.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return None;
+    }
+    let num = |r: std::ops::Range<usize>| -> Option<i64> {
+        let part = &text[r];
+        if !part.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        part.parse().ok()
+    };
+    let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (h, mi, se) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let days_in = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1970..=9999).contains(&y)
+        || !(1..=12).contains(&mo)
+        || d < 1
+        || d > days_in[(mo - 1) as usize]
+        || h > 23
+        || mi > 59
+        || se > 59
+    {
+        return None;
+    }
+    // Days from civil (Howard Hinnant's algorithm).
+    let (yy, m) = if mo <= 2 {
+        (y - 1, mo + 9)
+    } else {
+        (y, mo - 3)
+    };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let doy = (153 * m + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + h * 3600 + mi * 60 + se)
+}
+
+/// Seconds since the Unix epoch, from the system clock.
+pub fn system_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Freshness (freeze-attack protection): refuse a feed signed more than [`MAX_FEED_AGE_SECS`]
+/// ago, past its signed expiry, implausibly in the future, or older than the newest feed this
+/// install has already verified (`last_issued`, from the ratchet).
+pub fn check_fresh(
+    release: &SignedRelease,
+    now: i64,
+    last_issued: Option<i64>,
+) -> Result<(), UpdateError> {
+    if release.issued_at > now + CLOCK_SKEW_SECS
+        || now - release.issued_at > MAX_FEED_AGE_SECS + CLOCK_SKEW_SECS
+        || release
+            .expires_at
+            .is_some_and(|e| now > e + CLOCK_SKEW_SECS)
+    {
+        return Err(UpdateError::FeedStale);
+    }
+    if last_issued.is_some_and(|l| release.issued_at < l) {
+        return Err(UpdateError::FeedOlderThanSeen);
+    }
+    Ok(())
+}
+
+/// The persisted anti-rollback record: the highest version and the newest `issued_at` of any
+/// verified feed on this install's channel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ratchet {
+    pub floor: semver::Version,
+    pub issued_at: i64,
 }
 
 /// The floor an offered version must reach: the highest of the compiled minimum, the persisted
@@ -420,16 +575,17 @@ pub fn admit(
     Ok(())
 }
 
-/// The ratchet value to persist after verifying `release`: never lower than `previous`.
-pub fn next_ratchet(
-    previous: Option<&semver::Version>,
-    release: &SignedRelease,
-) -> semver::Version {
-    let mut out = release.version.clone();
+/// The ratchet to persist after verifying `release`: never lower than `previous` in either field.
+pub fn next_ratchet(previous: Option<&Ratchet>, release: &SignedRelease) -> Ratchet {
+    let mut out = Ratchet {
+        floor: release.version.clone(),
+        issued_at: release.issued_at,
+    };
     if let Some(p) = previous {
-        if *p > out {
-            out = p.clone();
+        if p.floor > out.floor {
+            out.floor = p.floor.clone();
         }
+        out.issued_at = out.issued_at.max(p.issued_at);
     }
     out
 }
@@ -440,7 +596,10 @@ pub fn next_ratchet(
 /// (the same `OperatorView` the console renders from). Conservative on purpose: anything that
 /// could be on an audience screen or running for a service blocks, including a blackout (the
 /// operator deliberately holding a black screen mid-service) and any timer.
-pub fn live_blocker(view: &selahcue_app::OperatorView) -> Option<&'static str> {
+///
+/// `transcribing` is the operator-local listening state (the STT session lives in this process,
+/// not in the host's view); a pending `partial_transcript` in the view also counts.
+pub fn live_blocker(view: &selahcue_app::OperatorView, transcribing: bool) -> Option<&'static str> {
     if view.live_index.is_some() || view.live_free_text.is_some() {
         Some("a plan item is on the audience output")
     } else if view.live_scripture.is_some() {
@@ -451,6 +610,10 @@ pub fn live_blocker(view: &selahcue_app::OperatorView) -> Option<&'static str> {
         Some("the output is blacked out")
     } else if view.timer.is_some() {
         Some("a timer is running")
+    } else if view.stage_message.is_some() {
+        Some("a stage message is showing")
+    } else if transcribing || view.partial_transcript.is_some() {
+        Some("live transcription is running")
     } else {
         None
     }
@@ -586,17 +749,39 @@ pub fn stage_download(
     }
 }
 
+/// Open a staged installer for the final re-hash: once, without following a symlink (Unix
+/// `O_NOFOLLOW`), and on Windows with a share mode that denies writes and deletes for as long as
+/// the returned handle lives. The caller keeps it open until the installer has been spawned.
+fn open_staged(path: &Path) -> Result<std::fs::File, UpdateError> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ only: other opens may read (the installer's own image load) but no one
+        // may write, rename or delete the file while we hold it.
+        opts.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
+    }
+    opts.open(path).map_err(|_| UpdateError::Storage)
+}
+
 /// Re-hash a staged installer immediately before handing it to the OS, so a file changed on disk
-/// after the download verified is refused rather than run.
-pub fn verify_staged(path: &Path, release: &SignedRelease) -> Result<(), UpdateError> {
-    let meta = std::fs::symlink_metadata(path).map_err(|_| UpdateError::Storage)?;
+/// after the download verified is refused rather than run. Hashes the SAME descriptor it opened
+/// and returns it: the caller holds it through the spawn (see [`open_staged`]).
+pub fn verify_staged(path: &Path, release: &SignedRelease) -> Result<std::fs::File, UpdateError> {
+    let mut file = open_staged(path)?;
+    let meta = file.metadata().map_err(|_| UpdateError::Storage)?;
     if !meta.is_file() {
         return Err(UpdateError::Storage);
     }
     if meta.len() != release.size_bytes {
         return Err(UpdateError::SizeMismatch);
     }
-    let mut file = std::fs::File::open(path).map_err(|_| UpdateError::Storage)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -610,7 +795,7 @@ pub fn verify_staged(path: &Path, release: &SignedRelease) -> Result<(), UpdateE
     if digest != release.sha256 {
         return Err(UpdateError::HashMismatch);
     }
-    Ok(())
+    Ok(file)
 }
 
 // --- persisted ratchet ----------------------------------------------------------------------
@@ -620,21 +805,26 @@ const RATCHET_FILE: &str = "ratchet.json";
 #[derive(Serialize, Deserialize)]
 struct RatchetRecord {
     floor: String,
+    issued_at: i64,
 }
 
-pub fn load_ratchet(dir: &Path) -> Option<semver::Version> {
+pub fn load_ratchet(dir: &Path) -> Option<Ratchet> {
     let raw = std::fs::read(dir.join(RATCHET_FILE)).ok()?;
     if raw.len() > 1024 {
         return None;
     }
     let rec: RatchetRecord = serde_json::from_slice(&raw).ok()?;
-    parse_version(&rec.floor).ok()
+    Some(Ratchet {
+        floor: parse_version(&rec.floor).ok()?,
+        issued_at: rec.issued_at,
+    })
 }
 
-pub fn store_ratchet(dir: &Path, floor: &semver::Version) -> Result<(), UpdateError> {
+pub fn store_ratchet(dir: &Path, ratchet: &Ratchet) -> Result<(), UpdateError> {
     ensure_private_dir(dir)?;
     let raw = serde_json::to_vec(&RatchetRecord {
-        floor: floor.to_string(),
+        floor: ratchet.floor.to_string(),
+        issued_at: ratchet.issued_at,
     })
     .map_err(|_| UpdateError::Storage)?;
     let tmp = dir.join(format!("{RATCHET_FILE}.tmp"));
@@ -648,8 +838,14 @@ pub fn store_ratchet(dir: &Path, floor: &semver::Version) -> Result<(), UpdateEr
 pub trait InstallerLauncher: Send + Sync {
     /// Start the installer for `path`. Returns `true` when the app should exit so the installer
     /// can replace it (Windows NSIS relaunches the new version itself).
-    fn launch(&self, path: &Path, target: &str) -> Result<bool, UpdateError>;
+    ///
+    /// `held` is the verified, still-open handle from [`verify_staged`]; it stays open until this
+    /// returns, so (on Windows) the file cannot be replaced between the re-hash and the spawn.
+    fn launch(&self, path: &Path, target: &str, held: &std::fs::File) -> Result<bool, UpdateError>;
 }
+
+/// `xdg-open` by absolute path only, never a `PATH` lookup.
+const XDG_OPEN_CANDIDATES: [&str; 2] = ["/usr/bin/xdg-open", "/bin/xdg-open"];
 
 /// The real launcher.
 ///
@@ -662,7 +858,12 @@ pub trait InstallerLauncher: Send + Sync {
 pub struct SystemLauncher;
 
 impl InstallerLauncher for SystemLauncher {
-    fn launch(&self, path: &Path, target: &str) -> Result<bool, UpdateError> {
+    fn launch(
+        &self,
+        path: &Path,
+        target: &str,
+        _held: &std::fs::File,
+    ) -> Result<bool, UpdateError> {
         use std::process::{Command, Stdio};
         let mut command = match target {
             "windows-x64" => {
@@ -676,7 +877,11 @@ impl InstallerLauncher for SystemLauncher {
                 c
             }
             "ubuntu-24.04-x64" => {
-                let mut c = Command::new("xdg-open");
+                let opener = XDG_OPEN_CANDIDATES
+                    .iter()
+                    .find(|p| std::fs::metadata(p).is_ok_and(|m| m.is_file()))
+                    .ok_or(UpdateError::LaunchFailed)?;
+                let mut c = Command::new(opener);
                 c.arg(path);
                 c
             }
@@ -747,9 +952,18 @@ pub struct Updater {
     dir: Option<PathBuf>,
     fetch: Option<Box<dyn UpdateFetch>>,
     launcher: Box<dyn InstallerLauncher>,
+    /// Unix seconds; injected so freshness is testable (production: [`system_now`]).
+    clock: Box<dyn Fn() -> i64 + Send + Sync>,
 }
 
 impl Updater {
+    /// Replace the clock (tests).
+    #[cfg(test)]
+    pub fn with_clock(mut self, clock: impl Fn() -> i64 + Send + Sync + 'static) -> Self {
+        self.clock = Box::new(clock);
+        self
+    }
+
     /// Build the updater. Performs no network I/O. Sweeps leftovers of an interrupted download.
     pub fn new(
         installed: semver::Version,
@@ -794,6 +1008,7 @@ impl Updater {
             dir,
             fetch,
             launcher,
+            clock: Box::new(system_now),
         }
     }
 
@@ -875,12 +1090,28 @@ impl Updater {
             Err(e) => return Err(self.fail(e)),
         };
         let ratchet = load_ratchet(dir);
-        let floor = effective_floor(ratchet.as_ref(), &release);
+        // Freeze-attack protection: a stale feed, or one older than a feed already seen, is
+        // refused before anything else is decided from it (and does not touch the ratchet).
+        if let Err(e) = check_fresh(
+            &release,
+            (self.clock)(),
+            ratchet.as_ref().map(|r| r.issued_at),
+        ) {
+            self.lock().release = None;
+            return Err(self.fail(e));
+        }
+        let floor = effective_floor(ratchet.as_ref().map(|r| &r.floor), &release);
         let admitted = admit(&release, &self.installed, &floor);
-        // The signature verified, so this feed is authentic: raise the ratchet either way. A
-        // later replay of an older signed feed is then refused as a rollback.
-        let _ = store_ratchet(dir, &next_ratchet(ratchet.as_ref(), &release));
+        // The signature verified, the channel matched and the feed is fresh, so it is authentic:
+        // raise the ratchet either way. A later replay of an older signed feed is then refused.
+        let stored = store_ratchet(dir, &next_ratchet(ratchet.as_ref(), &release));
         match admitted {
+            // Offering an update the ratchet could not record would let the next run accept a
+            // rollback this run refused; say why instead.
+            Ok(()) if stored.is_err() => {
+                self.lock().release = None;
+                Err(self.fail(UpdateError::RatchetUnwritable))
+            }
             Ok(()) => {
                 let version = release.version.clone();
                 let mut inner = self.lock();
@@ -945,32 +1176,72 @@ impl Updater {
         }
     }
 
-    /// Install: refuse while live (or when liveness is unknown), re-verify the staged file, then
-    /// hand it to the OS. Returns whether the app should now exit.
-    pub fn install(&self, live: Result<Option<&'static str>, ()>) -> Result<bool, UpdateError> {
-        let (path, release) = {
-            let inner = self.lock();
-            if inner.phase != Phase::Verified {
-                return Err(UpdateError::WrongState);
-            }
-            match (inner.staged.clone(), inner.release.clone()) {
-                (Some(p), Some(r)) => (p, r),
-                _ => return Err(UpdateError::WrongState),
-            }
-        };
+    /// Install, step 1 (on the operator's click): refuse while live or when liveness is unknown,
+    /// then move to `Installing` INSIDE the same lock, so a second concurrent click is refused
+    /// (`WrongState`) instead of launching a second installer. Nothing is launched yet.
+    pub fn begin_install(&self, live: Result<Option<&'static str>, ()>) -> Result<(), UpdateError> {
+        let mut inner = self.lock();
+        if inner.phase != Phase::Verified || inner.staged.is_none() || inner.release.is_none() {
+            return Err(UpdateError::WrongState);
+        }
         if let Some(refusal) = download_refusal(live) {
             return Err(refusal);
         }
-        if let Err(e) = verify_staged(&path, &release) {
-            let _ = std::fs::remove_file(&path);
-            let err = self.fail(e);
-            self.lock().staged = None;
-            return Err(err);
-        }
-        self.lock().phase = Phase::Installing;
-        match self.launcher.launch(&path, &release.target) {
+        inner.phase = Phase::Installing;
+        inner.error = None;
+        inner.message = "Preparing to install…".into();
+        Ok(())
+    }
+
+    /// Install, step 2 (moments later, after the page has shown "Installing"): re-check that
+    /// nothing went live meanwhile, re-hash the held file, then hand it to the OS. Because the
+    /// installer has not been started when liveness is re-checked, a service that started in the
+    /// gap simply cancels the install: the app never exits, and the update stays installable.
+    /// Returns whether the app should now exit.
+    pub fn finish_install(
+        &self,
+        live: Result<Option<&'static str>, ()>,
+    ) -> Result<bool, UpdateError> {
+        let (path, release) = {
+            let mut inner = self.lock();
+            if inner.phase != Phase::Installing {
+                return Err(UpdateError::WrongState);
+            }
+            let (Some(path), Some(release)) = (inner.staged.clone(), inner.release.clone()) else {
+                return Err(UpdateError::WrongState);
+            };
+            if let Some(refusal) = download_refusal(live) {
+                inner.phase = Phase::Verified;
+                inner.message = format!(
+                    "The update was not installed: {}. It is still ready; install it when nothing is live.",
+                    match refusal {
+                        UpdateError::Live(what) => what,
+                        _ => "SelahCue couldn't confirm that nothing is live",
+                    }
+                );
+                inner.error = Some(refusal.clone());
+                return Err(refusal);
+            }
+            (path, release)
+        };
+        let held = match verify_staged(&path, &release) {
+            Ok(file) => file,
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                let err = self.fail(e);
+                self.lock().staged = None;
+                return Err(err);
+            }
+        };
+        let launched = self.launcher.launch(&path, &release.target, &held);
+        drop(held);
+        match launched {
             Ok(exit) => {
-                self.lock().message = if exit {
+                let mut inner = self.lock();
+                // Handed off: the staged file is the installer's now. Clearing it makes any later
+                // finish_install a WrongState, so one click launches at most one installer.
+                inner.staged = None;
+                inner.message = if exit {
                     "Installing… SelahCue will restart on the new version.".into()
                 } else {
                     "The verified installer is open. Follow it to finish, then reopen SelahCue."
@@ -985,6 +1256,13 @@ impl Updater {
                 Err(err)
             }
         }
+    }
+
+    /// Both steps with one liveness reading (tests).
+    #[cfg(test)]
+    pub fn install(&self, live: Result<Option<&'static str>, ()>) -> Result<bool, UpdateError> {
+        self.begin_install(live)?;
+        self.finish_install(live)
     }
 }
 
