@@ -14,13 +14,15 @@ Durable record of material product/scope/architecture decisions, with traceabili
 
 **Decision.**
 - The 15 Dec 2026 public beta installers are unsigned. Windows: no Authenticode signature. macOS: the ad-hoc-signed app in an unsigned, not-notarised DMG (the existing waiver continues).
-- The installer publisher's existing contract already accepts exactly this, so no publisher change is needed. The download page shows each package's signature state and SHA-256; the support page explains the SmartScreen and Gatekeeper steps.
+- The installer publisher's existing contract already accepts exactly this, so no publisher change is needed. The download page shows each package's signature state and SHA-256. The support page's SmartScreen and Gatekeeper steps and a Windows note on the download page are W7 work ([17tnw2bme8j](https://app.clickup.com/t/17tnw2bme8j)), required before the manifest is published.
 - The in-app updater is unaffected: update feeds are verified with the Ed25519 updater key, not OS code signing. The real updater key is still required before release.
 - Not changed: iOS distribution certificates and the Play upload keystore (W6, mobile store release), which the stores require.
 
-**Supersedes.** The beta design's W4 requirement for Authenticode signing and Developer ID signing, notarisation and stapling, and its verification line for `signtool verify` and `spctl`/`stapler`.
+**Supersedes.** The public-beta design (`docs/superpowers/specs/2026-11-19-public-beta-design.md`, draft PR #436) section W4 requirement for Authenticode signing and Developer ID signing, notarisation and stapling, and its verification line for `signtool verify` and `spctl`/`stapler`.
 
-**Consequences.** Users see SmartScreen ("Windows protected your PC") and Gatekeeper warnings on first run. Some church IT policies may block unsigned software. W4 at go/no-go means unsigned packages built, inspected, scanned and published with their warnings disclosed.
+**Consequences.** Users see SmartScreen ("Windows protected your PC") and Gatekeeper warnings on first run. Some church IT policies, and Windows 11 Smart App Control in enforcement mode, may block unsigned software outright. W4 at go/no-go means unsigned packages built, inspected, scanned and published with their warnings disclosed.
+
+**Affected items.** `DEPLOYMENT.md` (Final packages), `docs/ops/DEPLOYMENT.md` sections 1 and 5, `docs/superpowers/plans/2026-11-15-installer-publication-design.md`, `docs/delivery/evidence/installer-publisher-source.md`, the website support page (`implementation/marketing/src/lib/content/support.ts`).
 
 **Reversibility.** Reversible: signing can be added for a later release; the publisher's contract and the website manifest then need the signed states.
 
