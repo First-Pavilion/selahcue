@@ -42,8 +42,10 @@ inventory covers it automatically.
 ### Verified clean-checkout blockers
 
 - `bundle.targets` selects only `nsis`. A Linux-effective configuration must select `.deb`.
-- The shared resources map requires `Processing.NDI.Lib.x64.dll`. Linux must not depend on or
-  ship that Windows payload. Removing it globally would break Windows and is not a fix.
+- (Resolved by 17tnw2bmc7j.) The shared resources map no longer lists
+  `Processing.NDI.Lib.x64.dll`: no installer bundles NDI. The preflight's `ndi-not-bundled` check
+  refuses any bundled NDI resource, and `--ndi enabled` is refused because NDI publishes no
+  signed Linux runtime for a release build to load.
 - The output sidecar expected by Tauri is
   `binaries/selahcue-output-x86_64-unknown-linux-gnu`. It is ignored and absent from a clean
   checkout. Existing normal CI stages empty placeholders for compilation only; the preflight

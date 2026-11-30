@@ -1,5 +1,7 @@
 # macOS DMG build (signed + notarized, Universal) + "SelahCue" rename — design
 
+> **Superseded for NDI by 17tnw2bmc7j (2026-11-30, DEC-021):** the `.app` no longer bundles `libndi.dylib` and the sidecar needs no Frameworks rpath. The app loads NDI's official, user-installed runtime after a signature check, and `check_app_bundle` now fails if any NDI runtime is in the `.app`. The NDI parts below are history.
+
 - **Date:** 2026-08-13
 - **Status:** Approved design (pending spec review) → next step: implementation plan
 - **Owner decisions captured below** (from the brainstorming session)
