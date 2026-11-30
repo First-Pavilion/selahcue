@@ -2,16 +2,17 @@
 
 > **DRAFT — NOT LEGAL ADVICE — REQUIRES REVIEW BY A QUALIFIED LAWYER BEFORE PUBLICATION**
 >
-> Version 0.4 (draft, 2026-11-15). Status: Draft — every `{{PLACEHOLDER}}` must be filled and every
-> launch-readiness condition in `docs/legal/LEGAL-DRAFT-NOTES.md` §4 must be satisfied before
-> publication. This draft describes the planned Free desktop release. Clauses the owner and counsel must
-> accept as new risk allocations are listed in the notes file §6.
+> Version 0.5 (draft, 2026-11-30). Status: Draft — pending owner sign-off. Every `{{PLACEHOLDER}}`
+> must be filled and every launch-readiness condition in `docs/legal/LEGAL-DRAFT-NOTES.md` §4 must be
+> satisfied before publication. This draft describes the Free desktop release and the public beta
+> that runs on top of it. Clauses the owner and counsel must accept as new risk allocations are listed
+> in the notes file §6.
 
 - **Provider:** First Pavilion Technologies, trading as SelahCue
 - **Registered address:** 4, Law Castle, Taiwo Street, Omida, Abeokuta, Ogun State, Nigeria
 - **Registration number:** 1557879
 - **Contact:** `support@selahcueapp.com` · **Legal notices:** `support@selahcueapp.com`
-- **Effective date:** October 31, 2026
+- **Effective date:** `{{EFFECTIVE_DATE}}`
 
 ---
 
@@ -26,8 +27,15 @@ apply.
 - **What you get.** A licence to install and use the SelahCue desktop app on computers your organisation
   controls. Core presentation features work offline. When installers are published, you can get them
   without an account. Activate a device to use account-linked features.
-- **Ongoing Free access.** Free includes 20 cloud transcription minutes and one sermon note per church
-  per week. This release has no paid checkout.
+- **Ongoing Free access.** Free runs on one computer and includes 20 cloud transcription minutes and
+  one sermon note per church per week. This release has no paid checkout.
+- **The public beta.** Until the end of 5 May 2027, churches that sign up for themselves also get the
+  Beta plan at no charge: up to 10 computers, no watermark, and 3 hours of cloud transcription and
+  5 sermon notes per church each week. Cloud features may be switched off at times, including at
+  launch. Beta software can have bugs and is provided without warranty.
+- **After the beta.** Your church carries on with Free. Only the first computer you activated stays
+  connected. Your other computers keep presenting offline, but they stop refreshing their licence and
+  cannot use cloud features.
 - **Your content is yours.** Slides, songs, media, transcripts and notes belong to you or the people you
   licensed them from. You are responsible for having the rights to show them and for telling people
   when services are transcribed.
@@ -156,7 +164,11 @@ are needed to keep using the Platform Services or Cloud Features.
 
 5.5 **Downloads and Releases.** When a Release is available for your platform, you can download it
 from our website without an Account or activated Device. We publish installers at fixed release
-paths. The website identifies the release currently offered for each supported platform.
+paths. The website identifies the release currently offered for each supported platform. During the
+public beta the installers are not code-signed: Windows may show a SmartScreen warning and macOS a
+Gatekeeper warning before the Desktop Software first opens. Our website lists the SHA-256 checksum of
+each installer so you can check that the file you downloaded is the one we published. Download
+installers only from our website.
 
 5.6 **Third-Party Components.** The Desktop Software includes Third-Party Components, including
 open-source software. They are licensed under their own terms, which are listed in
@@ -187,17 +199,54 @@ already running. Changes take effect when the next Session starts.
 7.1 The free Plan's features and limits are described on our pricing page.
 
 7.2 Output from Devices on the free Plan shows a small SelahCue watermark. You must not remove or hide
-it.
+it. The Beta plan described in section 8 has no watermark while it lasts.
 
-## Part C — Free access and allowances
+## Part C — Free access, the public beta and allowances
 
-### 8. Ongoing Free access
+### 8. Ongoing Free access and the public beta
 
-8.1 Free includes 20 cloud transcription minutes and one sermon note per church per week. The
+8.1 Free includes one activated Device, and 20 cloud transcription minutes and one sermon note per church per week. The
 allowances reset weekly. Section 12.4 explains how use of the notes feature counts towards the
 weekly allowance.
 
 8.2 Account sign-up, activation and public installer downloads have no payment step.
+
+8.3 **The public beta.** While we run the public beta, an organisation that creates its own Account
+also receives the Beta plan, at no charge, on top of Free. The Beta plan starts when the
+organisation's Account is created, or the next time it activates a Device, if the Account was
+created before the beta started. It ends at the end of 5 May 2027 (00:00 UTC on 6 May 2027), whenever it
+started.
+
+8.4 **What the Beta plan includes.** While it lasts, the Beta plan replaces the Free limits with:
+
+- up to 10 activated Devices;
+- no watermark on output;
+- no plan limit on the number of screen outputs or NDI outputs; and
+- 180 cloud transcription minutes (3 hours) and 5 sermon notes per church per week, counted as
+  described in section 12.4.
+
+8.5 **Cloud Features during the beta.** The Cloud Features may not be available for all or part of
+the beta. We may switch them off on our servers, including at the start of the beta, and switch them
+on later, without changing these Terms. The allowances in sections 8.1 and 8.4 are the most you can
+use in a week while a Cloud Feature is available. They are not a promise that it is available.
+Unused allowance does not carry over to the next week and has no cash value.
+
+8.6 **When the beta ends.** Your Account continues on Free, and the Free limits in sections 7 and
+8.1 apply from that moment, even part-way through a week. Only the Device your organisation activated
+first, among its active Devices, stays connected. Your other Devices are not deactivated and keep the
+Customer Content stored on them, and core presentation features keep working offline, but they can no
+longer refresh their licence files or use the Cloud Features, and you cannot activate a new Device
+beyond the Free allowance. If an Administrator removes the first Device, the next Device in order of
+activation takes its place.
+
+8.7 **Changes to the beta.** We may extend the beta. We may end it early or reduce what the Beta plan
+includes only after giving account holders at least 30 days' notice, unless a change is needed sooner
+for security, to comply with the law or to stop misuse of the Services.
+
+8.8 **Beta software.** Releases and features offered during the beta are pre-release software. They
+can contain defects, change, or be removed, and they have not been tested on every combination of
+hardware, displays and networks. Rehearse with them before you rely on them in a live service and keep
+your own backups. Section 16.6 explains the warranty position during the beta.
 
 ## Part D — Content, AI and acceptable use
 
@@ -275,7 +324,8 @@ and keep device access under control.
 
 ### 12. Cloud Features
 
-12.1 The planned Free release includes two optional Cloud Features:
+12.1 The Services can include two optional Cloud Features. They may be switched off on our servers
+for a time, as section 8.5 explains:
 
 - **Cloud transcription** streams live audio from your Device directly to Deepgram. SelahCue does
   not receive the audio.
@@ -313,6 +363,9 @@ is unavailable until the allowance resets. Presentation features continue.
 - **Google Fonts**, which our website uses to load a font.
 - **Deepgram** and **OpenAI**, which provide the Cloud Features.
 - **DigitalOcean Spaces**, which stores and delivers our installers.
+- **Sentry**, a service of Functional Software, Inc., which receives error reports from our servers and,
+  only if you turn crash reports on in the Desktop Software's settings, crash reports from the
+  Desktop Software, as our Privacy Policy explains. Crash reports are off unless you turn them on.
 
 13.2 We are not responsible for third-party services we do not control, except where we engage them to
 provide the Services to you.
@@ -370,6 +423,12 @@ testing your setup before each event and for having a fallback.
 16.4 You are responsible for the security and backups of your own computers and networks.
 
 16.5 Nothing in this section removes rights you have under law that cannot be excluded. See section 18.
+
+16.6 **No warranty during the beta.** The Beta plan and the Releases and features offered during the
+public beta are provided free of charge, "as is" and "as available". To the extent the law allows,
+section 16.1 does not apply to them, and we give no warranty or promise about them, including about
+their availability, accuracy, quality or fitness for a particular purpose. Sections 16.5, 17.1 and 18
+still apply.
 
 ### 17. Limitation of liability
 

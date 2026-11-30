@@ -27,7 +27,7 @@ function published() {
   const mac = artifact('macos-arm64', 'Synthetic Universal.dmg')
   return {
     schema_version: 1, status: 'published', release_id: 'synthetic',
-    version, source_commit: 'b'.repeat(40), artifacts: [
+    version, source_commit: 'b'.repeat(40), cloud_ai: 'not_accepted', artifacts: [
       artifact('windows-x64', 'Synthetic Installer.exe'), mac,
       { ...mac, target: 'macos-x64' }, artifact('ubuntu-24.04-x64', 'synthetic.deb'),
     ],
@@ -65,6 +65,8 @@ const mutations: [string, (value: ReturnType<typeof published>) => void][] = [
   ['altered shared mac metadata', (value) => { value.artifacts[2]!.size_bytes += 1 }],
   ['thin Mac record claiming a shared object', (value) => { value.artifacts[1]!.architectures = ['arm64'] }],
   ['unexpected field', (value) => { Object.assign(value.artifacts[0]!, { unexpected: true }) }],
+  ['missing cloud AI state', (value) => { delete (value as Partial<typeof value>).cloud_ai }],
+  ['unknown cloud AI state', (value) => { value.cloud_ai = 'server_disabled' }],
 ]
 
 for (const [name, mutate] of mutations) {

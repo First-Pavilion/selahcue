@@ -312,7 +312,7 @@ def test_auth_fails_open_when_the_plan_read_fails(client, clock, monkeypatch):
     def broken(*args, **kwargs):
         raise DatabaseError("catalogue unavailable")
 
-    monkeypatch.setattr(limits, "_select_org_plan", broken)
+    monkeypatch.setattr(limits, "_staff_grant_plan", broken)
     # Device 3 is past the key's own limit of 1, so its auth needs the plan read, which fails:
     # a live device is never denied over a catalogue fault (NFR-024).
     assert refresh(client, tokens[2]).status_code == 200
@@ -328,8 +328,8 @@ def test_a_device_within_the_key_limit_authenticates_without_a_plan_read(client,
 
     _org, _email, tokens = three_beta_devices(client, clock)
     calls = []
-    real = limits._select_org_plan
-    monkeypatch.setattr(limits, "_select_org_plan", lambda *a: calls.append(a) or real(*a))
+    real = limits._staff_grant_plan
+    monkeypatch.setattr(limits, "_staff_grant_plan", lambda *a: calls.append(a) or real(*a))
     authenticate_device_token(tokens[0])  # device 1: inside the key's own limit of 1
     assert calls == []
     authenticate_device_token(tokens[1])  # positive control: device 2 does need the read
@@ -417,3 +417,88 @@ def test_one_instant_per_manifest_at_exactly_the_beta_end(client, clock, monkeyp
     assert signed["plan_ends_at"] is None
     assert signed["instances_limit"] == 1
     assert signed["grants"]["watermark"] is True  # Free value, not Beta's False
+
+
+def _plan_allowance_statements(queries):
+    """The statements `authenticate_device_token` runs for the plan allowance: everything after
+    the device COUNT, minus savepoint bookkeeping (which only exists inside an outer
+    transaction such as a test's; the deployed path has none)."""
+    sql = [q["sql"] for q in queries]
+    count_at = next(i for i, s in enumerate(sql) if "COUNT(" in s and "selahcue_devices" in s)
+    return [s for s in sql[count_at + 1:] if not s.startswith(
+        ("SAVEPOINT", "RELEASE SAVEPOINT", "ROLLBACK TO SAVEPOINT"),
+    )]
+
+
+@override_settings(**BETA_ON)
+def test_device_two_auth_costs_the_count_plus_at_most_two_queries(client, clock):
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+
+    _org, _email, tokens = three_beta_devices(client, clock)
+    authenticate_device_token(tokens[1])  # warm the plan-value cache; the cost under test is warm
+    with CaptureQueriesContext(connection) as queries:
+        authenticate_device_token(tokens[1])
+    after_count = _plan_allowance_statements(queries)
+    print("device 2 auth: total", len(queries), "after COUNT excl. savepoints", len(after_count))
+    assert len(after_count) <= 2, after_count
+
+
+@override_settings(**BETA_ON, SELAHCUE_TRUST_ACTOR_HEADERS=True)
+def test_admin_shows_the_effective_limit_not_the_keys_own(client, clock):
+    from test_admin_license_key_slice import post_admin_graphql
+
+    org, email = self_service_org()
+    assert activate(client, login(client, email), 1).status_code == 200
+    assert licence_of(org).device_limit == 1  # premise: the Free key's own limit
+    query = """
+        query ($search: String!) {
+          adminCustomers(search: $search, first: 5) {
+            nodes { licenseKeys { nodes { deviceLimit } } }
+          }
+        }
+    """
+
+    def shown():
+        reply = post_admin_graphql(client, query, {"search": "Grace"}, permissions="view_customers")
+        body = reply.json()
+        assert "errors" not in body, body
+        nodes = body["data"]["adminCustomers"]["nodes"][0]["licenseKeys"]["nodes"]
+        return [node["deviceLimit"] for node in nodes]
+
+    assert shown() == [10]
+    clock["now"] = END  # beta over: back to the key's own number
+    assert shown() == [1]
+
+
+@override_settings(**BETA_ON, SELAHCUE_TRUST_ACTOR_HEADERS=True)
+def test_admin_shows_the_effective_limit_only_on_the_eligible_key(client, clock):
+    from test_admin_license_key_slice import post_admin_graphql
+
+    org, email = self_service_org()
+    assert activate(client, login(client, email), 1).status_code == 200
+    eligible = licence_of(org)
+    old = AppLicenseKey.objects.create(
+        customer=org, key_type=eligible.key_type, status="EXPIRED", key_prefix="SC-OLD-0000",
+        key_suffix="ZZZZ", secret_hash="x", secret_fingerprint="old-expired-fp",
+        feature_scope=eligible.feature_scope, territory=eligible.territory,
+        starts_at=DURING - timedelta(days=400), expires_at=DURING - timedelta(days=35),
+        device_limit=1, timezone=eligible.timezone,
+        masked_key="SC-OLD...ZZZZ", generated_by_actor_id="test", generated_reason="old key fixture",
+        idempotency_key="old-expired-key",
+    )
+    query = """
+        query ($search: String!) {
+          adminCustomers(search: $search, first: 5) {
+            nodes { licenseKeys { nodes { id deviceLimit } } }
+          }
+        }
+    """
+    reply = post_admin_graphql(client, query, {"search": "Grace"}, permissions="view_customers")
+    body = reply.json()
+    assert "errors" not in body, body
+    shown = {
+        node["id"]: node["deviceLimit"]
+        for node in body["data"]["adminCustomers"]["nodes"][0]["licenseKeys"]["nodes"]
+    }
+    assert shown == {str(eligible.pk): 10, str(old.pk): 1}

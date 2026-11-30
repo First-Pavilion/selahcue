@@ -1,30 +1,58 @@
-# Vendored NDI SDK
+# NDI runtime: user-installed, never bundled (and the dev-only SDK tree)
 
 SelahCue's optional **NDI output** (Screens page → "NDI OUTPUT") broadcasts a composed audience
 feed as an NDI source. It is compiled only under `--features ndi` on `selahcue-desktop`, via the
 [`grafton-ndi`](https://crates.io/crates/grafton-ndi) crate. Since grafton-ndi 3 nothing is linked
 at build time: the crate ships its own NDI 6.4 declarations and **loads the NDI runtime (`libndi`)
 with dlopen when the first sender starts**. The build reads no SDK file and needs no
-`NDI_SDK_DIR`; only the runtime library matters, and it is what `make ndi-preflight` and the
-dev targets' NDI auto-detection check for.
+`NDI_SDK_DIR`.
 
-At run time the packaged output host loads its **bundled** runtime by absolute path (beside the
-`.exe` on Windows, `Contents/Frameworks/libndi.dylib` on macOS) and does not search. Anywhere else
-(a dev build in `target/`) grafton-ndi searches: the executable's directory, then
-`NDI_RUNTIME_DIR_V6`, then `PATH`+System32 (Windows), `@rpath`/`DYLD_LIBRARY_PATH` (macOS) or the
-native loader path (Linux, which needs the `libndi.so.6` name; `fetch_ndi_sdk.sh` links it). The
-dev targets set `NDI_RUNTIME_DIR_V6` to this tree. NDI Tools' own installer may also set that
-variable, which a dev run would then prefer. A load failure is logged once as
-`[ndi] NDI output unavailable, runtime did not load: …` and NDI stays off.
+## Shipped apps: NDI's official runtime, installed by the user (17tnw2bmc7j)
 
-To keep dev runs **self-contained** (no reliance on a system-installed runtime or another app's
-copy) the runtime lives here. The dev targets point grafton-ndi at it with `NDI_RUNTIME_DIR_V6`
-(see the root `Makefile` and `make ndi-preflight`).
+**No SelahCue installer ships an NDI runtime.** The owner decided on 2026-11-30 ("option 3") that
+the app uses NDI's **official** runtime, installed by the user the first time they turn on NDI
+output, and only when they start it. Church booth PCs are often offline or locked down, so the app
+never installs anything silently or during setup.
 
-## Layout (what the dev targets expect)
+A release build loads NDI **only** from the location NDI's own runtime installer uses, and only
+after the file's code signature is verified as NDI's (`crates/selahcue-ndi-runtime`):
 
-The file that must exist per OS is the runtime grafton-ndi loads. The headers that
-`fetch_ndi_sdk.sh` also copies are kept for reference and are not read by the build:
+| OS | Runtime file | Installed by | Signature check |
+|---|---|---|---|
+| Windows | `%ProgramFiles%\NDI\NDI 6 Runtime\v6\Processing.NDI.Lib.x64.dll` (`NDI_RUNTIME_DIR_V6` is a hint only, accepted only inside `Program Files\NDI\`) | `NDI 6 Runtime.exe` from `ndi.link/NDIRedistV6` | `WinVerifyTrust` + signer organisation `Vizrt AG` (verified on the installer; the DLL's own signer is still to be confirmed on a real Windows install) |
+| macOS | `/usr/local/lib/libndi.dylib`, root-owned, not group/world-writable | `libNDI_for_Mac.pkg` (`com.newtek.libndi`) from `ndi.link/NDIRedistV6Apple` | `SecStaticCodeCheckValidity`: Developer ID Application, Team ID `W8U66ET244` (NewTek, Inc.), identifier `libndi` |
+| Linux | none: NDI publishes no runtime installer | — | NDI stays off in release builds |
+
+The path goes to `grafton_ndi::Runtime::select` with an exact `library_path`, so **no search
+path is used**. A missing runtime or a bad signature leaves NDI off with one log line
+(`[ndi] NDI output is off: …`), never a fallback to a search.
+
+**The in-app install.** When the runtime is missing, NDI OUTPUT shows "NDI Runtime not installed"
+and an **Install NDI Runtime** button. The button downloads NDI's installer (HTTPS to `ndi.link`
+and `downloads.ndi.tv` only, capped at 64 MiB, streamed through a fixed buffer), verifies NDI's
+signature the same way (`pkgutil --check-signature` for the macOS package, which must also be
+notarized; whole-chain revocation for the Windows installer, since the machine is online then),
+and opens it
+**visibly**, so the user sees NDI's licence and the OS administrator prompt. The output host
+retries NDI every few seconds and grafton-ndi lets a failed selection be retried, so NDI comes on
+when the installer finishes, with no restart. For an offline machine the page shows
+`https://ndi.video/tools/` as selectable text and a link.
+
+Facts behind the table were checked on 2026-11-30: the redirect targets and sizes by HTTP `HEAD`,
+the signatures by `codesign -dv`, `pkgutil --check-signature` and the Authenticode certificate of
+the downloaded installers (which were not run, and were deleted afterwards).
+
+## Dev runs: this tree
+
+Debug builds (and only debug builds, `cfg!(debug_assertions)` in `video_sink.rs`) fall back to
+grafton-ndi's search when no verified official runtime is installed: the executable's directory,
+then `NDI_RUNTIME_DIR_V6`, then `PATH`+System32 (Windows), `@rpath`/`DYLD_LIBRARY_PATH` (macOS) or
+the native loader path (Linux, which needs the `libndi.so.6` name; `fetch_ndi_sdk.sh` links it).
+The dev targets set `NDI_RUNTIME_DIR_V6` to this tree, so `make run`/`make output` work from a
+vendored SDK. A release-profile run (`RELEASE=1`) behaves like the shipped app: it uses only the
+verified official runtime, and a vendored copy re-signed by another team is refused.
+
+### Layout (what the dev targets expect)
 
 ```
 implementation/desktop/vendor/ndi/
@@ -33,46 +61,26 @@ implementation/desktop/vendor/ndi/
   windows/  lib/x64/Processing.NDI.Lib.x64.dll
 ```
 
-## Populating it
-
-The SDK binaries are **not committed** by default (see `.gitignore` here) — they are large (~30 MB
-per platform) and carry the NDI SDK licence. Populate them from the official SDK with:
+The SDK binaries are **not committed** (see `.gitignore` here). Populate them from the official
+SDK with:
 
 ```
 scripts/fetch_ndi_sdk.sh            # copies from an installed NDI SDK, or a path you pass
 scripts/fetch_ndi_sdk.sh /path/to/NDI\ SDK\ for\ macOS
-```
-
-Then build/run with NDI on:
-
-```
 make ndi-preflight                  # verifies the runtime for your OS is here
-make output-ndi                     # output window with NDI transmission (or: make launch-ndi)
+make output-ndi                     # output window with NDI transmission
 ```
 
-## Two decisions that are NOT mine to make (flagged for the owner)
+## What each installer build checks
 
-1. **Commit the binaries, or fetch them?** Committing gives a truly offline, self-contained
-   checkout but adds ~30 MB/platform to git (use **Git LFS** if so). Fetch-on-setup keeps the repo
-   lean. Default here is fetch (`.gitignore` excludes the payload); switch to LFS-committed if the
-   team wants zero-setup builds.
-2. **NDI redistribution licence.** Bundling and shipping the NDI runtime is governed by the **NDI
-   SDK License Agreement** (attribution "NDI® is a registered trademark of Vizrt NDI AB"; you must
-   not rename the library; redistribution terms apply). Product/legal must approve bundling the
-   runtime in a released SelahCue build.
+Each check reads the built artefact, not just the configuration, and has a self-test with
+positive and negative controls:
 
-## Packaging into a shipped app
-
-The packaged output host loads only the runtime bundled with it, and each installer build checks
-the built artefact, not just its configuration:
-
-- **macOS (.app):** `libndi.dylib` in `Contents/Frameworks/` and the sidecar linked with an
-  `@executable_path/../Frameworks` rpath (the dylib's install name is `@rpath/libndi.dylib`).
-  `scripts/build_macos_installer.py` refuses a bundle whose dylib is missing or differs from this
-  tree's, or whose sidecar slices lack that rpath.
-- **Windows:** `Processing.NDI.Lib.x64.dll` next to `selahcue-output.exe`. The installer workflow
-  downloads it from the public NDI redistributable, refuses it without a valid Authenticode
-  signature from an NDI publisher, records its SHA-256 in `ndi-runtime.json`, and
-  `scripts/check_windows_bundle.py` checks the built NSIS installer ships that same file beside
-  the output host.
-- **Linux:** ship `libndi.so.6` and set an `$ORIGIN` rpath (not yet covered by a check).
+- **Windows:** `scripts/check_windows_bundle.py` fails if the NSIS installer contains any NDI
+  runtime file (`Processing.NDI*.dll`, `libndi*`, NDI's own installer), and also fails unless it
+  can see `selahcue-output.exe`, so an unreadable installer never passes as "no NDI". The
+  installer workflow downloads nothing from NDI.
+- **macOS:** `check_app_bundle` in `scripts/build_macos_installer.py` fails if any `libndi*` or
+  `Processing.NDI*` file is anywhere in the `.app`, and requires the universal sidecar.
+- **Linux:** `scripts/build_linux_installer.py` refuses a package with `libndi*`, and
+  `scripts/ubuntu_packaging_preflight.py` refuses `--ndi enabled` and any bundled NDI resource.

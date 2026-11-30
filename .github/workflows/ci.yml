@@ -1197,28 +1197,26 @@ jobs:
             librsvg2-dev libx11-dev libxkbcommon-dev \
             libasound2-dev poppler-utils
       - name: Stage Tauri sidecar/resource placeholders (compile-check only)
-        # tauri-build validates that the externalBin sidecar (`selahcue-output`) and the NDI
-        # resource dll exist at build time. This job COMPILE-checks the operator (it does not
-        # bundle the app), so empty placeholders satisfy the existence check — the real sidecar is
+        # tauri-build validates that the externalBin sidecar (`selahcue-output`) exists at build
+        # time (no NDI resource since 17tnw2bmc7j). This job COMPILE-checks the operator (it does
+        # not bundle the app), so an empty placeholder satisfies the existence check — the real sidecar is
         # built in the packaging/release flow. Without this the build script fails on CI
         # ("resource path `binaries/selahcue-output-<triple>` doesn't exist").
         shell: bash
         run: |
           triple="$(rustc -vV | sed -n 's/^host: //p')"
           mkdir -p binaries
-          # CREATE-ONLY. `: > file` truncates, and these names include the
-          # owner-supplied NDI dll. That is harmless on an ephemeral runner, but this
-          # is the snippet people copy to reproduce CI locally, where truncating a real
-          # dll is silent and git-unrecoverable (binaries/ is gitignored). Never make
-          # this unconditional. 86ak5rjh7.
+          # CREATE-ONLY. `: > file` truncates. That is harmless on an ephemeral runner, but
+          # this is the snippet people copy to reproduce CI locally, where truncating a real
+          # staged sidecar is silent and git-unrecoverable (binaries/ is gitignored). Never
+          # make this unconditional. 86ak5rjh7.
           stage() { [ -e "$1" ] || : > "$1"; }
           if [[ "$triple" == *windows* ]]; then
             stage "binaries/selahcue-output-${triple}.exe"
           else
             stage "binaries/selahcue-output-${triple}"
           fi
-          stage "binaries/Processing.NDI.Lib.x64.dll"
-          echo "staged Tauri placeholders for ${triple}"
+          echo "staged Tauri placeholder for ${triple}"
       - name: Set up Python for the PDF oracle (Linux)
         id: pdf-python
         if: runner.os == 'Linux'
@@ -1523,28 +1521,26 @@ jobs:
             librsvg2-dev libx11-dev libxkbcommon-dev \
             libasound2-dev
       - name: Stage Tauri sidecar/resource placeholders (compile-check only)
-        # tauri-build validates that the externalBin sidecar (`selahcue-output`) and the NDI
-        # resource dll exist at build time. This job COMPILE-checks the operator (it does not
-        # bundle the app), so empty placeholders satisfy the existence check — the real sidecar is
+        # tauri-build validates that the externalBin sidecar (`selahcue-output`) exists at build
+        # time (no NDI resource since 17tnw2bmc7j). This job COMPILE-checks the operator (it does
+        # not bundle the app), so an empty placeholder satisfies the existence check — the real sidecar is
         # built in the packaging/release flow. Without this the build script fails on CI
         # ("resource path `binaries/selahcue-output-<triple>` doesn't exist").
         shell: bash
         run: |
           triple="$(rustc -vV | sed -n 's/^host: //p')"
           mkdir -p binaries
-          # CREATE-ONLY. `: > file` truncates, and these names include the
-          # owner-supplied NDI dll. That is harmless on an ephemeral runner, but this
-          # is the snippet people copy to reproduce CI locally, where truncating a real
-          # dll is silent and git-unrecoverable (binaries/ is gitignored). Never make
-          # this unconditional. 86ak5rjh7.
+          # CREATE-ONLY. `: > file` truncates. That is harmless on an ephemeral runner, but
+          # this is the snippet people copy to reproduce CI locally, where truncating a real
+          # staged sidecar is silent and git-unrecoverable (binaries/ is gitignored). Never
+          # make this unconditional. 86ak5rjh7.
           stage() { [ -e "$1" ] || : > "$1"; }
           if [[ "$triple" == *windows* ]]; then
             stage "binaries/selahcue-output-${triple}.exe"
           else
             stage "binaries/selahcue-output-${triple}"
           fi
-          stage "binaries/Processing.NDI.Lib.x64.dll"
-          echo "staged Tauri placeholders for ${triple}"
+          echo "staged Tauri placeholder for ${triple}"
       # From the first GATE step onward, `!cancelled()`, and NO setup step after it -- same
       # rationale as `operator` above: one broken gate should cost one gate's worth of
       # information, not silently skip the rest of this job too.

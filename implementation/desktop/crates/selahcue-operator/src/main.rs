@@ -112,6 +112,8 @@ mod dev_env;
 /// the module's own doc comment for why it is a duplicate rather than a shared dependency.
 #[cfg(feature = "read-encrypted-transcripts")]
 mod keys;
+// Screens page NDI OUTPUT: official NDI runtime status + the user-started install (17tnw2bmc7j).
+mod ndi_runtime;
 
 /// The single lock guarding **all** process-environment mutation in this test binary.
 ///
@@ -13275,6 +13277,9 @@ fn main() {
             set_output_safe_area,
             set_screen_layer_visible,
             set_ndi_output,
+            ndi_runtime::ndi_runtime_status,
+            ndi_runtime::install_ndi_runtime,
+            ndi_runtime::open_ndi_download_page,
             set_stage_template,
             set_stage_message,
             preview_theme,

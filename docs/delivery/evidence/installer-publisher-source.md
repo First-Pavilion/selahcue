@@ -32,6 +32,26 @@ The manifest controls reject stale plan, verifier source and prepare receipt dig
 
 The existing `make marketing-check` runs `npm test`, whose `tests/*.test.ts` glob picks up `installerPublicationManifest.test.ts`. These checks are local source evidence. Retain the hosted marketing self-test log and workflow-lint result from the actual source revision when the delivery workflow runs.
 
+## Cloud AI off declaration (17tnw2bmdca)
+
+For the public beta, the publisher can accept a release while cloud AI is switched off on the server. `AcceptanceV1` gains a required `cloud_ai` field with exactly two values. There is no default and no command-line flag.
+
+| `cloud_ai` | Required gates | Website manifest |
+| --- | --- | --- |
+| `accepted` | All twelve gates, including `cloud-transcription`, `cloud-notes` and `quota-provider-reconciliation`, as before | `"cloud_ai": "accepted"` |
+| `server_disabled` | The nine non-cloud gates unchanged, plus `cloud-ai-server-disabled` with retained evidence of the server switch's state. The three cloud gates must be absent. | `"cloud_ai": "not_accepted"` |
+
+`parse_acceptance` (`scripts/installer_publication/contracts.py`) refuses a missing or unknown value, cloud gate evidence beside `server_disabled`, a `cloud-ai-server-disabled` gate beside `accepted`, and any gate set other than the one its declaration requires. The inspection contracts, including the macOS ad-hoc/unsigned/not-notarised mapping, are untouched (the beta keeps them: unsigned installers, DEC-022). `manifest._project` writes the public `cloud_ai` field, and the website parser (`implementation/marketing/src/lib/releases/downloads.ts`) requires it on every published manifest. The unpublished manifest shape is unchanged.
+
+| Local source check | Result |
+| --- | --- |
+| `python3 scripts/publish_installers.py --self-test` under CPython 3.13.18 and 3.14.6 | 72 passed on each, including 5 new tests: cloud-off prepares with the cloud gates absent; an `accepted` claim missing any or all cloud gates is refused; mixed or unknown declarations are refused; every one of the nine non-cloud gates stays mandatory under cloud-off (with the macOS inspection contract still enforced); the emitted manifest says `not_accepted` or `accepted` and passes the website validator. |
+| Mutation of each guard in turn (unknown value treated as off; mixed off-plus-cloud check removed; mixed accepted-plus-off check removed; exact gate-set check removed; `accepted` drops the cloud gates; cloud-off also drops `package-secret-controls`; cloud-off without switch evidence; manifest says `accepted` for cloud-off) | All 8 mutants failed the prepare and CLI suites. The source was restored afterwards. |
+| Website parser mutation (optional `cloud_ai` with a silent `not_accepted` default) | 5 failures in `installerPublicationManifest.test.ts` and `publicDownloads.test.ts`. Restored afterwards. |
+| `make marketing-check` | Passed: type-check, lint, 1,442 node tests and build. |
+
+Hosted CI was not run for this change, because the Actions minutes were exhausted. These are local results.
+
 ## Manual release handoff
 
 1. Retain the exact final Windows x64, universal macOS and Ubuntu 24.04 x64 artifacts with accepted CI or reproducible local build provenance, final-package inspections, and native/provider acceptance. Run `prepare` with the reviewed release input and clean source checkout.

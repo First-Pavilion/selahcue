@@ -230,12 +230,13 @@ else
 OPERATOR_RUN := $(CARGO) run $(OP) $(OPRUN) $(PROFILE_FLAG)
 endif
 
-# NDI OUTPUT (Screens page): broadcast a composed audience feed as an NDI source, built against
-# the REPO-VENDORED NDI SDK so the build is self-contained (no system-installed SDK, no reliance
-# on another app's copy). `make run`/`launch`/`output` enable NDI AUTOMATICALLY when the SDK has
-# been vendored (scripts/fetch_ndi_sdk.sh) and run cleanly without it otherwise; `output-ndi`
+# NDI OUTPUT (Screens page): broadcast a composed audience feed as an NDI source. DEV RUNS ONLY use
+# the REPO-VENDORED NDI SDK below: `make run`/`launch`/`output` enable NDI AUTOMATICALLY when it
+# has been vendored (scripts/fetch_ndi_sdk.sh) and run cleanly without it otherwise; `output-ndi`
 # forces NDI and errors if it isn't vendored. `make ci` never builds the feature (stays
-# native-free). See implementation/desktop/vendor/ndi/README.md.
+# native-free). Shipped apps bundle NO NDI runtime (17tnw2bmc7j): a release build loads only NDI's
+# official, user-installed runtime after verifying NDI's code signature, and the user installs it
+# from the Screens page. See implementation/desktop/vendor/ndi/README.md.
 ifeq ($(UNAME),Darwin)
 NDI_OS := macos
 else ifeq ($(UNAME),Linux)
@@ -248,8 +249,11 @@ NDI_DIR := $(abspath $(DESKTOP)/vendor/ndi/$(NDI_OS))
 # directory, then NDI_RUNTIME_DIR_V6, then @rpath/DYLD_LIBRARY_PATH (macOS) or the native loader
 # path (Linux). A dev build in target/ has neither the runtime beside it nor an rpath, and
 # DYLD_FALLBACK_LIBRARY_PATH is NOT in that search, so without NDI_RUNTIME_DIR_V6 the dev run
-# silently comes up with NDI off. The packaged apps find it on their own (next to the .exe on
-# Windows, Contents/Frameworks via the installer's rpath on macOS).
+# silently comes up with NDI off. That search runs ONLY in a debug build (selahcue-desktop
+# video_sink.rs `load_plan`), and only when NDI's verified official runtime is not installed: a
+# RELEASE=1 run, like the packaged apps, loads NDI's official runtime from where NDI's installer
+# puts it (/usr/local/lib on macOS, Program Files on Windows) after a signature check, ignores
+# NDI_RUNTIME_DIR_V6 as a search path, and refuses the vendored copy if another team signed it.
 # NDI_RUNTIME is the exact file grafton-ndi 3 loads from that directory on this OS (Linux loads the
 # versioned soname, which scripts/fetch_ndi_sdk.sh links). The NDI gates below key off it, not off
 # the SDK headers: the build no longer reads any SDK file, so headers without the runtime would
@@ -364,33 +368,30 @@ CI_ERRORS_IGNORED := $(findstring i,$(filter-out -%,$(firstword $(MAKEFLAGS))))
 MAKE_RECURSE := $(MAKE)
 
 # selahcue-operator's build.rs (tauri_build::build()) validates that the externalBin sidecar
-# (`selahcue-output-<triple>`) and the NDI resource dll declared in tauri.conf.json exist on
-# disk -- even for a bare `cargo check`/`clippy` that never bundles the app. Both live under
-# $(OPERATOR)/binaries/, which is gitignored (selahcue-operator/.gitignore:11), so a fresh
-# clone or a fresh `git worktree` -- the very isolation the operating contract mandates for
-# every ticket -- never has them, and every target below that touches the operator crate dies
-# on `resource path 'binaries/selahcue-output-<triple>' doesn't exist`, on a crate the diff
-# usually never touched, with no hint the fix is a one-line touch (86akc2kmh).
+# (`selahcue-output-<triple>`) declared in tauri.conf.json exists on disk -- even for a bare
+# `cargo check`/`clippy` that never bundles the app. It lives under $(OPERATOR)/binaries/, which
+# is gitignored (selahcue-operator/.gitignore:11), so a fresh clone or a fresh `git worktree` --
+# the very isolation the operating contract mandates for every ticket -- never has it, and every
+# target below that touches the operator crate dies on `resource path
+# 'binaries/selahcue-output-<triple>' doesn't exist`, on a crate the diff usually never touched,
+# with no hint the fix is a one-line touch (86akc2kmh). (Until 17tnw2bmc7j the NDI runtime dll
+# was a second bundled resource staged here; no installer ships NDI any more, so it is gone.)
 #
-# .github/workflows/ci.yml stages the identical placeholders for the identical reason (see its
+# .github/workflows/ci.yml stages the identical placeholder for the identical reason (see its
 # "Stage Tauri sidecar/resource placeholders" step) -- its own comment calls itself "the
 # snippet people copy to reproduce CI locally". This target IS that reproduction, kept in sync
 # by hand: it makes the local gate documented at the top of this file actually work from a
-# clean checkout. It does not touch ci.yml's step, which is correct as-is and stays untouched.
+# clean checkout.
 #
-# CREATE-ONLY, ON PURPOSE -- DO NOT MAKE THIS UNCONDITIONAL. `: > file` TRUNCATES, and one of
-# these two names is `Processing.NDI.Lib.x64.dll` -- the real NDI SDK redistributable an owner
-# vendors by hand (scripts/fetch_ndi_sdk.sh), never built by this repo. `binaries/` is
-# gitignored, so truncating a real dll there is SILENT and GIT-UNRECOVERABLE: nothing tracks
-# it, nothing can restore it. Harmless on an ephemeral CI runner; not harmless on a developer's
-# machine, which is exactly where this target runs. The `[ -e "$$f" ] || [ -h "$$f" ]` guard on
-# each file is the entire safety property -- never drop it, and never replace `stage()`'s body
-# with an unconditional `: >` or `touch`. The `-h` half matters on its own: a DANGLING symlink
-# (e.g. the dll symlinked to an SDK path on a volume that is not currently mounted) reads false
-# under `-e` alone, so without `-h` too, `: >` would follow the link and create an empty file
-# wherever it points -- outside `binaries/`, possibly outside the repo. Create-only still holds
-# either way (no existing file is touched), but the intent is "skip anything already spoken
-# for", not just "skip anything `-e` can see" (Sana, PR #29 F1).
+# CREATE-ONLY, ON PURPOSE -- DO NOT MAKE THIS UNCONDITIONAL. `: > file` TRUNCATES. `binaries/`
+# is gitignored, so truncating a real file there -- a sidecar a developer staged from a real
+# release build, for instance -- is SILENT and GIT-UNRECOVERABLE: nothing tracks it, nothing can
+# restore it. The `[ -e "$$f" ] || [ -h "$$f" ]` guard is the entire safety property -- never
+# drop it, and never replace it with an unconditional `: >` or `touch`. The `-h` half matters on
+# its own: a DANGLING symlink (e.g. the sidecar symlinked to a build on a volume that is not
+# currently mounted) reads false under `-e` alone, so without `-h` too, `: >` would follow the
+# link and create an empty file wherever it points -- outside `binaries/`, possibly outside the
+# repo (Sana, PR #29 F1).
 #
 # Quiet on the common case (a machine that already has real files staged, or ran this before):
 # prints only when it actually creates a placeholder, so this adds no noise to every
@@ -410,10 +411,10 @@ MAKE_RECURSE := $(MAKE)
 # explicitly, as a recipe line, AFTER that check -- see `ci:` below. Every other prerequisite
 # of this target (`check`/`clippy`/`operator`/`build-operator`/`test-stt-real-model`) has no
 # such ordering conflict, since none of them run `check_toolchain.sh` themselves.
-stage-operator-binaries: ## (internal) create-only placeholders for the operator's gitignored sidecar/NDI dll, so a fresh worktree can compile it (86akc2kmh)
+stage-operator-binaries: ## (internal) create-only placeholder for the operator's gitignored sidecar, so a fresh worktree can compile it (86akc2kmh)
 	@command -v rustc >/dev/null 2>&1 || { \
 	  echo "ERROR: rustc is not on PATH -- needed to resolve the platform triple for"; \
-	  echo "  selahcue-operator's gitignored sidecar/NDI placeholders. Install the pinned"; \
+	  echo "  selahcue-operator's gitignored sidecar placeholder. Install the pinned"; \
 	  echo "  toolchain via rustup (see rust-toolchain.toml), or run 'make ci', whose own"; \
 	  echo "  toolchain check gives the fuller diagnostic if rustc is present but misconfigured."; \
 	  exit 1; }
@@ -425,53 +426,48 @@ stage-operator-binaries: ## (internal) create-only placeholders for the operator
 	  *windows*) bin="$$dir/selahcue-output-$${triple}.exe" ;; \
 	  *) bin="$$dir/selahcue-output-$${triple}" ;; \
 	esac; \
-	ndi="$$dir/Processing.NDI.Lib.x64.dll"; \
 	staged=""; \
-	for f in "$$bin" "$$ndi"; do \
+	for f in "$$bin"; do \
 	  [ -e "$$f" ] || [ -h "$$f" ] || { : > "$$f"; staged="$$staged $$(basename "$$f")"; }; \
 	done; \
 	if [ -n "$$staged" ]; then echo ">> staged selahcue-operator compile-check placeholder(s) (gitignored, create-only, safe to delete):$$staged"; fi
 
 # Regression-tests the create-only guarantee `stage-operator-binaries` promises (86akc2kmh's own
 # acceptance criterion: "write it as a real check, not an eyeball" -- Quinn, PR #29 QA review).
-# Runs the EXACT shipped recipe (never a duplicate copy that could drift) against two disposable
-# temp directories via OPERATOR=, so nothing here can ever put a real dll at risk:
+# Runs the EXACT shipped recipe (never a duplicate copy that could drift) against disposable temp
+# directories via OPERATOR=, so nothing here can ever put a real file at risk:
 #
-#   (A) a REAL existing file at the NDI slot must survive byte-for-byte, and the sidecar slot
-#       (genuinely missing) must still get created -- the base create-only property plus "it
-#       still does its job" on the happy path.
-#   (B) a DANGLING symlink at the NDI slot (Sana's PR #29 F1) must be left alone -- nothing is
-#       created at the link's target and the link itself is not replaced -- while the sidecar
-#       slot still gets created normally alongside it. Kept in its own temp dir and its own
-#       assertions so a regression in (A) or (B) fails on its own signal rather than being
-#       masked by the other slot succeeding.
+#   (A) a genuinely missing sidecar slot gets created -- "it still does its job".
+#   (B) a REAL existing file at the sidecar slot must survive byte-for-byte -- create-only.
+#   (C) a DANGLING symlink at the sidecar slot (Sana's PR #29 F1) must be left alone -- nothing
+#       is created at the link's target and the link itself is not replaced.
 #
-# Mutation-verified by hand before this comment was written: dropping `stage-operator-binaries`'s
-# `[ -e "$$f" ] ||` turns scenario (A)'s hash into the well-known empty-file SHA-256
-# (e3b0c442...) and this target catches it immediately; dropping the `[ -h "$$f" ] ||` half
-# makes scenario (B) create a file at the dangling link's target and this target catches that
-# too. Both were restored after confirming the RED.
+# Each scenario has its own temp dir and its own assertions, so a regression fails on its own
+# signal. Since 17tnw2bmc7j the sidecar is the only slot (the NDI dll the earlier version guarded
+# is no longer bundled), so (B)/(C) now guard the sidecar slot itself. Mutation-verified:
+# dropping `[ -e "$$f" ] ||` turns (B)'s hash into the empty-file SHA-256 (e3b0c442...); dropping
+# `[ -h "$$f" ] ||` makes (C) create a file at the dangling link's target. Both caught, restored.
 verify-stage-operator-binaries-create-only: ## (internal) regression-test stage-operator-binaries' create-only guarantee, incl. the dangling-symlink guard (86akc2kmh)
-	@tmp="$$(mktemp -d)"; trap 'rm -rf "$$tmp"' EXIT; \
-	mkdir -p "$$tmp/binaries"; \
-	printf 'KNOWN-PAYLOAD-DO-NOT-TRUNCATE-%s' "$$$$" > "$$tmp/binaries/Processing.NDI.Lib.x64.dll"; \
-	before="$$(shasum -a 256 "$$tmp/binaries/Processing.NDI.Lib.x64.dll" | awk '{print $$1}')"; \
+	@triple="$$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')"; \
+	case "$$triple" in *windows*) name="selahcue-output-$${triple}.exe" ;; *) name="selahcue-output-$${triple}" ;; esac; \
+	tmp="$$(mktemp -d)"; tmp2="$$(mktemp -d)"; tmp3="$$(mktemp -d)"; trap 'rm -rf "$$tmp" "$$tmp2" "$$tmp3"' EXIT; \
 	$(MAKE_RECURSE) --no-print-directory stage-operator-binaries OPERATOR="$$tmp" >/dev/null; \
-	after="$$(shasum -a 256 "$$tmp/binaries/Processing.NDI.Lib.x64.dll" | awk '{print $$1}')"; \
-	[ "$$before" = "$$after" ] || { echo "FAIL(A): stage-operator-binaries truncated an existing file"; exit 1; }; \
-	sidecar="$$(find "$$tmp/binaries" -name 'selahcue-output-*' 2>/dev/null | head -1)"; \
-	[ -n "$$sidecar" ] && [ -e "$$sidecar" ] || { echo "FAIL(A): sidecar placeholder was not created for a genuinely-missing file"; exit 1; }; \
-	echo ">> (A) create-only + real-creation property verified"; \
-	tmp2="$$(mktemp -d)"; trap 'rm -rf "$$tmp" "$$tmp2"' EXIT; \
+	[ -f "$$tmp/binaries/$$name" ] || { echo "FAIL(A): sidecar placeholder was not created for a genuinely-missing file"; exit 1; }; \
+	echo ">> (A) creation property verified"; \
 	mkdir -p "$$tmp2/binaries"; \
-	dangle_target="$$tmp2/outside-the-binaries-dir.dll"; \
-	ln -s "$$dangle_target" "$$tmp2/binaries/Processing.NDI.Lib.x64.dll"; \
+	printf 'KNOWN-PAYLOAD-DO-NOT-TRUNCATE-%s' "$$$$" > "$$tmp2/binaries/$$name"; \
+	before="$$(shasum -a 256 "$$tmp2/binaries/$$name" | awk '{print $$1}')"; \
 	$(MAKE_RECURSE) --no-print-directory stage-operator-binaries OPERATOR="$$tmp2" >/dev/null; \
-	[ ! -e "$$dangle_target" ] || { echo "FAIL(B): a dangling symlink's target got created (Sana PR #29 F1 regressed)"; exit 1; }; \
-	[ -h "$$tmp2/binaries/Processing.NDI.Lib.x64.dll" ] || { echo "FAIL(B): the dangling symlink itself was replaced"; exit 1; }; \
-	sidecar2="$$(find "$$tmp2/binaries" -name 'selahcue-output-*' 2>/dev/null | head -1)"; \
-	[ -n "$$sidecar2" ] && [ -e "$$sidecar2" ] || { echo "FAIL(B): sidecar placeholder was not created alongside the skipped dangling symlink"; exit 1; }; \
-	echo ">> (B) dangling-symlink guard verified"; \
+	after="$$(shasum -a 256 "$$tmp2/binaries/$$name" | awk '{print $$1}')"; \
+	[ "$$before" = "$$after" ] || { echo "FAIL(B): stage-operator-binaries truncated an existing file"; exit 1; }; \
+	echo ">> (B) create-only property verified"; \
+	mkdir -p "$$tmp3/binaries"; \
+	dangle_target="$$tmp3/outside-the-binaries-dir"; \
+	ln -s "$$dangle_target" "$$tmp3/binaries/$$name"; \
+	$(MAKE_RECURSE) --no-print-directory stage-operator-binaries OPERATOR="$$tmp3" >/dev/null; \
+	[ ! -e "$$dangle_target" ] || { echo "FAIL(C): a dangling symlink's target got created (Sana PR #29 F1 regressed)"; exit 1; }; \
+	[ -h "$$tmp3/binaries/$$name" ] || { echo "FAIL(C): the dangling symlink itself was replaced"; exit 1; }; \
+	echo ">> (C) dangling-symlink guard verified"; \
 	echo ">> stage-operator-binaries create-only property fully verified"
 
 stt-preflight: ## (internal) verify the toolchain needed for --features stt/cloud-stt is present
