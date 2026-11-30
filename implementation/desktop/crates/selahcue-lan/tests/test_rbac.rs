@@ -744,6 +744,18 @@ fn plan_edit_cmds() -> Vec<Command> {
         Command::RestoreAutosave { slot: 1 },
         Command::Resume,
         Command::StartClean,
+        // The plan bundle (FR-139): export hands out the whole document, import replaces it.
+        Command::ExportPlan { from: 0 },
+        Command::BeginPlanBundleImport {
+            import_id: 1,
+            name: "Imported".into(),
+            total: 0,
+        },
+        Command::AppendPlanBundleItems {
+            import_id: 1,
+            items: vec![],
+        },
+        Command::CommitPlanBundleImport { import_id: 1 },
     ]
 }
 
@@ -858,4 +870,45 @@ fn merging_transcripts_is_operator_only() {
     assert!(!authorize(Role::Assistant, &cmd));
     assert!(!authorize(Role::Viewer, &cmd));
     assert_eq!(required_permission(&cmd), Permission::EditTranscripts);
+}
+
+/// The timer-collection commands (W3) sit in EXACTLY the legacy timer tier: for every role the
+/// verdict equals `StartTimer`'s, and the permission is `Timer`. A future split of the match arm
+/// that handed (say) `RemoveTimer` to an Assistant fails here.
+#[test]
+fn timer_collection_commands_share_the_legacy_timer_tier() {
+    use selahcue_lan::protocol::TimeUpBehaviour;
+    let legacy = Command::StartTimer { seconds: 60 };
+    for cmd in [
+        Command::CreateTimer {
+            name: "Sermon".into(),
+        },
+        Command::RemoveTimer { timer_id: 1 },
+        Command::SelectTimer { timer_id: 1 },
+        Command::RenameTimer {
+            timer_id: 1,
+            name: "Talk".into(),
+        },
+        Command::ConfigureTimer {
+            timer_id: 1,
+            time_up_message: "Wrap up".into(),
+            time_up_behaviour: TimeUpBehaviour::CountOver,
+        },
+    ] {
+        assert_eq!(required_permission(&cmd), Permission::Timer, "{cmd:?}");
+        for role in [
+            Role::Operator,
+            Role::Producer,
+            Role::Assistant,
+            Role::Viewer,
+        ] {
+            assert_eq!(
+                authorize(role, &cmd),
+                authorize(role, &legacy),
+                "{role:?} {cmd:?} must match the legacy timer verdict"
+            );
+        }
+        assert!(!authorize(Role::Assistant, &cmd), "assistant {cmd:?}");
+        assert!(!authorize(Role::Viewer, &cmd), "viewer {cmd:?}");
+    }
 }

@@ -478,6 +478,18 @@ fn every_command_round_trips() {
         Command::RemoveScriptureFavourite { id: 3 },
         Command::MoveScriptureFavourite { id: 3, to_index: 0 },
         Command::ClearScriptureHistory,
+        // 86ak0qn15: the plan bundle (FR-139) — a paged export and a chunked import.
+        Command::ExportPlan { from: 12 },
+        Command::BeginPlanBundleImport {
+            import_id: 9,
+            name: "Christmas Eve".into(),
+            total: 3,
+        },
+        Command::AppendPlanBundleItems {
+            import_id: 9,
+            items: vec![plan_bundle_row(), plan_bundle_bare_row()],
+        },
+        Command::CommitPlanBundleImport { import_id: 9 },
     ];
     for c in cmds {
         let json = to_json(&c).unwrap();
@@ -749,6 +761,7 @@ fn transcript_and_detection_view_fields_are_additive() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view }).unwrap(),
@@ -1067,6 +1080,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view }).unwrap(),
@@ -1119,6 +1133,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view: held }).unwrap(),
@@ -1169,6 +1184,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     let healthy_json = to_json(&ServerMessage::OperatorState { view: healthy }).unwrap();
     assert_eq!(
@@ -1235,6 +1251,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view }).unwrap(),
@@ -1291,6 +1308,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view: themed }).unwrap(),
@@ -1338,6 +1356,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view: library }).unwrap(),
@@ -1391,6 +1410,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view: screens }).unwrap(),
@@ -2219,6 +2239,100 @@ fn service_plan_resilience_commands_have_a_pinned_wire_shape() {
     );
 }
 
+/// A plan-bundle document row with every optional field set.
+fn plan_bundle_row() -> selahcue_lan::protocol::PlanDocumentItemView {
+    selahcue_lan::protocol::PlanDocumentItemView {
+        kind: "slide_group".into(),
+        title: "Nativity".into(),
+        planned_secs: Some(300),
+        owner: Some("Ama".into()),
+        theme: Some("song-center".into()),
+        lyrics: Some("Silent night".into()),
+        link: Some(selahcue_lan::protocol::ContentLinkView {
+            kind: "deck".into(),
+            reference: None,
+            translation: None,
+            verses_per_slide: None,
+            id: Some(0),
+            slide_count: Some(5),
+            verse_numbers: None,
+            status: None,
+            label: Some("Nativity".into()),
+        }),
+    }
+}
+
+/// A plan-bundle document row with no optional field.
+fn plan_bundle_bare_row() -> selahcue_lan::protocol::PlanDocumentItemView {
+    selahcue_lan::protocol::PlanDocumentItemView {
+        kind: "section".into(),
+        title: "Welcome".into(),
+        planned_secs: None,
+        owner: None,
+        theme: None,
+        lyrics: None,
+        link: None,
+    }
+}
+
+#[test]
+fn plan_bundle_commands_and_messages_have_a_pinned_wire_shape() {
+    // 86ak0qn15 (FR-139): additive commands and a reply no existing client sends, pinned from the
+    // day they ship so a rename cannot go unnoticed (the Flutter controller does not use them).
+    use selahcue_lan::protocol::{from_json, to_json};
+    let pin_cmd = |c: Command, json: &str| {
+        assert_eq!(to_json(&c).unwrap(), json);
+        assert_eq!(from_json::<Command>(json).unwrap(), c);
+    };
+    pin_cmd(
+        Command::ExportPlan { from: 40 },
+        r#"{"cmd":"export_plan","from":40}"#,
+    );
+    pin_cmd(
+        Command::BeginPlanBundleImport {
+            import_id: 9,
+            name: "Christmas Eve".into(),
+            total: 3,
+        },
+        r#"{"cmd":"begin_plan_bundle_import","import_id":9,"name":"Christmas Eve","total":3}"#,
+    );
+    pin_cmd(
+        Command::AppendPlanBundleItems {
+            import_id: 9,
+            items: vec![plan_bundle_row(), plan_bundle_bare_row()],
+        },
+        concat!(
+            r#"{"cmd":"append_plan_bundle_items","import_id":9,"items":["#,
+            r#"{"kind":"slide_group","title":"Nativity","planned_secs":300,"owner":"Ama","#,
+            r#""theme":"song-center","lyrics":"Silent night","#,
+            r#""link":{"kind":"deck","id":0,"slide_count":5,"label":"Nativity"}},"#,
+            r#"{"kind":"section","title":"Welcome"}]}"#
+        ),
+    );
+    pin_cmd(
+        Command::CommitPlanBundleImport { import_id: 9 },
+        r#"{"cmd":"commit_plan_bundle_import","import_id":9}"#,
+    );
+    // The export page: name, revision, total and from always present, so a client can check
+    // every page belongs to the same plan.
+    let page = ServerMessage::PlanDocument {
+        name: "Christmas Eve".into(),
+        revision: 7,
+        total: 2,
+        from: 1,
+        items: vec![plan_bundle_bare_row()],
+    };
+    let json = concat!(
+        r#"{"event":"plan_document","name":"Christmas Eve","revision":7,"total":2,"from":1,"#,
+        r#""items":[{"kind":"section","title":"Welcome"}]}"#
+    );
+    assert_eq!(to_json(&page).unwrap(), json);
+    assert_eq!(from_json::<ServerMessage>(json).unwrap(), page);
+    // A page cap is never above the frame cap a link can carry (also asserted against
+    // `MAX_MESSAGE_BYTES` itself in the crate root, with the `server` feature).
+    const _: () = assert!(selahcue_lan::protocol::MAX_PLAN_DOCUMENT_PAGE_BYTES <= 64 * 1024);
+}
+
 #[test]
 fn scripture_recall_commands_have_a_pinned_wire_shape() {
     // 86ak0qn2u (FR-031): additive commands no existing client sends, pinned from the day they
@@ -2355,7 +2469,7 @@ fn the_publish_viewer_and_template_view_fields_have_a_pinned_wire_shape() {
 /// `match` in [`variant_index`]: adding a variant stops this file compiling until it has an arm;
 /// bump this with it, and [`every_server_message_with_marker`] then refuses to build until its
 /// sample list has an entry for the new variant too.
-const VARIANT_COUNT: usize = 17;
+const VARIANT_COUNT: usize = 18;
 
 fn variant_index(m: &ServerMessage) -> usize {
     match m {
@@ -2376,6 +2490,7 @@ fn variant_index(m: &ServerMessage) -> usize {
         ServerMessage::Error { .. } => 14,
         ServerMessage::ScriptureRecall { .. } => 15,
         ServerMessage::TranscriptsMerged { .. } => 16,
+        ServerMessage::PlanDocument { .. } => 17,
     }
 }
 
@@ -2486,6 +2601,21 @@ fn every_server_message_with_marker(marker: &str) -> Vec<ServerMessage> {
             gap_ms: 30_000,
             moved_segments: 2,
             discarded_note: true,
+        },
+        M::PlanDocument {
+            name: format!("{marker}-plan"),
+            revision: 3,
+            total: 1,
+            from: 0,
+            items: vec![selahcue_lan::protocol::PlanDocumentItemView {
+                kind: "song".into(),
+                title: format!("{marker}-title"),
+                planned_secs: None,
+                owner: Some(format!("{marker}-owner")),
+                theme: None,
+                lyrics: Some(format!("{marker}-lyrics")),
+                link: None,
+            }],
         },
         M::ScriptureRecall {
             history: vec![ScriptureRecallView {
@@ -2623,4 +2753,84 @@ fn merge_transcripts_wire_is_stable() {
     );
     assert_eq!(from_json::<ServerMessage>(&json).unwrap(), reply);
     assert_eq!(reply.kind(), "transcripts_merged");
+}
+
+/// The timer-collection commands and view (W3) have pinned wire shapes, and the legacy timer
+/// commands and an operator view with no timers stay byte-identical (the Dart controller is
+/// unchanged: `timers` is skip-if-empty and `state` is skip-if-none).
+#[test]
+fn timer_collection_wire_shapes_are_pinned_and_additive() {
+    use selahcue_lan::protocol::{TimeUpBehaviour, TimerEntryView, TimerSnapshot};
+    let cases = [
+        (
+            Command::CreateTimer {
+                name: "Sermon".into(),
+            },
+            r#"{"cmd":"create_timer","name":"Sermon"}"#,
+        ),
+        (
+            Command::RemoveTimer { timer_id: 3 },
+            r#"{"cmd":"remove_timer","timer_id":3}"#,
+        ),
+        (
+            Command::SelectTimer { timer_id: 2 },
+            r#"{"cmd":"select_timer","timer_id":2}"#,
+        ),
+        (
+            Command::RenameTimer {
+                timer_id: 2,
+                name: "Talk".into(),
+            },
+            r#"{"cmd":"rename_timer","timer_id":2,"name":"Talk"}"#,
+        ),
+        (
+            Command::ConfigureTimer {
+                timer_id: 2,
+                time_up_message: "Wrap up".into(),
+                time_up_behaviour: TimeUpBehaviour::HoldAtZero,
+            },
+            r#"{"cmd":"configure_timer","timer_id":2,"time_up_message":"Wrap up","time_up_behaviour":"hold_at_zero"}"#,
+        ),
+    ];
+    for (cmd, json) in cases {
+        assert_eq!(to_json(&cmd).unwrap(), json);
+        assert_eq!(from_json::<Command>(json).unwrap(), cmd);
+    }
+    for (b, s) in [
+        (TimeUpBehaviour::ShowMessage, "\"show_message\""),
+        (TimeUpBehaviour::HoldAtZero, "\"hold_at_zero\""),
+        (TimeUpBehaviour::CountOver, "\"count_over\""),
+    ] {
+        assert_eq!(to_json(&b).unwrap(), s);
+    }
+    assert_eq!(TimeUpBehaviour::default(), TimeUpBehaviour::ShowMessage);
+
+    let idle = TimerEntryView {
+        id: 1,
+        name: "Sermon".into(),
+        time_up_message: "TIME UP".into(),
+        time_up_behaviour: TimeUpBehaviour::ShowMessage,
+        selected: true,
+        state: None,
+    };
+    let j = to_json(&idle).unwrap();
+    assert_eq!(
+        j,
+        r#"{"id":1,"name":"Sermon","time_up_message":"TIME UP","time_up_behaviour":"show_message","selected":true}"#
+    );
+    assert_eq!(from_json::<TimerEntryView>(&j).unwrap(), idle);
+    let running = TimerEntryView {
+        state: Some(TimerSnapshot {
+            remaining_secs: Some(10),
+            elapsed_secs: 50,
+            time_up: false,
+            warn: true,
+            running: true,
+            paused: false,
+            total_secs: Some(60),
+        }),
+        ..idle
+    };
+    let j = to_json(&running).unwrap();
+    assert_eq!(from_json::<TimerEntryView>(&j).unwrap(), running);
 }

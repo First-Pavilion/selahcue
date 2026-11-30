@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import os
 from pathlib import Path
 import platform
@@ -53,7 +54,7 @@ def inspect_repo(root: Path, target: str = TARGET, ndi: str = "undecided") -> di
               "apt_build_packages": list(APT_BUILD_PACKAGES),
               "not_verified": ["native compilation", "ELF dependency/rpath closure", "clean install/uninstall",
                                "X11/Wayland/display/GPU/audio/keyring behavior", "pilot profile/expiry/scanning",
-                               "NDI redistribution and packaging layout approval"]}
+                               "NDI: Linux packages ship no NDI runtime (17tnw2bmc7j)"]}
 
     def check(key, okay, detail):
         report["checks"].append({"id": key, "status": "pass" if okay else "blocked", "detail": detail})
@@ -78,6 +79,11 @@ def inspect_repo(root: Path, target: str = TARGET, ndi: str = "undecided") -> di
     windows = [name for name in names if isinstance(name, str) and name.lower().endswith((".dll", ".exe"))] if isinstance(names, list) else ["invalid resources shape"]
     check("windows-resources", not windows,
           f"Windows resource entries must not enter the Linux package: {windows}")
+    bundled_ndi = [name for name in names if isinstance(name, str)
+                   and re.match(r"^(libndi|processing\.ndi\.)", Path(name).name, re.IGNORECASE)] \
+        if isinstance(names, list) else ["invalid resources shape"]
+    check("ndi-not-bundled", not bundled_ndi,
+          f"No package bundles an NDI runtime (17tnw2bmc7j); found {bundled_ndi}")
     build = cfg.get("build", {})
     frontend = build.get("frontendDist") if isinstance(build, dict) else None
     check("frontend", isinstance(frontend, str) and (root / OPERATOR / frontend / "index.html").is_file(),
@@ -92,14 +98,12 @@ def inspect_repo(root: Path, target: str = TARGET, ndi: str = "undecided") -> di
     check("ndi-decision", ndi in ("enabled", "disabled"),
           f"NDI choice is {ndi}; build profile must record enabled or disabled rather than silently losing a feature")
     if ndi == "enabled":
-        sdk = root / "implementation/desktop/vendor/ndi/linux"
-        header = sdk / "include/Processing.NDI.Lib.h"
-        library = sdk / "lib/x86_64-linux-gnu/libndi.so"
-        problem = elf_problem(library)
-        okay = header.is_file() and header.stat().st_size > 0 and problem is None
-        check("ndi-sdk", okay,
-              "Need nonempty Linux SDK header and x86_64 libndi.so in vendor/ndi/linux; "
-              f"runtime input: {problem or 'header checked only; redistribution and $ORIGIN/DT_NEEDED closure still require evidence'}")
+        # 17tnw2bmc7j: SelahCue never bundles NDI. A release build loads only NDI's official,
+        # signature-verified runtime, and NDI publishes no Linux runtime installer (its SDK's
+        # redistributable URL is empty), so there is nothing a Linux package could load.
+        check("ndi-linux-runtime", False,
+              "NDI cannot be enabled for Linux: no installer bundles NDI, and NDI publishes no "
+              "signed Linux runtime for a release build to verify and load")
     report["input_checks_passed"] = all(c["status"] == "pass" for c in report["checks"])
     return report
 

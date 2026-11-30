@@ -64,6 +64,12 @@ TREE=$("$CARGO" tree --manifest-path "$DESKTOP/Cargo.toml" -p selahcue-import -e
 # linebender_resource_handle contain no `unsafe`; once_cell and smol_str use it only for their own
 # internal data-structure operations; their optional dependencies (serde_bytes, borsh, arbitrary,
 # parking_lot_core, critical-section, portable-atomic) are not enabled, so none is in the graph.
+#
+# Added with the plan bundle (FR-139, 86ak0qn15), whose manifest and plan are JSON: serde_json and
+# its two number formatters, itoa (integers) and zmij (floats). Reviewed 2026-11-29: pure parsing
+# and formatting over in-memory slices; none touches the network, the filesystem, the process or
+# the environment, and serde_json's optional std::io reader/writer is never called from this
+# crate (it reads a byte slice the FR-138 extractor already holds).
 ALLOWED=$(cat <<'EOF'
 adler2
 arrayvec
@@ -83,6 +89,7 @@ flate2
 font-types
 fontdb
 harfrust
+itoa
 jpeg-decoder
 libc
 libm
@@ -111,6 +118,7 @@ self_cell
 serde
 serde_core
 serde_derive
+serde_json
 simd-adler32
 skrifa
 slotmap
@@ -132,6 +140,7 @@ unicode-script
 unicode-segmentation
 yazi
 zeno
+zmij
 EOF
 )
 
@@ -423,6 +432,36 @@ if [ -n "$INSTALLED_UNEXPECTED" ]; then
   echo "$INSTALLED_UNEXPECTED" >&2
   fail "the installed-translation loader's dependency graph grew. The output host links it, so review each addition (it must not open a socket) and add it to INSTALLED_ALLOWED in this script if it is intended"
 fi
+
+# --- selahcue-ndi-runtime's default build links no HTTP client (17tnw2bmc7j) -----------------
+# The output host (selahcue-desktop) uses selahcue-ndi-runtime only to find NDI's official runtime
+# and verify its signature. Downloading NDI's installer is the operator's job, behind the crate's
+# `install` feature (ureq). So: the crate's default graph has no HTTP client, and selahcue-desktop's
+# graph has no `ureq` at all (the host legitimately links rustls/tokio for the LAN server, so the
+# host-side check names the downloader crates only). Walked for all three desktop targets, since
+# the crate's platform code is behind cfg(windows)/cfg(target_os = "macos").
+# Positive controls: the same walk with `--features install` must find ureq, and the host's walk
+# must reach selahcue-ndi-runtime (else it is not the graph the host ships).
+echo ">> checking selahcue-ndi-runtime's default build, and the output host, link no HTTP client (17tnw2bmc7j)"
+for triple in x86_64-pc-windows-msvc aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+  NDI_RT_PKGS=$("$CARGO" tree --manifest-path "$DESKTOP/Cargo.toml" -p selahcue-ndi-runtime -e normal --prefix none --target "$triple" | awk 'NF {print $1}' | sort -u)
+  NDI_RT_INSTALL_PKGS=$("$CARGO" tree --manifest-path "$DESKTOP/Cargo.toml" -p selahcue-ndi-runtime --features install -e normal --prefix none --target "$triple" | awk 'NF {print $1}' | sort -u)
+  echo "$NDI_RT_INSTALL_PKGS" | grep -qx "ureq" \
+    || fail "[$triple] the selahcue-ndi-runtime walk with --features install did not find ureq, so this guard could not see a network crate if one arrived"
+  for crate in reqwest hyper ureq ureq-proto curl isahc surf attohttpc rustls rustls-webpki webpki-roots native-tls openssl ring tokio socket2 mio h2; do
+    if echo "$NDI_RT_PKGS" | grep -qx "$crate"; then
+      fail "[$triple] '$crate' is in selahcue-ndi-runtime's default dependency graph: the output host would link an HTTP client just to verify a file"
+    fi
+  done
+  HOST_PKGS=$("$CARGO" tree --manifest-path "$DESKTOP/Cargo.toml" -p selahcue-desktop --features ndi -e normal --prefix none --target "$triple" | awk 'NF {print $1}' | sort -u)
+  echo "$HOST_PKGS" | grep -qx "selahcue-ndi-runtime" \
+    || fail "[$triple] the selahcue-desktop --features ndi walk did not reach selahcue-ndi-runtime, so the check below proves nothing"
+  for crate in ureq ureq-proto reqwest; do
+    if echo "$HOST_PKGS" | grep -qx "$crate"; then
+      fail "[$triple] '$crate' is in selahcue-desktop's dependency graph: the NDI installer download (selahcue-ndi-runtime's \`install\` feature) must stay in the operator"
+    fi
+  done
+done
 
 # --- the cloud client's TLS posture: OS trust store, ring only (DEC-019, 17tnw2b9ax2) -------
 # The owner decided that `selahcue-cloud --features http` (reqwest 0.13) trusts the operating

@@ -83,6 +83,9 @@ use selahcue_present::{DeckId, SlideId};
 /// is strictly worse than shipping it unused.
 mod media_store;
 
+/// The portable plan bundle's dialogs, bounded read, deck-identity binding and confirmed install
+/// (FR-139, 86ak0qn15). The format itself is `selahcue_import::plan_bundle`.
+mod plan_bundle_io;
 /// Safe, hardened validation of a user-picked file before it becomes a `MediaRef` or a library
 /// asset (FR-138, 86ak0qmzv) — canonicalisation, a regular-file check, a size cap and a
 /// magic-byte type allowlist, ahead of and separate from `selahcue_engine`'s own decode hardening.
@@ -93,6 +96,10 @@ mod notes_export;
 mod notes_export_tests;
 /// Requested-but-empty caveats on the persisted sermon-note draft (86akmfn54).
 mod sermon_note_caveats;
+
+/// Signed application updates with anti-rollback (FR-155, 86ak0qmza). Operator-only state: never
+/// on an audience output; never applied while anything is live.
+mod updater;
 
 /// Developer AI provider keys from the repo-root `.env` (feature `dev-keys`; OFF by default, and
 /// the file read is not compiled in without it). Temporary scaffolding for the developer-key
@@ -105,6 +112,8 @@ mod dev_env;
 /// the module's own doc comment for why it is a duplicate rather than a shared dependency.
 #[cfg(feature = "read-encrypted-transcripts")]
 mod keys;
+// Screens page NDI OUTPUT: official NDI runtime status + the user-started install (17tnw2bmc7j).
+mod ndi_runtime;
 
 /// The single lock guarding **all** process-environment mutation in this test binary.
 ///
@@ -678,6 +687,20 @@ impl Backend {
                 .await
                 .map_err(|e| e.to_string()),
             Backend::Local(s) => Ok(s.resume_timer()),
+        }
+    }
+    async fn timer_command(
+        &self,
+        command: selahcue_lan::protocol::Command,
+    ) -> Result<OperatorView, String> {
+        match self {
+            Backend::Remote(m) => m
+                .lock()
+                .await
+                .timer_command(command)
+                .await
+                .map_err(|e| e.to_string()),
+            Backend::Local(s) => Ok(s.timer_command(&command)),
         }
     }
     // --- Plan publish / hand-off (FR-006) and the plan lifecycle actions (FR-005) ---
@@ -5266,6 +5289,19 @@ async fn pause_timer(state: State<'_, AppState>) -> Result<OperatorView, String>
 #[tauri::command]
 async fn resume_timer(state: State<'_, AppState>) -> Result<OperatorView, String> {
     state.backend.resume_timer().await
+}
+/// The timer-collection commands (W3: create / remove / select / rename / configure). One
+/// command for the five, taking the wire `Command` itself; anything that is not one of the
+/// five is refused here before it reaches a backend (`selahcue_app::is_timer_collection_command`).
+#[tauri::command]
+async fn timer_command(
+    command: selahcue_lan::protocol::Command,
+    state: State<'_, AppState>,
+) -> Result<OperatorView, String> {
+    if !selahcue_app::is_timer_collection_command(&command) {
+        return Err("not a timer command".to_string());
+    }
+    state.backend.timer_command(command).await
 }
 #[tauri::command]
 async fn add_item(
@@ -13111,6 +13147,8 @@ fn main() {
             } else {
                 selahcue_lan::LinkStatus::local()
             };
+            // FR-155: no network I/O here; checks run only when the operator asks.
+            app.manage(updater::commands::build(app));
             app.manage(AppState {
                 backend,
                 deck: Mutex::new(ws),
@@ -13134,6 +13172,10 @@ fn main() {
             let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
+            updater::commands::update_status,
+            updater::commands::update_check,
+            updater::commands::update_download,
+            updater::commands::update_install,
             #[cfg(feature = "native-account")]
             account::commands::account_view,
             #[cfg(feature = "native-account")]
@@ -13177,12 +13219,16 @@ fn main() {
             adjust_timer,
             pause_timer,
             resume_timer,
+            timer_command,
             add_item,
             publish_plan,
             new_plan,
             template_plan,
             duplicate_plan,
             import_plan,
+            plan_bundle_io::export_plan_bundle,
+            plan_bundle_io::preview_plan_bundle,
+            plan_bundle_io::confirm_plan_bundle,
             remove_item,
             move_item,
             plan_undo,
@@ -13231,6 +13277,9 @@ fn main() {
             set_output_safe_area,
             set_screen_layer_visible,
             set_ndi_output,
+            ndi_runtime::ndi_runtime_status,
+            ndi_runtime::install_ndi_runtime,
+            ndi_runtime::open_ndi_download_page,
             set_stage_template,
             set_stage_message,
             preview_theme,

@@ -14,6 +14,8 @@ _FLAGS = {
     "upload": ("--release-dir",),
     "verify-public": ("--plan", "--out"),
     "emit-manifest": ("--release-dir", "--verification", "--out"),
+    # FR-155 signed update feed (update.json next to releases/current.json); see update_feed.py.
+    "emit-update-feed": ("--release-dir", "--verification", "--signing-key", "--min-version", "--out"),
 }
 
 
@@ -91,6 +93,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             receipt = paths["--release-dir"] / "upload-receipt.json"
         elif command == "verify-public":
             receipt = _verify(paths["--plan"], paths["--out"])
+        elif command == "emit-update-feed":
+            from installer_publication.update_feed import emit_update_feed
+
+            receipt = emit_update_feed(paths["--release-dir"], paths["--verification"], paths["--signing-key"],
+                                       str(paths["--min-version"]), paths["--out"])
         else:
             from installer_publication.manifest import emit_manifest
 

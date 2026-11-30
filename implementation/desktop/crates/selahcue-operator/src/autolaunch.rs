@@ -14,6 +14,17 @@ use std::process::{Child, Command};
 use std::sync::Mutex;
 use std::time::Duration;
 
+/// dyld variables removed from the sidecar's environment, so the NDI runtime the output host
+/// verified is the one that loads (17tnw2bmc7j).
+pub const DYLD_VARS_NOT_PASSED_TO_SIDECAR: &[&str] = &[
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "DYLD_FALLBACK_FRAMEWORK_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_IMAGE_SUFFIX",
+];
+
 /// The bundled output-window binary that should sit beside the operator executable.
 pub fn output_sidecar_path(operator_exe: &Path) -> PathBuf {
     let name = format!("selahcue-output{}", std::env::consts::EXE_SUFFIX);
@@ -96,7 +107,14 @@ fn spawn_output_window_with(
             endpoint.display()
         );
     }
-    let child = Command::new(&sidecar).spawn()?;
+    // The packaged output host must load the NDI runtime it verified, not one dyld substitutes:
+    // a non-hardened macOS process honours DYLD_* even for an explicit path, so the operator's
+    // own environment is not passed on for them (17tnw2bmc7j final security review).
+    let mut command = Command::new(&sidecar);
+    for var in DYLD_VARS_NOT_PASSED_TO_SIDECAR {
+        command.env_remove(var);
+    }
+    let child = command.spawn()?;
     let appeared = wait_for_endpoint(
         || endpoint.exists(),
         max_attempts,

@@ -70,6 +70,7 @@ _LATER_SOURCE_FILES = (
     "scripts/installer_publication/public_verify.py",
     "scripts/installer_publication/upload.py",
     "scripts/installer_publication/manifest.py",
+    "scripts/installer_publication/update_feed.py",
     "scripts/publish_installers.py",
     "implementation/marketing/scripts/validate_release_manifest.ts",
     "implementation/marketing/src/lib/releases/downloads.ts",

@@ -29,7 +29,8 @@ Two tiers: **presentation-focus** keys (active when the live/preview surface has
 
 ## 3. Emergency reachability vs. modals (M10)
 
-- The **Clear** and **Blackout** canonical keys (presentation-focus **and** global fallbacks) are honoured **even when a modal/dialog has focus** — emergency keys **pierce any modal**.
+- **Owner decision (2026-11-29, ClickUp `17tnw2bm4bd`): only the emergency CHORDS pierce an open dialog.** `Ctrl/Cmd+Shift+B` (Blackout) and `Ctrl/Cmd+Shift+.` (Clear all) are honoured **even when a modal/dialog has focus**, in every dialog. The **plain** canonical keys do **not**: while a dialog is open, `B`, `Esc Esc`, `Backspace`, `.`, `Enter`, `Space` and the arrows never reach Live (and an `Esc` inside a dialog never arms Clear all), because with focus on a dialog's own button or field those keys belong to the dialog. The owner chose this over letting plain `B` and `Esc Esc` pierce. *(This replaces the earlier wording, "the Clear and Blackout canonical keys … are honoured even when a modal/dialog has focus", which the console never implemented for the plain keys.)*
+- The **emergency bar stays clickable** under every dialog: each dialog's scrim stops 56px above the bottom of the window, so the on-screen BLACKOUT and CLEAR ALL controls are never covered (COMPONENT-SPECS §1.2, "One modal pattern").
 - **During a live service, blocking modals over the live-control chrome are prohibited.** Dialogs are non-blocking or instantly dismissible, and the **emergency controls remain visible and operable at all times** ("always-on chrome" — an on-screen Blackout and Clear affordance is never occluded).
 - This "always-on emergency chrome" is a testable UI invariant (present + operable in every live state).
 

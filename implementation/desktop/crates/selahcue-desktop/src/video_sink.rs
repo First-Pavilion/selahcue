@@ -1,8 +1,11 @@
 //! Per-output NDI video delivery — the host sink that broadcasts a composed audience feed as
 //! an NDI source (Screens page "NDI OUTPUT"). FEATURE-GATED behind `ndi`: the default build
-//! links NO native NDI runtime (mirrors the `selahcue-stt` whisper/cpal precedent), so
-//! `make ci` stays native-free. The NDI *setup* (name/enable, persisted + surfaced) works in
-//! every build; only the actual transmission needs `--features ndi` + the NDI SDK/runtime.
+//! contains no NDI code at all (mirrors the `selahcue-stt` whisper/cpal precedent), so
+//! `make ci` stays native-free. Even with the feature on, nothing is linked at build time:
+//! grafton-ndi 3 loads the NDI runtime library when the first sender starts. The NDI *setup*
+//! (name/enable, persisted + surfaced) works in every build; only the actual transmission
+//! needs `--features ndi` plus NDI's official runtime, installed by the user and verified as
+//! NDI-signed before it loads (see [`load_plan`]; no installer bundles NDI, 17tnw2bmc7j).
 //!
 //! Design: a tiny object-safe [`VideoSink`] seam. [`NdiOutput::new`] returns `None` when NDI is
 //! unavailable (feature off, or the runtime failed to init), so the host creates no sender and
@@ -12,8 +15,9 @@
 
 use selahcue_engine::raster::FrameBuffer;
 
-/// Whether THIS build can actually transmit NDI on the network — i.e. the `ndi` feature is
-/// compiled in and a native NDI runtime is linked. The default build is `false`: the NDI
+/// Whether THIS build can transmit NDI on the network — i.e. the `ndi` feature is compiled
+/// in. It says nothing about whether a runtime library is present at run time: a missing
+/// runtime makes [`NdiOutput::new`] return `None` (and logs why). The default build is `false`: the NDI
 /// *setup* (name/enable) still persists and surfaces, but no source is broadcast, so the host
 /// (and, via it, the operator) can tell the difference between "configured" and "on air"
 /// instead of silently pretending to broadcast. Build to transmit: `--features ndi`.
@@ -63,20 +67,95 @@ fn make_sink(name: &str, w: u32, h: u32, fps: u16) -> Option<Box<dyn VideoSink>>
 
 #[cfg(not(feature = "ndi"))]
 fn make_sink(_name: &str, _w: u32, _h: u32, _fps: u16) -> Option<Box<dyn VideoSink>> {
-    // The `ndi` feature is off: no NDI runtime is linked, so there is no sink and the host
+    // The `ndi` feature is off: there is no NDI code in this build, so no sink, and the host
     // creates no sender (the config still persists + surfaces). Build with `--features ndi`
     // against the NDI SDK to broadcast for real.
     None
 }
 
-/// The real NDI backend (grafton-ndi 1.x → NDI SDK 6). Compiled ONLY under `--features ndi`,
-/// so the default build never references the native runtime. Written against grafton-ndi's
-/// documented 1.0 send API; a developer building the feature verifies it against the installed
-/// SDK (same contract as the feature-gated STT whisper backend).
+/// Which NDI runtime library the output host loads, decided before anything is loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "ndi"), allow(dead_code))]
+enum LoadPlan {
+    /// Load exactly this file (NDI's official runtime, signature already verified). No search.
+    Exact(std::path::PathBuf),
+    /// Debug builds only: grafton-ndi's own search, which is how `make run`/`make output` find
+    /// the vendored dev SDK through the Makefile's `NDI_RUNTIME_DIR_V6`. The variant does not
+    /// exist in a release build, so no release binary can contain a search (review of PR #475:
+    /// a run-time `cfg!` check was only pinned by a `--release` test no per-PR gate runs).
+    #[cfg(debug_assertions)]
+    DevSearch,
+    /// NDI stays off; the string is the one log line saying why.
+    Off(String),
+}
+
+/// Decide the [`LoadPlan`] from what `selahcue_ndi_runtime::status` found.
+///
+/// A release build loads NDI only from the official location after its signature verified as
+/// NDI's; a missing runtime or a bad signature is `Off`, never a fallback to a search path
+/// (17tnw2bmc7j). A debug build falls back to the search only when no official runtime is
+/// installed (`NotInstalled`/`Unsupported`): a runtime that is present but fails NDI's signature
+/// check is `Off` in every profile, so a debug run never goes looking for the file it just
+/// refused (review of PR #475).
+#[cfg_attr(not(feature = "ndi"), allow(dead_code))]
+fn load_plan(status: selahcue_ndi_runtime::RuntimeStatus) -> LoadPlan {
+    use selahcue_ndi_runtime::RuntimeStatus;
+    match status {
+        RuntimeStatus::Ready(path) => LoadPlan::Exact(path),
+        #[cfg(debug_assertions)]
+        RuntimeStatus::NotInstalled { .. } | RuntimeStatus::Unsupported => LoadPlan::DevSearch,
+        other => LoadPlan::Off(format!("[ndi] NDI output is off: {}", other.describe())),
+    }
+}
+
+/// The real NDI backend (grafton-ndi 3.x → NDI SDK 6). Compiled ONLY under `--features ndi`,
+/// so the default build never references the native runtime. The runtime library is loaded
+/// when the first sender starts, from the path [`load_plan`] chose, so a missing or untrusted
+/// runtime is a logged `None` here (NDI stays off) rather than a launch failure. The host
+/// retries a failed sender every few seconds (main.rs `NDI_RETRY_BACKOFF`), and grafton-ndi
+/// lets a failed selection be repeated, so a runtime the user installs from the Screens page is
+/// picked up without restarting the app.
 #[cfg(feature = "ndi")]
 mod ndi_backend {
     use super::VideoSink;
-    use grafton_ndi::{PixelFormat, Sender, SenderOptions, VideoFrame, NDI};
+    use grafton_ndi::{
+        FrameRate, Ndi, PixelFormat, Runtime, RuntimeOptions, Sender, SenderOptions, VideoFrame,
+    };
+    use std::sync::Mutex;
+
+    /// The last "why NDI is off" line logged, so the retry loop logs each distinct reason once
+    /// instead of every few seconds. Bounded: one string.
+    static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+
+    fn log_failure_once(line: String) {
+        let mut last = LAST_FAILURE.lock().unwrap_or_else(|p| p.into_inner());
+        if last.as_deref() != Some(line.as_str()) {
+            eprintln!("{line}");
+            *last = Some(line);
+        }
+    }
+
+    /// Start the NDI runtime per [`super::load_plan`]: an exact, verified path (no search, no
+    /// fallback), a debug-only search, or a refusal.
+    fn start_runtime() -> Result<Ndi, String> {
+        let plan = super::load_plan(selahcue_ndi_runtime::status());
+        match plan {
+            super::LoadPlan::Exact(path) => {
+                Runtime::select(&RuntimeOptions::new().library_path(&path))
+                    .and_then(|rt| rt.initialize())
+                    .map_err(|e| {
+                        format!(
+                            "[ndi] NDI output is off: the verified runtime at {} did not load: {e}",
+                            path.display()
+                        )
+                    })
+            }
+            #[cfg(debug_assertions)]
+            super::LoadPlan::DevSearch => Ndi::new()
+                .map_err(|e| format!("[ndi] NDI output is off (debug build, search path): {e}")),
+            super::LoadPlan::Off(line) => Err(line),
+        }
+    }
 
     /// A live NDI video source. SelahCue's RGBA8 frames go out as NDIlib RGBA (no conversion).
     /// The source closes when this is dropped (RAII).
@@ -84,26 +163,40 @@ mod ndi_backend {
         // Field order matters for drop order: the frame + sender drop before the NDI runtime.
         frame: VideoFrame,
         sender: Sender,
-        _ndi: NDI,
-        // Broadcast frame rate (numerator over 1), kept so a mid-stream resolution change can
-        // rebuild the frame without silently dropping back to a default rate.
-        fps: i32,
+        _ndi: Ndi,
+        // Broadcast frame rate, kept so a mid-stream resolution change can rebuild the frame
+        // without silently dropping back to grafton-ndi's 60 fps default.
+        fps: FrameRate,
     }
 
     impl NdiSink {
         pub fn new(name: &str, w: u32, h: u32, fps: u16) -> Option<Self> {
-            let ndi = NDI::new().ok()?;
-            // `SenderOptions::builder(..).build()` returns the options by value (NOT a `Result`),
-            // so it must not be `?`-unwrapped — doing so was a compile error that kept the whole
-            // `ndi` feature from ever building, which is why an "enabled" NDI output never
-            // appeared on the network.
-            let opts = SenderOptions::builder(name).clock_video(true).build();
+            let ndi = match start_runtime() {
+                Ok(ndi) => {
+                    *LAST_FAILURE.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                    let path = ndi.info().library_path();
+                    eprintln!(
+                        "[ndi] runtime loaded from {}",
+                        path.map_or_else(|| "(unknown)".into(), |p| p.display().to_string())
+                    );
+                    ndi
+                }
+                Err(line) => {
+                    // grafton-ndi 2 linked the runtime, so a missing one stopped the process;
+                    // now it is a quiet `None` unless we say why (17tnw2bm4bf review).
+                    log_failure_once(line);
+                    return None;
+                }
+            };
+            // grafton-ndi 3 defaults to square pixels (aspect follows width:height); 2.x always
+            // declared 16:9, which mislabelled 4:3 and 5:4 outputs.
+            let opts = SenderOptions::new(name).clock_video(true);
             let sender = Sender::new(&ndi, &opts).ok()?;
-            let fps = fps.max(1) as i32;
+            let fps = FrameRate::new(u32::from(fps.max(1)), 1).ok()?;
             let frame = VideoFrame::builder()
-                .resolution(w as i32, h as i32)
-                .frame_rate(fps, 1)
-                .pixel_format(PixelFormat::RGBA)
+                .resolution(w, h)
+                .frame_rate(fps)
+                .pixel_format(PixelFormat::Rgba)
                 .build()
                 .ok()?;
             Some(NdiSink {
@@ -115,15 +208,34 @@ mod ndi_backend {
         }
     }
 
+    /// Live check on a machine with NDI's official runtime installed: the real backend loads
+    /// it by its exact verified path (run with `--release --features ndi -- --ignored`, so the
+    /// search fallback is compiled out and only the verified path can succeed).
+    #[cfg(test)]
+    #[test]
+    #[ignore = "needs NDI's official runtime installed on this machine"]
+    fn the_installed_official_runtime_loads_by_its_exact_path() {
+        let status = selahcue_ndi_runtime::status();
+        let selahcue_ndi_runtime::RuntimeStatus::Ready(expected) = status else {
+            panic!("NDI's official runtime is not installed and verified here: {status:?}");
+        };
+        let ndi = start_runtime().expect("the verified runtime must load");
+        assert_eq!(
+            ndi.info().library_path(),
+            Some(expected.as_path()),
+            "loaded a different file than the verified one"
+        );
+    }
+
     impl VideoSink for NdiSink {
         fn send_frame(&mut self, w: u32, h: u32, rgba: &[u8]) {
             // A resolution drift (rare) rebuilds the frame; a build failure keeps the old size
             // and simply skips this frame rather than panicking (never-blank discipline).
-            if self.frame.width() != w as i32 || self.frame.height() != h as i32 {
+            if self.frame.width() != w || self.frame.height() != h {
                 match VideoFrame::builder()
-                    .resolution(w as i32, h as i32)
-                    .frame_rate(self.fps, 1)
-                    .pixel_format(PixelFormat::RGBA)
+                    .resolution(w, h)
+                    .frame_rate(self.fps)
+                    .pixel_format(PixelFormat::Rgba)
                     .build()
                 {
                     Ok(f) => self.frame = f,
@@ -133,7 +245,70 @@ mod ndi_backend {
             let dst = self.frame.data_mut();
             let n = dst.len().min(rgba.len());
             dst[..n].copy_from_slice(&rgba[..n]);
-            self.sender.send_video(&self.frame);
+            // A failed send drops this one frame; the next frame tries again (never-blank).
+            let _ = self.sender.send_video(&self.frame);
         }
+    }
+}
+
+#[cfg(test)]
+mod load_plan_tests {
+    use super::{load_plan, LoadPlan};
+    use selahcue_ndi_runtime::RuntimeStatus;
+    use std::path::PathBuf;
+
+    fn not_installed() -> RuntimeStatus {
+        RuntimeStatus::NotInstalled {
+            expected: PathBuf::from("/usr/local/lib/libndi.dylib"),
+        }
+    }
+
+    fn untrusted() -> RuntimeStatus {
+        RuntimeStatus::Untrusted {
+            path: PathBuf::from("/usr/local/lib/libndi.dylib"),
+            reason: "not signed by NDI's Developer ID".into(),
+        }
+    }
+
+    fn assert_off(status: RuntimeStatus) {
+        let why = status.describe();
+        match load_plan(status) {
+            LoadPlan::Off(line) => {
+                assert!(line.starts_with("[ndi] NDI output is off: "), "{line}");
+                assert!(line.contains(&why), "{line}");
+                assert!(!line.contains('\n'), "one line: {line:?}");
+            }
+            other => panic!("NDI must stay off, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_verified_runtime_is_loaded_by_exact_path() {
+        let path = PathBuf::from("/usr/local/lib/libndi.dylib");
+        assert_eq!(
+            load_plan(RuntimeStatus::Ready(path.clone())),
+            LoadPlan::Exact(path)
+        );
+    }
+
+    #[test]
+    fn an_untrusted_runtime_turns_ndi_off_in_every_profile() {
+        assert_off(untrusted());
+    }
+
+    /// Release builds: a missing runtime is `Off`, with one line (there is no other variant).
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn a_release_build_turns_ndi_off_when_the_runtime_is_missing() {
+        assert_off(not_installed());
+        assert_off(RuntimeStatus::Unsupported);
+    }
+
+    /// Debug builds: only a missing runtime reaches the dev search.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_build_searches_only_when_no_official_runtime_is_installed() {
+        assert_eq!(load_plan(not_installed()), LoadPlan::DevSearch);
+        assert_eq!(load_plan(RuntimeStatus::Unsupported), LoadPlan::DevSearch);
     }
 }

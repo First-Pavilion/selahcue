@@ -133,6 +133,7 @@ fn running_timer() -> TimerView {
         warn: false,
         progress: 0.51,
         overrun_secs: 0,
+        ..TimerView::default()
     }
 }
 
@@ -145,6 +146,7 @@ fn timeup_timer() -> TimerView {
         warn: false,
         progress: 0.0,
         overrun_secs: 32,
+        ..TimerView::default()
     }
 }
 

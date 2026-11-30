@@ -7,9 +7,10 @@ app using `vue-router` in history mode. It builds to static files served by ngin
 
 ## Commands
 
-Run from `implementation/marketing`. Run `npm ci` first. Use Node 22.18 or newer (`package.json` says so
-in `engines`): `npm test` runs `.ts` files directly, and Node only strips types by default from 22.18.0.
-CI runs Node 22.
+Run from `implementation/marketing`. Run `npm ci` first. Use Node 22.22 or newer (`package.json` says so
+in `engines`). Two things set that floor: `npm test` runs `.ts` files directly, and Node only strips
+types by default from 22.18.0; and vue-router 5.5.x depends on chokidar 6, which requires Node 22.22.
+CI runs the latest Node 22.
 
 | Command | What it does |
 |---|---|
@@ -116,7 +117,7 @@ templates only (no `v-html`).
 - **Mock data.** `/account` (past the session guard) still renders hard-coded sample data pending the account API integration.
 - **`tests/` and `scripts/email_mirror_probe.ts` are linted but not type-checked.** `tsconfig.node.json` lists only `vite.config.ts` and the two legal scripts, `scripts/legal_markdown.ts` and `scripts/sync_legal.ts`, so `npm run type-check` covers those and nothing else under `scripts/`. Checking `tests/` by hand with `tsc --strict` shows type errors in `tests/authCopy.test.ts` that no gate reports today.
 - **Lint covers error prevention only.** It uses the `essential` tier of `eslint-plugin-vue` and has no formatter. The style tiers flagged about 1,300 existing sites and were left out on purpose.
-- **Node versions differ.** The `Dockerfile` builds on `node:20-alpine`, while CI and the tests use Node 22.
+- **Node version.** The `Dockerfile` builds on `node:22-alpine` and CI uses the latest Node 22; both satisfy the `>=22.22` floor.
 
 ## Public desktop download configuration
 

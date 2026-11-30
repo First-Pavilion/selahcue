@@ -592,6 +592,19 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX idx_transcript_gap_transcript_id ON transcript_gap(transcript_id);
     "#,
+    // v27 -> v28: MULTIPLE TIMERS (W3; 17tnw2bawu7). The live session used to hold one countdown
+    // (the `timer_*` columns); it now holds a bounded collection of at most `MAX_TIMERS` named
+    // timers, each with its own TIME UP message and behaviour. `timers` is that whole collection
+    // as opaque JSON written by `selahcue-app` (the same opaque-text precedent as `custom_theme`),
+    // on both the singleton row and each autosave slot (they share one `SessionState`). The
+    // `timer_*` columns keep carrying the SELECTED timer, and are the fallback when `timers` is
+    // NULL: every existing row is NULL here, so an older database opens unchanged and its one
+    // timer recovers as a single selected timer. The length CHECK is a ceiling far above eight
+    // timers' worth of record (about 2 KB), so a damaged write cannot store an unbounded value.
+    r#"
+    ALTER TABLE session_state ADD COLUMN timers TEXT CHECK (timers IS NULL OR length(timers) <= 16384);
+    ALTER TABLE autosave_slot ADD COLUMN timers TEXT CHECK (timers IS NULL OR length(timers) <= 16384);
+    "#,
 ];
 
 /// The schema version this build expects (== `MIGRATIONS.len()`).

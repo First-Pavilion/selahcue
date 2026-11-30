@@ -93,10 +93,9 @@
         // directly. "Import" used to read "coming soon" here, which Cody's PR #85 review
         // correctly called a mislabel: the Service Plan surface's primary Import
         // ("Import a run sheet…" → planImportPlan) is real and working for an operator with
-        // edit permission; only the SEPARATE "Import a plan bundle…" control is genuinely
-        // unbuilt (its own honest disabled treatment lives on that surface, untouched by this
-        // ticket). So this button now names and links to the real capability instead of
-        // claiming it does not exist.
+        // edit permission, and so is the SEPARATE "Import a plan bundle…" (FR-139), which also
+        // lives on that surface. So this button names and links to the real capability instead
+        // of claiming it does not exist.
         if (!view.items.length) {
           const empty = document.createElement("div");
           empty.className = "plan-console-empty";
@@ -335,13 +334,12 @@
         let bigText = "–:––";
         if (!t) {
           // no timer
-        } else if (t.time_up) {
-          bigText = "TIME UP";
-          big.classList.add("up");
         } else {
-          const secs = t.remaining_secs != null ? t.remaining_secs : t.elapsed_secs;
-          bigText = fmtClock(secs);
-          if (t.warn) big.classList.add("warn");
+          // What the stage shows for the selected timer, per its TIME UP behaviour (W3).
+          const sel = Array.isArray(view.timers) ? view.timers.find((x) => x.selected) : null;
+          const r = timerReadout(t, sel);
+          bigText = r.text;
+          if (r.cls) big.classList.add(r.cls);
         }
         big.textContent = bigText;
         // Topbar timer chip mirrors the readout (hidden when no timer is active).
@@ -364,6 +362,7 @@
         }
 
         renderOutputs(view);
+        if (window.__syncTimers) window.__syncTimers(view);
 
         // The live-adjust + pause/reset buttons act on an active timer only.
         const hasTimer = !!view.timer;
@@ -661,6 +660,113 @@
       let outputsPending = null; // deferred view while a picker has focus
       let selectedScreen = null; // the output shown in the inspector (defaults to the first)
       let lastOutputsView = null; // stashed so a card-select can re-render the inspector alone
+      // 17tnw2bmc7j: NDI's official runtime is installed by the user, never bundled. The operator
+      // checks the same official location + NDI signature the output host loads from
+      // (`ndi_runtime_status`; both processes run on this machine). `null` until the first
+      // answer, which renders as "checking", never as "not installed". The install itself runs
+      // only from the button, and opens NDI's own installer visibly.
+      let ndiRuntime = null;
+      let ndiRuntimeAt = 0;
+      let ndiRuntimeInFlight = false;
+      // Set when the status command itself fails (an older shell, a join error): the page then
+      // behaves as before this feature instead of saying "Checking…" forever (final QA).
+      let ndiRuntimeUnknown = false;
+      // The install flow (review of PR #475): idle → downloading → waiting (NDI's installer is
+      // open) → installed (a short confirmation) | failed | stale (the installer seems to have
+      // closed without installing). `focus` names what should hold keyboard focus after the
+      // next rebuild, so a keyboard user is not dropped to the top of the page.
+      const NDI_WAIT_MS = 300000; // 5 min: licence + admin prompt on a locked-down PC
+      const NDI_CONFIRM_MS = 10000;
+      const ndiInstall = { phase: "idle", message: "", variant: "neutral", since: 0, focus: null, background: false };
+      function ndiInstallBusy() {
+        if (ndiInstall.phase === "downloading") return true;
+        if (ndiInstall.phase === "waiting" && Date.now() - ndiInstall.since < NDI_WAIT_MS) return true;
+        return !!(ndiRuntime && ndiRuntime.installing);
+      }
+      // `background`: the change came from the poll, not from something the operator just did,
+      // so it may move focus only if focus was not elsewhere on the page.
+      function setNdiInstall(phase, variant, message, focus, background) {
+        ndiInstall.phase = phase; ndiInstall.variant = variant; ndiInstall.message = message;
+        ndiInstall.since = Date.now(); ndiInstall.focus = focus || null; ndiInstall.background = !!background;
+      }
+      function rerenderNdi() {
+        if (!lastOutputsView) return;
+        // A change the operator caused (pressing Install, its result) restores focus to the
+        // block. A change from the background poll moves focus only if the operator was not
+        // working elsewhere: focus on nothing, or inside the NDI install block (whose nodes this
+        // rebuild replaces). It must never pull focus out of a field being edited (review round 1).
+        const before = document.activeElement;
+        const mayMove = !ndiInstall.background || !before || before === document.body ||
+          !!(before.closest && before.closest(".scr-ndi-runtime, .scr-ndi-install-msg"));
+        renderOutputs(lastOutputsView);
+        // A deferred rebuild (a picker has focus) has not drawn the targets yet: keep the request.
+        if (outputsPending) return;
+        const want = ndiInstall.focus;
+        ndiInstall.focus = null;
+        if (!want || !mayMove) return;
+        const insp = document.getElementById("screens-inspector");
+        if (!insp) return;
+        const target = want === "toggle"
+          ? insp.querySelector('input[aria-label$=" as an NDI source"]')
+          : want === "install" ? (insp.querySelector(".scr-ndi-install") || insp.querySelector(".scr-ndi-install-msg"))
+          : insp.querySelector(".scr-ndi-install-msg");
+        if (target && target.focus) target.focus();
+      }
+      // Poll while the Screens page is open: every 3 s until the runtime is ready (so a finished
+      // NDI install turns broadcasting on without a restart), then every 60 s. One request at a
+      // time; the reply is a few fields, so nothing here grows.
+      function maybeRefreshNdiRuntime(force) {
+        const page = document.getElementById("surface-screens");
+        if (!force && !(page && page.classList.contains("active"))) return;
+        // A wait that ran out says so (once), and frees the button.
+        if (ndiInstall.phase === "waiting" && Date.now() - ndiInstall.since >= NDI_WAIT_MS) {
+          setNdiInstall("stale", "neutral",
+            "If NDI's installer is still open, finish it there. If it closed without installing, press Install NDI Runtime again, or use NDI's download page below.",
+            null, true);
+          rerenderNdi();
+        }
+        if (ndiInstall.phase === "installed" && Date.now() - ndiInstall.since >= NDI_CONFIRM_MS) {
+          setNdiInstall("idle", "neutral", "");
+          rerenderNdi();
+        }
+        const every = ndiRuntime && ndiRuntime.state === "ready" ? 60000 : 3000;
+        if (ndiRuntimeInFlight || (!force && Date.now() - ndiRuntimeAt < every)) return;
+        ndiRuntimeInFlight = true;
+        Promise.resolve()
+          .then(() => invoke("ndi_runtime_status"))
+          .then((r) => {
+            const wasReady = !!(ndiRuntime && ndiRuntime.state === "ready");
+            const was = JSON.stringify(ndiRuntime);
+            ndiRuntime = r || null;
+            const nowReady = !!(ndiRuntime && ndiRuntime.state === "ready");
+            if (nowReady && !wasReady && ndiInstall.phase !== "idle") {
+              // The runtime arrived after an install from this page: say so, briefly.
+              setNdiInstall("installed", "ok", "NDI Runtime installed.", "msg", true);
+            }
+            if (JSON.stringify(ndiRuntime) !== was) rerenderNdi();
+          })
+          .catch(() => {
+            // An older shell without the command, or a failed check: leave the section as it was.
+            if (!ndiRuntime && !ndiRuntimeUnknown) { ndiRuntimeUnknown = true; rerenderNdi(); }
+          })
+          .finally(() => { ndiRuntimeInFlight = false; ndiRuntimeAt = Date.now(); });
+      }
+      function startNdiInstall() {
+        if (ndiInstallBusy()) return;
+        setNdiInstall("downloading", "neutral", "Downloading the NDI Runtime from NDI and checking its signature…", "install");
+        rerenderNdi();
+        Promise.resolve()
+          .then(() => invoke("install_ndi_runtime"))
+          .then((msg) => { setNdiInstall("waiting", "neutral", String(msg || ""), "msg"); })
+          .catch((e) => {
+            setNdiInstall("failed", "warn", String((e && e.message) || e || "The install did not start."), "msg");
+          })
+          .finally(() => {
+            ndiRuntimeAt = 0; // re-check now, then every 3 s until NDI's installer finishes
+            rerenderNdi();
+            maybeRefreshNdiRuntime(true);
+          });
+      }
       // CON-089 (Design 2.0 global chord `F`): the output whose live preview canvas is currently
       // shown fullscreen INSIDE the console, or null. This is an operator-local inspection view of
       // data already rendered by scheduleScreenPreviews — it fabricates no new capability and is
@@ -730,6 +836,95 @@
         };
       }
 
+      // NDI OUTPUT → "NDI Runtime not installed" (17tnw2bmc7j): the state, the Install NDI Runtime
+      // button (only where NDI publishes an installer), the install progress, and NDI's download
+      // page as selectable text, a Copy button and a link, for offline or locked-down machines.
+      function ndiRuntimeBlock(rt) {
+        const box = document.createElement("div"); box.className = "scr-ndi-runtime";
+        const head = document.createElement("div"); head.className = "scr-ndi-runtime-title";
+        head.setAttribute("role", "status");
+        const note = (text, cls) => {
+          const p = document.createElement("p"); p.className = cls || "scr-ndi-runtime-note";
+          p.textContent = text; box.appendChild(p); return p;
+        };
+        if (rt.state === "unsupported") {
+          head.textContent = "NDI isn't available on this computer";
+          box.appendChild(head);
+          note("NDI publishes no runtime for this operating system, so SelahCue can't broadcast over NDI here. Other outputs still work.");
+          return box;
+        }
+        if (rt.state === "untrusted") {
+          head.textContent = "NDI Runtime found, but not trusted";
+          box.appendChild(head);
+          note("The copy on this computer isn't signed by NDI, so SelahCue won't use it. Install NDI's official runtime to replace it.");
+        } else {
+          head.textContent = "NDI Runtime not installed";
+          box.appendChild(head);
+          note(rt.can_install
+            ? "SelahCue uses NDI's own runtime to broadcast. Install it once: NDI's installer opens, shows NDI's licence and asks for an administrator password. On a shared or locked computer, ask whoever manages it to enter that for you."
+            : "SelahCue uses NDI's own runtime to broadcast. Install it from NDI's download page below, then come back to this page.");
+        }
+        if (rt.can_install) {
+          const busy = ndiInstallBusy();
+          const btn = document.createElement("button");
+          btn.type = "button"; btn.className = "scr-ndi-install";
+          btn.textContent = ndiInstall.phase === "downloading" || (rt.installing && ndiInstall.phase !== "waiting")
+            ? "Downloading NDI Runtime…"
+            : busy ? "Waiting for NDI's installer…" : "Install NDI Runtime";
+          // aria-disabled, not disabled: a disabled button drops keyboard focus when it rebuilds.
+          btn.setAttribute("aria-disabled", busy ? "true" : "false");
+          btn.setAttribute("aria-busy", busy ? "true" : "false");
+          btn.onclick = () => { if (!ndiInstallBusy()) startNdiInstall(); };
+          box.appendChild(btn);
+          note("The download needs an internet connection.", "scr-ndi-runtime-detail");
+        }
+        if (ndiInstall.message && ndiInstall.phase !== "installed") {
+          const msg = document.createElement("div");
+          msg.className = "scr-signal scr-signal-" + ndiInstall.variant + " scr-ndi-install-msg";
+          msg.setAttribute("role", ndiInstall.variant === "warn" ? "alert" : "status");
+          msg.tabIndex = -1;
+          msg.textContent = ndiInstall.message;
+          box.appendChild(msg);
+        }
+        note(ndiInstall.phase === "failed"
+          ? "Couldn't install from here? Download the NDI Runtime from NDI on any computer:"
+          : "No internet on this computer? Download the NDI Runtime on another one from:");
+        const linkRow = document.createElement("div"); linkRow.className = "scr-ndi-link-row";
+        const url = document.createElement("span"); url.className = "scr-ndi-url";
+        url.textContent = rt.download_page;
+        const copy = document.createElement("button");
+        copy.type = "button"; copy.className = "scr-ndi-copy"; copy.textContent = "Copy address";
+        copy.setAttribute("aria-live", "polite"); // "Copied" / "Selected…" is announced
+        copy.onclick = () => {
+          const reset = () => { setTimeout(() => { copy.textContent = "Copy address"; }, 3000); };
+          const done = () => { copy.textContent = "Address copied"; reset(); };
+          const select = () => {
+            const r = document.createRange(); r.selectNodeContents(url);
+            const sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+            copy.textContent = "Selected — press Ctrl+C / ⌘C";
+            reset();
+          };
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(rt.download_page).then(done, select);
+            else select();
+          } catch (_) { select(); }
+        };
+        const open = document.createElement("a");
+        open.className = "scr-ndi-link"; open.href = rt.download_page;
+        open.textContent = "Open NDI's download page (needs internet)";
+        open.onclick = (e) => {
+          e.preventDefault();
+          Promise.resolve().then(() => invoke("open_ndi_download_page")).catch((err) => {
+            setNdiInstall(ndiInstall.phase, "warn",
+              "Couldn't open the browser on this computer. Copy the address above instead.", "msg");
+            rerenderNdi();
+          });
+        };
+        linkRow.appendChild(url); linkRow.appendChild(copy); linkRow.appendChild(open);
+        box.appendChild(linkRow);
+        return box;
+      }
+
       function renderOutputs(view) {
         const outs = view.outputs || [];
         const displays = view.displays || [];
@@ -765,7 +960,9 @@
         // CON-158: ndi_available is part of the key too — otherwise a host-reported change to
         // it (unavailable <-> unknown/available) would never rebuild the inspector, since it is
         // the only tracked-view field none of the others above would change alongside it.
-        const key = JSON.stringify([outs, displays, themes, activeTheme, view.screen_themes || [], view.saved_themes || [], registry, selectedScreen, view.ndi_available]);
+        // 17tnw2bmc7j: the runtime check and the install progress rebuild the inspector too.
+        maybeRefreshNdiRuntime(false);
+        const key = JSON.stringify([outs, displays, themes, activeTheme, view.screen_themes || [], view.saved_themes || [], registry, selectedScreen, view.ndi_available, ndiRuntime, ndiRuntimeUnknown, ndiInstall]);
         if (key === outputsKey) return; // pickers are interactive: rebuild only on change
         const list = document.getElementById("screens-list");
         // Physical output (display assignment + format + telemetry) is keyed by role.
@@ -1487,16 +1684,36 @@
             (on) => commitNdi(on),
             ndiUnavailable
           ));
+          // 17tnw2bmc7j: NDI's official runtime is the user's to install. `ndiRuntime` is null until
+          // the first check answers (rendered as checking, never as missing).
+          const runtimeMissing = !ndiUnavailable && !!ndiRuntime && ndiRuntime.state !== "ready";
+          const runtimeChecking = !ndiUnavailable && !ndiRuntime && !ndiRuntimeUnknown;
           // Honest status: runtime unavailable, broadcasting (with the source name), or off.
           if (ndiUnavailable) {
             setSignal("warn", "⚠ NDI runtime unavailable — build with the ndi feature to broadcast" +
               (cfg.ndi_enabled ? ". Broadcast is saved as on; it is not broadcasting now." : ""));
+          } else if (runtimeChecking && cfg.ndi_enabled) {
+            // Never claim "Broadcasting" before the runtime check has answered.
+            setSignal("neutral", "Checking the NDI Runtime…");
+            st.classList.add("scr-ndi-checking");
+          } else if (runtimeMissing && cfg.ndi_enabled) {
+            setSignal("warn", "⚠ Broadcast is saved as on, but nothing is on the network until the NDI Runtime is installed");
           } else if (cfg.ndi_enabled && cfg.ndi_name) {
             setSignal("ok", "● Broadcasting NDI · " + cfg.ndi_name);
           } else {
             setSignal("neutral", "NDI off — set a source name and enable to broadcast on the network");
           }
           ndi.appendChild(st);
+          if (runtimeMissing) ndi.appendChild(ndiRuntimeBlock(ndiRuntime));
+          if (!runtimeMissing && ndiInstall.phase === "installed" && ndiInstall.message) {
+            const done = document.createElement("div");
+            done.className = "scr-signal scr-signal-ok scr-ndi-install-msg";
+            done.setAttribute("role", "status"); done.tabIndex = -1;
+            done.textContent = ndiInstall.message + (cfg.ndi_enabled && cfg.ndi_name
+              ? " NDI is now broadcasting."
+              : " You can now turn on Broadcast as NDI.");
+            ndi.appendChild(done);
+          }
           insp.appendChild(ndi); insp.appendChild(divider());
         }
 
@@ -1591,6 +1808,8 @@
         // CON-089: navigating away from Screens & Outputs always leaves a clean fullscreen-preview
         // state — never a stuck overlay a later, unrelated "screens" visit would silently resume.
         if (name !== "screens") exitOutputFullscreen();
+        // 17tnw2bmc7j: opening Screens re-checks NDI's runtime now, not on the next poll tick.
+        if (name === "screens") maybeRefreshNdiRuntime(true);
         APP_SURFACES.forEach((s) => {
           const el = document.getElementById("surface-" + s);
           if (el) el.classList.toggle("active", s === name);
@@ -3512,6 +3731,25 @@
         return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
       }
 
+      // A timer's readout exactly as the stage draws it (selahcue-present `with_time_up` +
+      // `timer_readout`). The wire's `time_up` is the raw countdown state, true at zero for every
+      // behaviour, so the behaviour decides the words: show_message -> the timer's message (red),
+      // hold_at_zero -> "0:00" (amber, as the stage's warn ink), count_over -> "-M:SS" over (red,
+      // steady). `entry` is the timer's collection entry (null for a pre-W3 host: message mode).
+      function timerReadout(t, entry) {
+        if (!t.time_up) {
+          const secs = t.remaining_secs != null ? t.remaining_secs : t.elapsed_secs;
+          return { text: fmtClock(secs), cls: t.warn ? "warn" : "" };
+        }
+        const behaviour = (entry && entry.time_up_behaviour) || "show_message";
+        if (behaviour === "hold_at_zero") return { text: "0:00", cls: "warn" };
+        if (behaviour === "count_over") {
+          const over = t.total_secs != null ? Math.max(0, t.elapsed_secs - t.total_secs) : 0;
+          return { text: "-" + fmtClock(over), cls: "up" };
+        }
+        return { text: (entry && entry.time_up_message) || "TIME UP", cls: "up" };
+      }
+
       async function act(fn) {
         try {
           // Any explicit action invalidates the render cache (e.g. a cancelled
@@ -3675,6 +3913,236 @@
       document.getElementById("timer-10").onclick = () =>
         act(() => invoke("start_timer", { seconds: 600 }));
       document.getElementById("timer-stop").onclick = () => act(() => invoke("stop_timer"));
+
+      // --- W3 timers: up to 8 named timers (selahcue_lan::protocol::MAX_TIMERS) ---
+      // The host owns the list (view.timers); this only renders it and sends the five
+      // timer-collection commands through the one `timer_command` entry point. The SELECTED
+      // timer is the one the controls below (start / pause / ±1:00 / reset / stop) and the stage
+      // output act on. Naming, TIME UP and removal use pmPrompt / pmConfirm, the console's one
+      // dialog pattern (WKWebView implements neither prompt() nor confirm()).
+      (function wireTimers() {
+        const MAX_TIMERS = 8; // selahcue_lan::protocol::MAX_TIMERS
+        const MAX_NAME = 40; // MAX_TIMER_NAME_LEN
+        const MAX_MSG = 24; // MAX_TIME_UP_MESSAGE_LEN
+        const list = document.getElementById("timer-list");
+        const addBtn = document.getElementById("timer-add");
+        const reason = document.getElementById("timer-add-reason");
+        const count = document.getElementById("timer-count");
+        if (!list || !addBtn || !reason || !count) return;
+        const BEHAVIOURS = [
+          ["show_message", "Show the message", "The message pulses calmly on stage, with how far over."],
+          ["hold_at_zero", "Hold at 0:00", "The readout stops at 0:00. No message, no pulse."],
+          ["count_over", "Count over", "The readout keeps counting past zero as −0:32. No pulse."],
+        ];
+        let timers = [];
+        let lastShape = null;
+        const send = (command) => act(() => invoke("timer_command", { command }));
+        const chars = (s) => Array.from(s).length;
+        const hasControl = (s) => /[\u0000-\u001f\u007f-\u009f]/.test(s);
+        const nameProblem = (v, allowBlank) => {
+          const t = v.trim();
+          if (!t && !allowBlank) return "Enter a name for this timer.";
+          if (chars(t) > MAX_NAME) return "Use " + MAX_NAME + " characters or fewer.";
+          if (hasControl(t)) return "Remove the special characters from the name.";
+          return null;
+        };
+        const msgProblem = (v) => {
+          const t = v.trim();
+          if (chars(t) > MAX_MSG) return "Use " + MAX_MSG + " characters or fewer.";
+          if (hasControl(t)) return "Remove the special characters from the message.";
+          return null;
+        };
+        const readout = (t) => {
+          const s = t.state;
+          if (!s) return { text: "Idle", cls: "" };
+          const r = timerReadout(s, t);
+          return { text: r.text + (s.paused && !s.time_up ? " paused" : ""), cls: r.cls };
+        };
+        const tool = (t, role, text, label, fn) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "timer-tool";
+          b.id = "timer-" + role + "-" + t.id;
+          b.dataset.timerId = String(t.id);
+          b.dataset.role = role;
+          b.textContent = text;
+          b.setAttribute("aria-label", label);
+          b.onclick = fn;
+          return b;
+        };
+        const rename = (t) =>
+          pmPrompt({
+            title: "Rename timer",
+            label: "Timer name",
+            value: t.name,
+            confirmLabel: "Rename",
+            validate: (v) => nameProblem(v, false),
+            onConfirm: (v) => {
+              const n = v.trim();
+              if (n !== t.name) send({ cmd: "rename_timer", timer_id: t.id, name: n });
+            },
+          });
+        const configure = (t) => {
+          let chosen = t.time_up_behaviour || "show_message";
+          pmPrompt({
+            title: "TIME UP for “" + t.name + "”",
+            label: "TIME UP message",
+            value: t.time_up_message,
+            confirmLabel: "Save",
+            describe:
+              "What the stage output shows when this timer reaches 0:00. Up to " + MAX_MSG +
+              " characters; leave it blank for TIME UP. The audience output never shows a timer.",
+            body: (el) => {
+              const fs = document.createElement("fieldset");
+              fs.className = "timer-behaviour";
+              const lg = document.createElement("legend");
+              lg.textContent = "At 0:00";
+              fs.appendChild(lg);
+              BEHAVIOURS.forEach(([value, text, hint]) => {
+                const lab = document.createElement("label");
+                const r = document.createElement("input");
+                r.type = "radio";
+                r.name = "timer-behaviour";
+                r.value = value;
+                r.checked = value === chosen;
+                r.onchange = () => { if (r.checked) chosen = value; };
+                lab.appendChild(r);
+                lab.appendChild(document.createTextNode(" " + text + " — " + hint));
+                fs.appendChild(lab);
+              });
+              el.appendChild(fs);
+            },
+            validate: msgProblem,
+            onConfirm: (v) =>
+              send({
+                cmd: "configure_timer",
+                timer_id: t.id,
+                time_up_message: v.trim(),
+                time_up_behaviour: chosen,
+              }),
+          });
+        };
+        // Which timer takes over when the selected one is removed — the host's rule
+        // (selahcue-app timers.rs `successor`): the first idle timer (no countdown set), else
+        // the first remaining one. Mirrored here only to say so in the confirm.
+        const successor = (t) => {
+          const rest = timers.filter((x) => x.id !== t.id);
+          return rest.find((x) => !x.state) || rest[0] || null;
+        };
+        const remove = (t) => {
+          const warnings = [];
+          if (t.state && t.state.running) warnings.push("This timer is running.");
+          let body = "The timer and its TIME UP settings are removed. The other timers are not affected.";
+          if (t.selected) {
+            const next = successor(t);
+            if (next) {
+              body =
+                "The timer and its TIME UP settings are removed. “" + next.name +
+                "” takes over the stage output and the Start, Pause, ±1:00 and Stop controls" +
+                " (including a connected phone's).";
+              if (next.state && next.state.running) {
+                warnings.push("“" + next.name + "” is running: its countdown will show on stage.");
+              }
+            } else if (t.state) {
+              warnings.push("This timer is on the stage output; no timer will be shown.");
+            }
+          }
+          pmConfirm({
+            title: "Remove “" + t.name + "”?",
+            body,
+            warning: warnings.join(" "),
+            confirmLabel: "Remove",
+            onConfirm: () => send({ cmd: "remove_timer", timer_id: t.id }),
+          });
+        };
+        const build = () => {
+          // Rebuilding drops the row buttons; put keyboard focus back on the same control
+          // (WCAG 2.4.3) so a 1 s poll never steals it.
+          const a = document.activeElement;
+          const keep = a && list.contains(a) && a.id ? a.id : null;
+          list.textContent = "";
+          timers.forEach((t) => {
+            const li = document.createElement("li");
+            li.className = "timer-item";
+            li.dataset.name = "timer-" + t.id;
+            const pick = document.createElement("button");
+            pick.type = "button";
+            pick.className = "timer-pick";
+            pick.id = "timer-pick-" + t.id;
+            pick.dataset.timerId = String(t.id);
+            pick.dataset.role = "pick";
+            pick.setAttribute("aria-pressed", t.selected ? "true" : "false");
+            const nm = document.createElement("span");
+            nm.className = "timer-name";
+            nm.textContent = t.name;
+            const val = document.createElement("span");
+            val.className = "timer-val";
+            pick.appendChild(nm);
+            pick.appendChild(val);
+            pick.onclick = () => {
+              if (!t.selected) send({ cmd: "select_timer", timer_id: t.id });
+            };
+            li.appendChild(pick);
+            li.appendChild(tool(t, "rename", "✏", "Rename " + t.name, () => rename(t)));
+            li.appendChild(tool(t, "timeup", "⚑", "TIME UP settings for " + t.name, () => configure(t)));
+            li.appendChild(tool(t, "remove", "✕", "Remove " + t.name, () => remove(t)));
+            list.appendChild(li);
+          });
+          if (keep) {
+            const back = document.getElementById(keep);
+            if (back) back.focus();
+          }
+        };
+        const refresh = () => {
+          timers.forEach((t) => {
+            const pick = document.getElementById("timer-pick-" + t.id);
+            if (!pick) return;
+            const val = pick.querySelector(".timer-val");
+            const r = readout(t);
+            const text = r.text;
+            if (val.textContent !== text) val.textContent = text;
+            val.classList.toggle("up", r.cls === "up");
+            val.classList.toggle("warn", r.cls === "warn");
+            pick.setAttribute(
+              "aria-label",
+              t.name + ", " + text + (t.selected ? ", selected, on the stage output" : ", select")
+            );
+          });
+        };
+        window.__syncTimers = (view) => {
+          timers = Array.isArray(view.timers) ? view.timers : [];
+          const shape = JSON.stringify(
+            timers.map((t) => [t.id, t.name, t.time_up_message, t.time_up_behaviour, t.selected])
+          );
+          if (shape !== lastShape) {
+            lastShape = shape;
+            build();
+          }
+          refresh();
+          const full = timers.length >= MAX_TIMERS;
+          // aria-disabled (not disabled) keeps the control focusable, so a keyboard or screen
+          // reader user reaches it and hears why it does nothing (the reason is its description).
+          addBtn.setAttribute("aria-disabled", full ? "true" : "false");
+          addBtn.classList.toggle("is-disabled", full);
+          reason.hidden = !full;
+          reason.textContent = full
+            ? "All " + MAX_TIMERS + " timers are in use. Remove one to add another."
+            : "";
+          count.textContent = timers.length ? timers.length + " of " + MAX_TIMERS : "";
+        };
+        addBtn.onclick = () => {
+          if (timers.length >= MAX_TIMERS) return;
+          pmPrompt({
+            title: "Add timer",
+            label: "Timer name",
+            value: "",
+            confirmLabel: "Add",
+            describe: "Leave it blank for a numbered name. The new timer starts idle; select it to show it on stage.",
+            validate: (v) => nameProblem(v, true),
+            onConfirm: (v) => send({ cmd: "create_timer", name: v.trim() }),
+          });
+        };
+      })();
 
       // --- Timer | Stage sub-tabs + the stage theme picker / message composer (stage-only) ---
       (function wireStageTab() {
@@ -4561,15 +5029,16 @@
           clearAll();
           return;
         }
-        // The download/update dialog (#dl-modal) is modal too, but it is a static element toggled by
-        // [hidden], not a .pm-confirm-back, so it used to fall through: with focus on one of its
-        // buttons ←/→ moved Live to the previous/next slide behind it, and its own Esc (Cancel) also
-        // armed the double-Esc, so a second Esc right after it closed ran Clear All. Its own listener
-        // handles Esc + the Tab trap; here every other key stops, and Esc never arms Clear All.
-        // The emergency CHORDS above still pierce; ⌘K (the palette) does not, since a palette command
-        // could drive Live behind the dialog.
-        const dlBack = document.getElementById("dl-modal-back");
-        if (dlBack && !dlBack.hidden) {
+        // An open dialog is modal (17tnw2bm4bd; owner decision 2026-11-29, UX-CANONICAL §3): every
+        // dialog — confirm, prompt, link picker, media library, the download dialog, the Transcripts
+        // consent and regeneration dialogs, account setup — carries the `.pm-confirm-back` sentinel
+        // (scDialog / scDialogOpen), and while one is up NO other key reaches Live: not B, not Esc
+        // (and Esc never ARMS Clear All, so Esc, close, Esc is not a double-tap), not Enter / Space /
+        // arrows / Backspace / ".", not ⌘1–7, and not ⌘K, since a palette command could drive Live
+        // behind the dialog. Only the two emergency CHORDS above pierce, and the emergency bar stays
+        // clickable (the scrim stops 56px above it). The dialog's own listener (scDialog) handles Esc
+        // and the Tab trap.
+        if (document.querySelector(".pm-confirm-back")) {
           disarm();
           return;
         }
@@ -4580,10 +5049,6 @@
           if (window.__cmdPalette) window.__cmdPalette.open();
           return;
         }
-        // A destructive-confirm alertdialog is modal: suppress surface navigation (⌘1–7) and
-        // everything below it while it is up (its own capture listener handles Esc + the Tab trap).
-        // The emergency blackout / clear-all CHORDS above still pierce — that is deliberate safety.
-        if (document.querySelector(".pm-confirm-back")) return;
         // While a modal (palette / shortcuts) is open, Esc closes it and transport/
         // emergency-arming keys are suppressed (the palette input's own listener drives
         // its arrows/Enter). The emergency CHORDS above still pierce.
@@ -5763,7 +6228,16 @@
         const progbytes = $("dl-modal-progbytes"), progpct = $("dl-modal-progpct");
         const note = $("dl-modal-note"), live = $("dl-modal-live");
         const btnHide = $("dl-modal-hide"), btnSecondary = $("dl-modal-secondary"), btnPrimary = $("dl-modal-primary");
+        const btnX = $("dl-modal-x"); // the shared ×: the same safe step as Hide, offered exactly when Hide is
         const pill = $("dl-pill");
+        // On the shared dialog stack while it is on screen (scDialogOpen): the `.pm-confirm-back`
+        // sentinel goes on the scrim, so no plain live key reaches Live behind it, and the one Esc /
+        // Tab-trap listener drives it. Never dismissed by the backdrop (a stray click must not cancel a
+        // download), and Esc does nothing while it verifies (a verify can't be safely aborted).
+        let stackHandle = null;
+        function onEscape() { if (state !== "verifying" && !btnSecondary.hidden) btnSecondary.click(); }
+        function register() { if (!stackHandle) stackHandle = scDialogOpen({ back: back, dlg: dialog, onEscape: onEscape }); }
+        function release() { if (stackHandle) { scDialogRelease(stackHandle); stackHandle = null; } }
 
         // Asset descriptors — the SAME dialog serves the Whisper model + (later) a Bible translation.
         const MODEL = {
@@ -5805,6 +6279,7 @@
         }
         function announce(msg) { if (live) live.textContent = msg; }
         function btn(el, show, label, disabled) {
+          if (el === btnHide && btnX) btnX.hidden = !show;
           if (!show) { el.hidden = true; return; }
           el.hidden = false; if (label != null) el.textContent = label; el.disabled = !!disabled;
         }
@@ -5815,15 +6290,28 @@
           }, 0);
         }
         function openModal() {
-          if (back.hidden) { prevFocus = document.activeElement; back.hidden = false; }
+          // Review fix 3: focus moves INTO the dialog when it appears. Left on the control behind
+          // the scrim, a native Enter / Space would activate that control again (the keymap guard
+          // stops the live keys, not a button's own activation). The title takes it: Enter / Space
+          // there do nothing, so a stray key cannot Cancel the download either; ready / failed
+          // then move focus to their primary action as before.
+          if (back.hidden) {
+            prevFocus = document.activeElement;
+            back.hidden = false;
+            title.tabIndex = -1;
+            scDialogFocus(title);
+          }
+          register();
           pill.hidden = true; backgrounded = false;
         }
         function closeModal() {
           clearTimeout(readyTimer);
+          release();
           back.hidden = true; pill.hidden = true; state = "idle"; active = false; backgrounded = false;
           if (prevFocus && prevFocus.focus) try { prevFocus.focus(); } catch (e) {}
         }
         function hideToBackground() {
+          release();
           back.hidden = true; backgrounded = true; pill.hidden = false;
           pill.textContent = "Downloading… " + lastPct + "%";
           try { pill.focus(); } catch (e) {}
@@ -5930,6 +6418,7 @@
         }
 
         btnHide.addEventListener("click", hideToBackground);
+        if (btnX) btnX.addEventListener("click", hideToBackground);
         pill.addEventListener("click", () => { pill.hidden = true; openModal(); reRender(); focusMain(); });
         btnSecondary.addEventListener("click", () => {
           // Cancel / Not now — abort the in-flight download + stop the pending listen, then close.
@@ -5942,19 +6431,7 @@
           // Retry / Try again — re-run the download+listen flow; incoming phases re-render the dialog.
           if (asset.retry) asset.retry();
         });
-        // Focus trap + Esc=Cancel (never during Verifying — can't safely abort a verify).
-        dialog.addEventListener("keydown", (ev) => {
-          if (ev.key === "Escape") {
-            if (state !== "verifying" && !btnSecondary.hidden) { ev.preventDefault(); btnSecondary.click(); }
-            return;
-          }
-          if (ev.key !== "Tab") return;
-          const f = Array.prototype.filter.call(dialog.querySelectorAll("button"), (b) => !b.hidden && !b.disabled);
-          if (!f.length) return;
-          const first = f[0], last = f[f.length - 1];
-          if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
-          else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
-        });
+        // Focus trap + Esc=Cancel (never during Verifying): the shared dialog listener (register()).
 
         // The SAME dialog serves the speech model (stt://phase) and any Bible translation
         // (bible://phase, whose payload carries the translation name + catalog id). Each wrapper
@@ -6214,8 +6691,14 @@
           try { res = await invoke("plan_deck_slides", { deckId: deckId }); } catch (e) { res = null; }
           if (!res || !res.available) { // the linked deck was removed (FR-007) → honest missing state
             strip.hidden = true; empty.hidden = false;
-            el("slides-empty-msg").textContent = "Presentation missing — the linked deck was removed.";
-            el("slides-empty-sub").textContent = "Re-link it from the service plan.";
+            // Deck number 0 is the link an imported plan bundle (FR-139) carries for a
+            // presentation this machine does not hold: it was never here, so it was not removed.
+            el("slides-empty-msg").textContent = deckId === 0
+              ? "Presentation missing — it is not in this library."
+              : "Presentation missing — the linked deck was removed.";
+            el("slides-empty-sub").textContent = deckId === 0
+              ? "Import or create it here, then re-link it from the service plan."
+              : "Re-link it from the service plan.";
             if (status) status.textContent = "Presentation missing.";
             return;
           }
@@ -6602,10 +7085,19 @@
           else if (e.key === "ArrowUp") { e.preventDefault(); active = Math.max(0, active - 1); paint(); }
           else if (e.key === "Enter") { e.preventDefault(); runAt(active); }
           else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
-          // Trap Tab: #cmd-input is the only focusable node in the dialog, so keep it here
-          // (aria-modal requires focus not to escape to the page behind the palette).
-          else if (e.key === "Tab") { e.preventDefault(); }
+          // Trap Tab between the input and the shared × (the dialog's only two focusable nodes):
+          // aria-modal requires focus not to escape to the page behind the palette.
+          else if (e.key === "Tab") { e.preventDefault(); if (paletteX) paletteX.focus(); }
         });
+        // The shared dialog × (17tnw2bm4bd: one header and close across every dialog).
+        const paletteX = document.getElementById("cmd-close");
+        if (paletteX) {
+          paletteX.addEventListener("click", closePalette);
+          paletteX.addEventListener("keydown", (e) => {
+            if (e.key === "Tab") { e.preventDefault(); input.focus(); }
+            else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
+          });
+        }
         palette.addEventListener("click", (e) => { if (e.target === palette) closePalette(); });
         if (shortcuts) shortcuts.addEventListener("click", (e) => { if (e.target === shortcuts) closeShortcuts(); });
         const scClose = document.getElementById("sc-close");
@@ -6761,8 +7253,17 @@
           else if (e.key === "ArrowUp") { e.preventDefault(); active = Math.max(0, active - 1); paint(); }
           else if (e.key === "Enter") { e.preventDefault(); openAt(active); }
           else if (e.key === "Escape") { e.preventDefault(); close(); }
-          else if (e.key === "Tab") { e.preventDefault(); } // trap focus (aria-modal: #gsearch-input is the only tabbable node)
+          // Trap focus between the input and the shared × (aria-modal: the only two tabbable nodes).
+          else if (e.key === "Tab") { e.preventDefault(); if (searchX) searchX.focus(); }
         });
+        const searchX = document.getElementById("gsearch-close");
+        if (searchX) {
+          searchX.addEventListener("click", close);
+          searchX.addEventListener("keydown", (e) => {
+            if (e.key === "Tab") { e.preventDefault(); input.focus(); }
+            else if (e.key === "Escape") { e.preventDefault(); close(); }
+          });
+        }
         modal.addEventListener("click", (e) => { if (e.target === modal) close(); });
 
         window.__gsearch = { open, close, isOpen };
@@ -7596,7 +8097,7 @@
       let pmDrag = null; // active canvas drag: {index, startX, startY, ox, oy, w, h}
       let pmLastSelKey = null; // (slide id):(element index) of the last selection, to announce a change
       // The open media-library modal's state, or null: {back, mode: "insert"|"replace", target,
-      // selected: Set<asset id>, opener, prevFilter, removing: null | {trigger}}.
+      // selected: Set<asset id>, opener, prevFilter, dialog: the scDialog handle}.
       // The library is a MODAL picker (PRESENTATION-MEDIA-LIBRARY-MODAL-spec.md) built on demand by
       // pmOpenMediaModal and removed by pmCloseMediaModal; pmRenderMedia draws into it only while open.
       let pmMediaModal = null;
@@ -7837,13 +8338,158 @@
         if (pmToastTimer) { clearTimeout(pmToastTimer); pmToastTimer = null; }
       }
 
+      // === The console's ONE dialog pattern (scDialog) — COMPONENT-SPECS.md §1.2 ==================
+      // Every modal dialog (confirm, prompt, link picker, media library, download, the Transcripts
+      // consent and regeneration dialogs, account setup) is a `.pm-confirm-back` scrim holding one
+      // `.sc-dlg` card, registered on ONE stack here:
+      //   * the scrim stops 56px above the bottom (`inset: 0 0 56px 0`), so the emergency bar
+      //     (BLACKOUT / CLEAR ALL) stays visible and clickable;
+      //   * `.pm-confirm-back` is the sentinel the global keymap looks for: while one exists, no
+      //     plain live key (B, Esc Esc, Enter, arrows, Space, Backspace, ⌘1–7, ⌘K) reaches Live.
+      //     Only the Ctrl/Cmd+Shift+B and Ctrl/Cmd+Shift+. chords pierce (owner, 2026-11-29);
+      //   * ONE capture listener owns Esc and the Tab trap, for the TOP dialog only, so a confirm
+      //     stacked over the media library closes alone and focus goes back into the library;
+      //   * one header (`.sc-dlg-head`: title + the shared × `.sc-dlg-x`), widths from a fixed set
+      //     (`.sc-dlg-sm` 420, `.sc-dlg-md` 560, `.sc-dlg-lg` 760) and one radius (14px). The
+      //     download dialog keeps its Figma-pinned 360px / 16px card (DLM-007).
+      // A static dialog (the download dialog, the account card) registers an existing element with
+      // scDialogOpen(); a built one comes from scDialog(), which pmConfirm/pmPrompt also use.
+      const scDialogStack = [];
+      function scDialogTop() { return scDialogStack.length ? scDialogStack[scDialogStack.length - 1] : null; }
+      function scDialogFocusables(dlg) {
+        // Visible + enabled, queried live (tiles, search hits and form views come and go).
+        // getClientRects, not offsetParent: offsetParent is null inside a position:fixed dialog.
+        return Array.prototype.filter.call(
+          dlg.querySelectorAll("button, input, textarea, select, [href], [tabindex]"),
+          (n) => !n.disabled && n.tabIndex !== -1 && !n.closest("[hidden]") &&
+            (n.offsetWidth > 0 || n.offsetHeight > 0 || n.getClientRects().length > 0)
+        );
+      }
+      // Focus without scrolling the page sideways (the console can be wider than the window).
+      function scDialogFocus(el) {
+        if (!el || !el.focus) return;
+        try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+      }
+      // Register an open dialog. o: { back, dlg, onEscape?, onKey?, backdrop? }. `back` carries the
+      // `.pm-confirm-back` sentinel exactly as long as it is registered. Returns the handle that
+      // scDialogRelease takes.
+      function scDialogOpen(o) {
+        const h = { back: o.back, dlg: o.dlg, onEscape: o.onEscape || null, onKey: o.onKey || null, onBackdrop: null };
+        h.back.classList.add("pm-confirm-back", "sc-dlg-back");
+        h.back.style.zIndex = String(200 + scDialogStack.length * 2); // each layer above the last
+        if (o.backdrop) {
+          h.onBackdrop = (ev) => { if (ev.target === h.back && scDialogTop() === h) o.backdrop(); };
+          h.back.addEventListener("mousedown", h.onBackdrop);
+        }
+        scDialogStack.push(h);
+        return h;
+      }
+      function scDialogRelease(h) {
+        if (!h) return;
+        const i = scDialogStack.indexOf(h);
+        if (i >= 0) scDialogStack.splice(i, 1);
+        if (h.onBackdrop) h.back.removeEventListener("mousedown", h.onBackdrop);
+        h.back.classList.remove("pm-confirm-back");
+        h.back.style.zIndex = "";
+      }
+      document.addEventListener("keydown", (ev) => {
+        const top = scDialogTop();
+        if (!top) return;
+        // The emergency chords belong to the global keymap (window, capture: it already ran).
+        if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && (ev.code === "KeyB" || ev.code === "Period")) return;
+        if (ev.key === "Escape") {
+          // Swallowed even when this dialog may not be dismissed (the download dialog while it
+          // verifies): a stray Esc never closes the layer below or reaches anything else.
+          ev.preventDefault();
+          ev.stopImmediatePropagation();
+          if (top.onEscape) top.onEscape();
+          return;
+        }
+        if (ev.key === "Tab") {
+          // The console behind the scrim is not inert and holds GO LIVE / Next: Tab stays inside.
+          ev.preventDefault();
+          const els = scDialogFocusables(top.dlg);
+          if (!els.length) return;
+          const i = els.indexOf(document.activeElement);
+          const n = ev.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i < 0 || i >= els.length - 1 ? 0 : i + 1);
+          scDialogFocus(els[n]);
+          return;
+        }
+        if (top.onKey) top.onKey(ev);
+      }, true);
+      // The shared header: the title and the one × button. Returns { head, title, x }.
+      function scDialogHeader(o) {
+        const head = document.createElement("div");
+        head.className = "sc-dlg-head" + (o.headClass ? " " + o.headClass : "");
+        const title = document.createElement(o.titleTag || "h2");
+        title.className = "sc-dlg-title" + (o.titleClass ? " " + o.titleClass : "");
+        if (o.titleId) title.id = o.titleId;
+        title.textContent = o.title || "";
+        head.appendChild(title);
+        let x = null;
+        if (o.close !== false) {
+          x = document.createElement("button");
+          x.type = "button";
+          x.className = "sc-dlg-x" + (o.closeClass ? " " + o.closeClass : "");
+          if (o.closeId) x.id = o.closeId;
+          x.setAttribute("aria-label", o.closeLabel || "Close");
+          x.textContent = "✕";
+          head.appendChild(x);
+        }
+        return { head, title, x };
+      }
+      // Build and open a dialog. opts: { title, titleId, size: "sm"|"md"|"lg", role, className,
+      // backId, backClass, headClass, titleClass, closeId, closeClass, closeLabel, close: false,
+      // onEscape (default: close; null: Esc does nothing), onX, onKey, backdrop (fn, default none),
+      // onClose, stack }. `stack: true` opens over another dialog (a confirm over the media
+      // library); otherwise one is refused while any dialog is up (it would duplicate fixed ids).
+      // The caller appends body and actions to `.dlg` and calls `.close()` (idempotent).
+      function scDialog(opts) {
+        if (!opts.stack && document.querySelector(".pm-confirm-back")) return null;
+        const back = document.createElement("div");
+        back.className = "pm-confirm-back sc-dlg-back" + (opts.backClass ? " " + opts.backClass : "");
+        if (opts.backId) back.id = opts.backId;
+        const dlg = document.createElement("div");
+        dlg.className = "sc-dlg sc-dlg-" + (opts.size || "sm") + (opts.className ? " " + opts.className : "");
+        dlg.setAttribute("role", opts.role || "dialog");
+        dlg.setAttribute("aria-modal", "true");
+        if (opts.titleId) dlg.setAttribute("aria-labelledby", opts.titleId);
+        const hd = scDialogHeader(opts);
+        dlg.appendChild(hd.head);
+        back.appendChild(dlg);
+        document.body.appendChild(back);
+        let closed = false;
+        const api = { back, dlg, head: hd.head, title: hd.title, x: hd.x, handle: null };
+        back._scClose = () => api.close();
+        api.close = () => {
+          if (closed) return;
+          closed = true;
+          scDialogRelease(api.handle);
+          back.remove();
+          if (opts.onClose) opts.onClose();
+        };
+        api.handle = scDialogOpen({
+          back, dlg,
+          onEscape: opts.onEscape === undefined ? api.close : opts.onEscape,
+          onKey: opts.onKey,
+          backdrop: opts.backdrop || null,
+        });
+        if (hd.x) hd.x.onclick = () => (opts.onX || opts.onEscape || api.close)();
+        return api;
+      }
+      window.scDialog = scDialog;
+      window.scDialogOpen = scDialogOpen;
+      window.scDialogRelease = scDialogRelease;
+      window.scDialogHeader = scDialogHeader;
+      window.scDialogFocus = scDialogFocus;
+
       // Where focus goes back when a dialog closes. The control that opened it can be rebuilt while
       // the dialog is up (the console re-renders the plan, screens and theme lists from the 1s poll),
       // leaving the original element detached, so focus() on it would drop to <body> (WCAG 2.4.3).
       // Remember how to find its equivalent: its own id, or its accessible name / text inside the
       // nearest row that carries a stable data-* key, and look that up again on close.
       function pmFocusReturn(prev) {
-        if (!prev || !prev.focus) return () => {};
+        if (!prev || !prev.focus) return () => false;
         const id = prev.id;
         const name = prev.getAttribute && prev.getAttribute("aria-label");
         const text = prev.textContent;
@@ -7864,30 +8510,48 @@
               target = Array.prototype.filter.call(newRow.querySelectorAll("button"), (b) => b.textContent === text)[0] || null;
             }
           }
-          if (target && target.focus) target.focus();
+          if (target && target.focus && !target.closest("[hidden]")) { target.focus(); return true; }
+          return false;
         };
       }
 
       // A modal confirm dialog (role=alertdialog) for a destructive action: Cancel-focused,
       // Esc cancels, focus is trapped inside, and the backdrop click cancels (C-001/C-002/C-009).
+      // Built on scDialog. `opts.stack` opens it OVER another dialog (the media library's
+      // remove step): Esc and the backdrop then close only this confirm, and focus returns into
+      // the dialog below. Optional: cancelLabel, cancelId, okId, onCancel, fallbackFocus (where
+      // focus goes when the control that opened it is gone).
       function pmConfirm(opts) {
-        // One modal at a time: never stack confirms (would duplicate the fixed ids + double-trap).
-        if (document.querySelector(".pm-confirm-back")) return;
+        // One modal at a time unless explicitly stacked (would duplicate the fixed ids).
+        if (!opts.stack && document.querySelector(".pm-confirm-back")) return;
+        if (document.getElementById("pm-confirm-title")) return; // never two confirms
         const restoreFocus = pmFocusReturn(document.activeElement);
-        const back = document.createElement("div");
-        back.className = "pm-confirm-back";
-        const dlg = document.createElement("div");
-        dlg.className = "pm-confirm";
-        dlg.setAttribute("role", "alertdialog");
-        dlg.setAttribute("aria-modal", "true");
         const titleId = "pm-confirm-title";
         const bodyId = "pm-confirm-body";
-        dlg.setAttribute("aria-labelledby", titleId);
-        const h = document.createElement("h2");
-        h.className = "pm-confirm-title";
-        h.id = titleId;
-        h.textContent = opts.title || "Are you sure?";
-        dlg.appendChild(h);
+        let api = null;
+        const close = () => {
+          if (!api) return;
+          const a = api;
+          api = null;
+          a.close();
+          if (!restoreFocus() && opts.fallbackFocus && opts.fallbackFocus.isConnected) opts.fallbackFocus.focus();
+        };
+        const cancelNow = () => { close(); if (opts.onCancel) opts.onCancel(); };
+        api = scDialog({
+          stack: !!opts.stack,
+          title: opts.title || "Are you sure?",
+          titleId: titleId,
+          titleClass: "pm-confirm-title",
+          size: "sm",
+          role: "alertdialog",
+          className: "pm-confirm",
+          closeLabel: "Cancel",
+          onEscape: cancelNow,
+          backdrop: cancelNow,
+        });
+        if (!api) return;
+        const dlg = api.dlg;
+        if (opts.dlgId) dlg.id = opts.dlgId;
         const p = document.createElement("p");
         p.className = "pm-confirm-body";
         p.id = bodyId;
@@ -7910,37 +8574,18 @@
         const cancel = document.createElement("button");
         cancel.type = "button";
         cancel.className = "pm-btn-ghost";
-        cancel.textContent = "Cancel";
+        cancel.textContent = opts.cancelLabel || "Cancel";
+        if (opts.cancelId) cancel.id = opts.cancelId;
         const ok = document.createElement("button");
         ok.type = "button";
         ok.className = "pm-btn-danger";
         ok.textContent = opts.confirmLabel || "Delete";
+        if (opts.okId) ok.id = opts.okId;
         row.appendChild(cancel);
         row.appendChild(ok);
         dlg.appendChild(row);
-        back.appendChild(dlg);
-        document.body.appendChild(back);
-
-        const close = () => {
-          document.removeEventListener("keydown", onKey, true);
-          back.remove();
-          restoreFocus();
-        };
-        cancel.onclick = close;
+        cancel.onclick = cancelNow;
         ok.onclick = () => { close(); if (opts.onConfirm) opts.onConfirm(); };
-        back.onmousedown = (ev) => { if (ev.target === back) close(); };
-        // Focus trap + Esc: keep Tab within [cancel, ok]; Esc cancels (WCAG modal semantics).
-        const onKey = (ev) => {
-          if (ev.key === "Escape") { ev.preventDefault(); close(); return; }
-          if (ev.key === "Tab") {
-            const els = [cancel, ok];
-            const i = els.indexOf(document.activeElement);
-            ev.preventDefault();
-            const next = ev.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i >= els.length - 1 ? 0 : i + 1);
-            els[next].focus();
-          }
-        };
-        document.addEventListener("keydown", onKey, true);
         cancel.focus(); // Cancel-focused: the safe default for a destructive confirm.
       }
 
@@ -7995,10 +8640,26 @@
       function pmPrompt(opts) {
         if (document.querySelector(".pm-confirm-back")) return;
         const restoreFocus = pmFocusReturn(document.activeElement);
-        const back = document.createElement("div"); back.className = "pm-confirm-back";
-        const dlg = document.createElement("div"); dlg.className = "pm-confirm"; dlg.setAttribute("role", "dialog"); dlg.setAttribute("aria-modal", "true");
-        dlg.setAttribute("aria-labelledby", "pm-prompt-title");
-        const h = document.createElement("h2"); h.className = "pm-confirm-title"; h.id = "pm-prompt-title"; h.textContent = opts.title || "Name"; dlg.appendChild(h);
+        // Built on scDialog (the shared header, ×, scrim, stack, Esc and Tab trap). A stray click
+        // on the backdrop closes a NAME prompt harmlessly; it must not throw away a dialog the
+        // operator has typed into at length (a 60-line run sheet pasted into the import dialog is
+        // gone with no undo), so a prompt with a body ignores it.
+        let api = null;
+        const close = () => { if (!api) return; const a = api; api = null; a.close(); restoreFocus(); };
+        let submit = () => {};
+        api = scDialog({
+          title: opts.title || "Name",
+          titleId: "pm-prompt-title",
+          titleClass: "pm-confirm-title",
+          size: opts.size || "sm",
+          className: "pm-confirm",
+          closeLabel: "Cancel",
+          onEscape: close,
+          backdrop: opts.body ? null : close,
+          onKey: (ev) => { if (ev.key === "Enter" && document.activeElement === input) { ev.preventDefault(); submit(); } },
+        });
+        if (!api) return;
+        const dlg = api.dlg;
         let describedBy = "";
         if (opts.describe) {
           const d = document.createElement("p"); d.className = "pm-confirm-body"; d.id = "pm-prompt-describe"; d.textContent = opts.describe;
@@ -8030,8 +8691,6 @@
         const cancel = document.createElement("button"); cancel.type = "button"; cancel.className = "pm-btn-ghost"; cancel.textContent = "Cancel";
         const ok = document.createElement("button"); ok.type = "button"; ok.className = "pm-btn-primary"; ok.textContent = opts.confirmLabel || "OK";
         row.appendChild(cancel); row.appendChild(ok); dlg.appendChild(row);
-        back.appendChild(dlg); document.body.appendChild(back);
-        const close = () => { document.removeEventListener("keydown", onKey, true); back.remove(); restoreFocus(); };
         // The field a refusal BLAMES has to be the field that is wrong. `validate` may return a
         // plain string (the name is at fault) or `{ message, field }` naming another control —
         // the import dialog's run-sheet textarea, whose problems were previously reported under
@@ -8044,7 +8703,7 @@
           invalidField.removeAttribute("aria-describedby");
           invalidField = null;
         };
-        const submit = () => {
+        submit = () => {
           const v = input.value;
           if (opts.validate) {
             const why = opts.validate(v);
@@ -8064,20 +8723,7 @@
           }
           close(); if (opts.onConfirm) opts.onConfirm(v);
         };
-        cancel.onclick = close; ok.onclick = submit;
-        // A stray click on the backdrop closes a NAME prompt harmlessly. It must not throw away
-        // a dialog the operator has typed into at length — a 60-line run sheet pasted into the
-        // import dialog is gone with no undo and no confirmation.
-        back.onmousedown = (ev) => { if (ev.target === back && !opts.body) close(); };
-        const focusables = () => Array.prototype.slice.call(
-          dlg.querySelectorAll("input, textarea, select, button, [href], [tabindex]:not([tabindex='-1'])")
-        ).filter((e) => !e.disabled && !e.hidden && e.getClientRects().length > 0);
-        const onKey = (ev) => {
-          if (ev.key === "Escape") { ev.preventDefault(); close(); }
-          else if (ev.key === "Enter" && document.activeElement === input) { ev.preventDefault(); submit(); }
-          else if (ev.key === "Tab") { const els = focusables(); if (!els.length) return; const i = els.indexOf(document.activeElement); ev.preventDefault(); const n = ev.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i >= els.length - 1 ? 0 : i + 1); els[n].focus(); }
-        };
-        document.addEventListener("keydown", onKey, true);
+        cancel.onclick = close; ok.onclick = () => submit();
         input.focus(); input.select();
       }
 
@@ -8649,18 +9295,29 @@
         if (document.querySelector(".pm-confirm-back")) return; // one modal at a time
         const isScripture = item.kind === "scripture";
         const prevFocus = document.activeElement;
-        const back = document.createElement("div");
-        back.className = "pm-confirm-back";
-        const dlg = document.createElement("div");
-        dlg.className = "pm-confirm pm-link";
-        dlg.setAttribute("role", "dialog");
-        dlg.setAttribute("aria-modal", "true");
-        dlg.setAttribute("aria-labelledby", "pm-link-title");
-        const h = document.createElement("h2");
-        h.className = "pm-confirm-title";
-        h.id = "pm-link-title";
-        h.textContent = isScripture ? "Link a scripture" : "Link a presentation";
-        dlg.appendChild(h);
+        // The shared dialog (scDialog): header + ×, scrim, Esc and the Tab trap. The background
+        // console (GO LIVE / Next) is NOT inert, so the trap keeps Tab inside — otherwise Enter
+        // could fire a live control from behind the backdrop (a live-cueing-invariant breach).
+        let api = null;
+        const close = () => {
+          if (!api) return;
+          const a = api;
+          api = null;
+          a.close();
+          if (prevFocus && prevFocus.focus) prevFocus.focus();
+        };
+        api = scDialog({
+          title: isScripture ? "Link a scripture" : "Link a presentation",
+          titleId: "pm-link-title",
+          titleClass: "pm-confirm-title",
+          size: "md",
+          className: "pm-confirm pm-link",
+          closeLabel: "Cancel",
+          onEscape: close,
+          backdrop: close,
+        });
+        if (!api) return;
+        const dlg = api.dlg;
         const sub = document.createElement("p");
         sub.className = "pm-confirm-body";
         // Context-neutral copy: this modal opens from BOTH the console (where selecting a row
@@ -8686,14 +9343,6 @@
         cancel.textContent = "Cancel";
         actions.appendChild(cancel);
         dlg.appendChild(actions);
-        back.appendChild(dlg);
-        document.body.appendChild(back);
-
-        const close = () => {
-          document.removeEventListener("keydown", onKey, true);
-          back.remove();
-          if (prevFocus && prevFocus.focus) prevFocus.focus();
-        };
         // Disable every control while a command is in flight (aria-busy so AT knows the dialog is
         // working) — prevents a double-submit and the close-before-resolve race.
         const setBusy = (on) => {
@@ -8749,36 +9398,6 @@
             });
         };
         cancel.onclick = close;
-        back.onmousedown = (ev) => {
-          if (ev.target === back) close();
-        };
-        // Focus trap + Esc (WCAG 2.4.3 / 2.1.1): the background console (which holds live-control
-        // buttons like Go Live / Next) is NOT inert, so Tab MUST be contained within the dialog —
-        // otherwise focus could land on a live-control button behind the backdrop and Enter would
-        // fire it (a live-cueing-invariant breach). The focusable set changes as search hits / deck
-        // rows appear, so it is queried live on each Tab rather than captured once.
-        const onKey = (ev) => {
-          if (ev.key === "Escape") {
-            ev.preventDefault();
-            close();
-            return;
-          }
-          if (ev.key === "Tab") {
-            // Visible + enabled focusables, queried live. Use getClientRects/offset size (not
-            // offsetParent, which is null for a position:fixed dialog) so the trap works in the
-            // real WKWebView shell where the modal is fixed-positioned.
-            const els = Array.prototype.filter.call(
-              dlg.querySelectorAll("button, input, select, [tabindex]"),
-              (n) => !n.disabled && n.tabIndex !== -1 && (n.offsetWidth > 0 || n.offsetHeight > 0 || n.getClientRects().length > 0)
-            );
-            ev.preventDefault();
-            if (!els.length) return;
-            const i = els.indexOf(document.activeElement);
-            const next = ev.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i >= els.length - 1 ? 0 : i + 1);
-            els[next].focus();
-          }
-        };
-        document.addEventListener("keydown", onKey, true);
         // An already-linked item can be unlinked (clears the reference; the deck/passage is untouched).
         if (item.link) {
           const unlink = document.createElement("button");
@@ -9931,10 +10550,9 @@
           mk("plan-empty-duplicate", "Duplicate previous…", null, "plan-empty-no-library");
           mk("plan-empty-import", "Import a run sheet…", lifecycle ? () => planImportPlan(planLastView) : null, "plan-empty-later");
           // FR-139's portable bundle is a DIFFERENT thing from the run-sheet import above: it
-          // carries items AND their media references. No such format exists in any layer, and
-          // letting the run-sheet import stand in for it would ship an "Import" that silently
-          // drops every operator's media.
-          mk("plan-empty-bundle", "Import a plan bundle…", null, "plan-empty-no-bundle");
+          // carries the whole plan (lyrics, links, owners, durations) from another SelahCue,
+          // with a preview before anything changes (planImportBundle).
+          mk("plan-empty-bundle", "Import a plan bundle…", lifecycle ? () => planImportBundle(planLastView) : null, "plan-empty-later");
           empty.appendChild(acts);
 
           const reason = (id, text) => {
@@ -9947,7 +10565,6 @@
           if (!lifecycle) reason("plan-empty-later", PLAN_NO_LIFECYCLE_REASON);
           else if (!templates) reason("plan-empty-no-templates", "This host reported no usable starter templates.");
           reason("plan-empty-no-library", "Duplicating a past service needs a saved-plan library. This build keeps one plan at a time.");
-          reason("plan-empty-no-bundle", "A plan bundle carries items and their media together. That file format doesn't exist yet — paste a run sheet instead.");
           list.appendChild(empty);
           planClearInspector(view);
           return;
@@ -10525,6 +11142,161 @@
         });
       }
 
+      // --- plan bundles (FR-139) ---------------------------------------------------------------
+      //
+      // A plan BUNDLE is the whole plan as one file (lyrics, scripture links, owners, durations,
+      // presentation links by identity) for another SelahCue to import. The host does the
+      // export read and the whole-or-nothing install; the operator shell does the file dialogs,
+      // the safe read and the deck binding. Import is two steps: the shell parks a validated
+      // preview, this dialog shows it, and only the operator's Import installs it. Cancelling
+      // changes nothing (the parked preview is simply replaced by the next one).
+      //
+      // Wording rules (86ak196cr review, owner decision 2026-11-29): presentations are NOT part
+      // of the bundle and the preview says so; a presentation this library lacks is "not in this
+      // library", never "deleted"; media files are not carried and are listed by name.
+      const PLAN_BUNDLE_PREVIEW_ROWS = 8;
+      function planBundleKindLabel(tag) {
+        const k = PLAN_ADD_KINDS.find((x) => x[0] === tag);
+        return k ? k[1] : tag;
+      }
+      function planBundleErrorDetail(e) {
+        return e && e.message ? e.message : typeof e === "string" ? e : "";
+      }
+      function planExportBundle(view) {
+        if (!planLifecycleAvailable(view) || !planCanEdit(view)) return;
+        if (planLifecycleBusy) {
+          planNotice("status", "Still finishing the last change. Try again in a moment.");
+          return;
+        }
+        planLifecycleBusy = true;
+        invoke("export_plan_bundle")
+          .then((r) => {
+            if (!r || r.outcome !== "saved") return; // the operator cancelled the save dialog
+            planNotice(
+              "status",
+              "Exported " + r.items + (r.items === 1 ? " item" : " items") +
+                " to a plan bundle. Presentations and media files are not part of the bundle."
+            );
+          })
+          .catch((e) => {
+            console.error(e);
+            const detail = planBundleErrorDetail(e);
+            planNotice("alert", "Couldn't export the plan" + (detail ? " — " + detail : "") + ".");
+          })
+          .finally(() => { planLifecycleBusy = false; });
+      }
+      // A bounded list of lines under a heading, for the preview dialog.
+      function planBundleList(extra, id, heading, lines) {
+        if (!lines.length) return;
+        const h = document.createElement("p");
+        h.className = "pm-insp-lbl";
+        h.textContent = heading;
+        extra.appendChild(h);
+        const ul = document.createElement("ul");
+        ul.id = id;
+        ul.className = "plan-bundle-list";
+        lines.slice(0, PLAN_BUNDLE_PREVIEW_ROWS).forEach((t) => {
+          const li = document.createElement("li");
+          li.textContent = t;
+          ul.appendChild(li);
+        });
+        if (lines.length > PLAN_BUNDLE_PREVIEW_ROWS) {
+          const li = document.createElement("li");
+          li.textContent = "and " + (lines.length - PLAN_BUNDLE_PREVIEW_ROWS) + " more";
+          ul.appendChild(li);
+        }
+        extra.appendChild(ul);
+      }
+      async function planImportBundle(view) {
+        if (!planLifecycleAvailable(view) || !planCanEdit(view)) return;
+        let r = null;
+        try {
+          r = await invoke("preview_plan_bundle");
+        } catch (e) {
+          console.error(e);
+          const detail = planBundleErrorDetail(e);
+          planNotice("alert", "Couldn't open that plan bundle" + (detail ? " — " + detail : "") + ". Nothing was changed.");
+          return;
+        }
+        if (!r || r.outcome === "cancelled") return;
+        if (r.outcome !== "ready" || !r.preview) {
+          planNotice("alert", "Couldn't import that plan bundle — " + (r.reason || "it could not be read") + ". Nothing was changed.");
+          return;
+        }
+        const p = r.preview;
+        const kinds = (p.kinds || []).map((k) => k[1] + " " + planBundleKindLabel(k[0]).toLowerCase()).join(", ");
+        const current = planLastView || view;
+        const replaces = current && current.items && current.items.length
+          ? " It replaces the plan open now, “" + current.plan_name + "” (" + current.items.length +
+            (current.items.length === 1 ? " item" : " items") + "); Undo brings it back."
+          : "";
+        const decks = p.decks || [];
+        const matched = decks.filter((d) => d.in_library);
+        const missing = decks.filter((d) => !d.in_library);
+        const media = p.media_not_carried || [];
+        pmPrompt({
+          title: "Import a plan bundle",
+          describe:
+            "Creates a service of " + p.item_count + (p.item_count === 1 ? " item" : " items") +
+            (kinds ? " (" + kinds + ")" : "") + "." + replaces +
+            " Presentations are not part of the bundle.",
+          warning: planLiveItemTitle(current)
+            ? "“" + planLiveItemTitle(current) + "” is LIVE. The import replaces the run sheet you are editing; the audience output is unaffected."
+            : "",
+          label: "Service name",
+          value: p.name,
+          confirmLabel: "Import",
+          body: (extra) => {
+            planBundleList(
+              extra,
+              "plan-bundle-decks-missing",
+              missing.length + (missing.length === 1 ? " presentation is" : " presentations are") +
+                " not in this library (they import as “Presentation missing”):",
+              missing.map((d) => "Item " + d.item + ", “" + d.title + "”: " + (d.label ? "“" + d.label + "”" : "an unnamed presentation"))
+            );
+            planBundleList(
+              extra,
+              "plan-bundle-decks-linked",
+              matched.length + (matched.length === 1 ? " presentation links" : " presentations link") + " to this library:",
+              matched.map((d) => "Item " + d.item + ", “" + d.title + "” → “" + (d.label || "presentation") + "”")
+            );
+            planBundleList(
+              extra,
+              "plan-bundle-media",
+              media.length + (media.length === 1 ? " media file is" : " media files are") +
+                " not carried by the bundle (the items import unlinked; relink them here):",
+              media.map((m) => "Item " + m.item + ", “" + m.title + "”" + (m.name ? ": " + m.name : ""))
+            );
+            if (p.themed_items) {
+              const t = document.createElement("p");
+              t.className = "plan-import-kinds";
+              t.id = "plan-bundle-themes";
+              // The host DROPS an override naming a theme it does not hold (86ak0qn15 review):
+              // the item uses the default and the setting is gone, so "falls back" (which
+              // suggests it comes back once the theme is installed) would be untrue.
+              t.textContent = p.themed_items + (p.themed_items === 1 ? " item names" : " items name") +
+                " its own theme. A theme that isn't in this library is not kept: those items use the default theme.";
+              extra.appendChild(t);
+            }
+          },
+          validate: planNameProblem,
+          onConfirm: (name) => {
+            planLifecycleRun("import that plan bundle", true, () =>
+              invoke("confirm_plan_bundle", { token: r.token, name: name.trim() })
+            ).then((ok) => {
+              if (ok)
+                planNotice(
+                  "status",
+                  "Imported " + p.item_count + (p.item_count === 1 ? " item" : " items") +
+                    (missing.length ? ". " + missing.length + " presentation link" + (missing.length === 1 ? " needs" : "s need") + " relinking" : "") +
+                    (media.length ? ". " + media.length + " media item" + (media.length === 1 ? " needs" : "s need") + " relinking" : "") +
+                    "."
+                );
+            });
+          },
+        });
+      }
+
       // A control that cannot work yet: present, disabled, and pointing at the REASON. Never
       // hidden (an operator looking for Publish must be able to find it and learn when it
       // arrives) and never wired to a no-op (a control that looks live and silently does nothing
@@ -10717,9 +11489,26 @@
             dup.textContent = "⧉ Duplicate this service";
             dup.onclick = () => planDuplicatePlan(planLastView);
             box.appendChild(dup);
+            // The plan bundle (FR-139): move this service to another SelahCue, or bring one in.
+            const exp = document.createElement("button");
+            exp.type = "button";
+            exp.className = "pm-btn-ghost plan-sum-btn";
+            exp.id = "plan-sum-export";
+            exp.textContent = "⇪ Export plan…";
+            exp.onclick = () => planExportBundle(planLastView);
+            box.appendChild(exp);
+            const imp = document.createElement("button");
+            imp.type = "button";
+            imp.className = "pm-btn-ghost plan-sum-btn";
+            imp.id = "plan-sum-import-bundle";
+            imp.textContent = "⇩ Import plan bundle…";
+            imp.onclick = () => planImportBundle(planLastView);
+            box.appendChild(imp);
           } else {
             box.appendChild(planDisabledAction("plan-sum-publish", "↑ Publish to team", "plan-sum-later"));
             box.appendChild(planDisabledAction("plan-sum-duplicate", "⧉ Duplicate this service", "plan-sum-later"));
+            box.appendChild(planDisabledAction("plan-sum-export", "⇪ Export plan…", "plan-sum-later"));
+            box.appendChild(planDisabledAction("plan-sum-import-bundle", "⇩ Import plan bundle…", "plan-sum-later"));
             box.appendChild(planReasonNote("plan-sum-later", PLAN_NO_LIFECYCLE_REASON));
           }
         }
@@ -10805,9 +11594,18 @@
           w.textContent = link.label ? "⚠ “" + link.label + "” is missing" : "⚠ presentation missing";
           const m = document.createElement("div");
           m.className = "plan-deck-card-meta";
-          m.textContent = link.label
-            ? "“" + link.label + "” was deleted from the library. Relink a deck or remove this item."
-            : "The linked deck was deleted from the library — relink it.";
+          // Deck number 0 is a link imported from a plan bundle (FR-139) whose presentation
+          // this machine does not hold. It was never in this library, so "deleted" would be
+          // false (86ak196cr review).
+          if (link.id === 0) {
+            m.textContent = link.label
+              ? "“" + link.label + "” is not in this library. Presentations are not part of a plan bundle: import or create it here, then relink it."
+              : "This presentation is not in this library. Relink a deck or remove this item.";
+          } else {
+            m.textContent = link.label
+              ? "“" + link.label + "” was deleted from the library. Relink a deck or remove this item."
+              : "The linked deck was deleted from the library — relink it.";
+          }
           card.appendChild(w);
           card.appendChild(m);
           return card;
@@ -12211,13 +13009,12 @@
       // ---- Media library MODAL (PRESENTATION-MEDIA-LIBRARY-MODAL-spec.md) ---------------------------
       // A picker in the style of Google's "Open" dialog: choose, then confirm. Opened from the toolbar
       // Image button, the Inspector header's "Media library…", or Inspector → Replace… (replace mode).
-      // A DOM overlay, not <dialog> (WKWebView-safe — the same pattern as pmPrompt/openLinkModal).
-      //
-      // It carries the `.pm-confirm-back` sentinel class so every global key guard (undo/redo, ⌘1–7,
-      // plan shortcuts) keeps ignoring keystrokes while it is open, but its CSS overrides the scrim to
-      // stop 56px above the bottom so BLACKOUT / Clear stay reachable mid-service (the `.dl-modal-back`
-      // rule). It never intercepts the emergency chords. The same sentinel is why the remove
-      // confirmation is INLINE: pmConfirm refuses to open over any other `.pm-confirm-back`.
+      // A DOM overlay, not <dialog> (WKWebView-safe), built on the shared scDialog: the
+      // `.pm-confirm-back` sentinel (every global key guard ignores keystrokes while it is open), the
+      // scrim that stops 56px above the bottom (BLACKOUT / Clear stay reachable mid-service), the
+      // shared header and ×, and the one Esc / Tab-trap listener. It never intercepts the emergency
+      // chords. Remove asks in a pmConfirm STACKED over it (17tnw2bm4bd): Esc closes only that
+      // confirm, and focus goes back into the library.
       const PM_MEDIA_MAX_INSERT = 24; // matches the host's MAX_INSERT_BATCH
 
       function pmOpenMediaModal(opts) {
@@ -12226,19 +13023,19 @@
         const mode = opts && opts.mode === "replace" ? "replace" : "insert";
         const st = {
           back: null,
+          dialog: null,
           mode: mode,
           target: opts && opts.target != null ? opts.target : null,
           selected: new Set(),
           opener: document.activeElement,
           prevFilter: pmMediaFilter,
-          removing: null,
         };
         pmMediaFilter = mode === "replace" ? "image" : "all"; // replace can only take an image
         pmMediaQuery = "";
-        st.back = pmBuildMediaModal(st);
-        document.body.appendChild(st.back);
+        st.dialog = pmBuildMediaModal(st);
+        if (!st.dialog) return;
+        st.back = st.dialog.back;
         pmMediaModal = st;
-        document.addEventListener("keydown", pmMediaKey, true);
         if (pmDv) pmRenderMedia(pmDv);
         const q = pmEl("pm-media-q");
         if (q) q.focus();
@@ -12247,38 +13044,15 @@
       function pmCloseMediaModal() {
         const st = pmMediaModal;
         if (!st) return;
-        document.removeEventListener("keydown", pmMediaKey, true);
+        // A remove confirm stacked over the library goes with it (it asks about a tile in it).
+        const over = document.getElementById("pm-media-confirm");
+        if (over) { const b = over.closest(".sc-dlg-back"); if (b && b._scClose) b._scClose(); }
         if (pmMediaIO) { pmMediaIO.disconnect(); pmMediaIO = null; }
-        st.back.remove();
+        st.dialog.close();
         pmMediaModal = null;
         pmMediaFilter = st.prevFilter;
         pmMediaQuery = "";
         if (st.opener && st.opener.focus && document.contains(st.opener)) st.opener.focus();
-      }
-
-      // Esc and the Tab trap, at the document in the capture phase: the background console holds
-      // live-control buttons (Go Live / Next) and is not inert, so Tab MUST stay inside the dialog or
-      // Enter could fire one from behind the scrim. Esc backs out one layer: the inline remove bar
-      // first, then the modal. The focusable set is queried live (tiles and the remove bar come and go).
-      function pmMediaKey(ev) {
-        const st = pmMediaModal;
-        if (!st) return;
-        if (ev.key === "Escape") {
-          ev.preventDefault();
-          ev.stopPropagation();
-          if (st.removing) pmMediaCancelRemove(); else pmCloseMediaModal();
-          return;
-        }
-        if (ev.key === "Tab") {
-          const els = Array.prototype.filter.call(
-            st.back.querySelectorAll("button, input, select, [tabindex]"),
-            (n) => !n.disabled && n.tabIndex !== -1 && (n.offsetWidth > 0 || n.offsetHeight > 0 || n.getClientRects().length > 0)
-          );
-          ev.preventDefault();
-          if (!els.length) return;
-          const i = els.indexOf(document.activeElement);
-          els[ev.shiftKey ? (i <= 0 ? els.length - 1 : i - 1) : (i >= els.length - 1 ? 0 : i + 1)].focus();
-        }
       }
 
       function pmBuildMediaModal(st) {
@@ -12289,23 +13063,24 @@
           if (text != null) e.textContent = text;
           return e;
         };
-        const back = mk("div", "pm-confirm-back pm-media-back");
-        back.id = "pm-media-back";
-        back.onmousedown = (ev) => { if (ev.target === back) pmCloseMediaModal(); };
-        const dlg = mk("div", "pm-media-modal");
-        dlg.setAttribute("role", "dialog");
-        dlg.setAttribute("aria-modal", "true");
-        dlg.setAttribute("aria-labelledby", "pm-media-title");
-
-        const head = mk("div", "pm-media-mhead");
-        const title = mk("h2", "pm-media-title", replace ? "Replace image" : "Media library");
-        title.id = "pm-media-title";
-        const x = mk("button", "pm-media-x", "✕");
-        x.type = "button";
-        x.id = "pm-media-close";
-        x.setAttribute("aria-label", "Close media library");
-        x.onclick = pmCloseMediaModal;
-        head.append(title, x);
+        // The shared dialog: scrim + sentinel, header (title + the shared ×), Esc and Tab trap.
+        const api = scDialog({
+          title: replace ? "Replace image" : "Media library",
+          titleId: "pm-media-title",
+          titleClass: "pm-media-title",
+          headClass: "pm-media-mhead",
+          size: "lg",
+          className: "pm-media-modal",
+          backId: "pm-media-back",
+          backClass: "pm-media-back",
+          closeId: "pm-media-close",
+          closeClass: "pm-media-x",
+          closeLabel: "Close media library",
+          onEscape: pmCloseMediaModal,
+          backdrop: pmCloseMediaModal,
+        });
+        if (!api) return null;
+        const dlg = api.dlg;
 
         const tools = mk("div", "pm-media-tools");
         const search = mk("div", "pm-media-search");
@@ -12357,11 +13132,6 @@
         audio.setAttribute("role", "list");
         audio.setAttribute("aria-label", "Audio tracks");
 
-        const confirm = mk("div", "pm-media-confirm");
-        confirm.id = "pm-media-confirm";
-        confirm.setAttribute("role", "alert");
-        confirm.hidden = true;
-
         const foot = mk("div", "pm-media-mfoot");
         const info = mk("div", "pm-media-info");
         const total = mk("span", null, "— of media");
@@ -12383,12 +13153,11 @@
         ok.onclick = () => pmMediaCommit(null);
         foot.append(info, sel, cancel, ok);
 
-        const kids = [head, tools];
+        const kids = [tools];
         if (replace) kids.push(mk("div", "pm-replace-hint", "Pick the image that replaces the selected element."));
-        kids.push(note, grid, audioH, audio, confirm, foot);
+        kids.push(note, grid, audioH, audio, foot);
         dlg.append.apply(dlg, kids);
-        back.appendChild(dlg);
-        return back;
+        return api;
       }
 
       // Selection state → every tile's class / aria-pressed / check mark, plus the footer. Done in
@@ -12473,76 +13242,35 @@
         }
       }
 
-      // Inline remove confirmation (the shared pmConfirm cannot open over this modal).
+      // Remove asks in the shared confirm, STACKED over the library (17tnw2bm4bd; it used to be an
+      // inline bar because pmConfirm could not open over another dialog). Keep is focused (the safe
+      // default); Esc, Keep or the backdrop close only the confirm, and focus returns to the tile's
+      // remove button (or the search field if the tile is gone). After Remove, focus goes to the
+      // search field: the confirming control is gone, and focus must not fall behind the scrim.
       function pmMediaStartRemove(a, trigger) {
         const st = pmMediaModal;
-        const bar = pmEl("pm-media-confirm");
-        if (!st || !bar) return;
-        st.removing = { trigger: trigger };
+        if (!st) return;
         // What happens to the stored file depends on whether OTHER saved decks still show it, not just
         // the open deck's `uses` — `pmRemoveMediaWords` says which, from the counts the view carries.
         const c = pmRemoveMediaWords(a);
-        // Un-hide FIRST, then fill: a role="alert" region must be on the a11y tree when its content
-        // changes to be announced reliably (same order as `pmShowError`).
-        bar.hidden = false;
-        bar.textContent = "";
-        const msg = document.createElement("p");
-        msg.className = "pm-media-confirm-msg";
-        msg.id = "pm-media-confirm-msg";
-        const strong = document.createElement("strong");
-        strong.textContent = "Remove " + a.name + "? ";
-        msg.appendChild(strong);
-        msg.appendChild(document.createTextNode(c.body));
-        bar.appendChild(msg);
-        let describedBy = "pm-media-confirm-msg";
-        if (c.warning) {
-          const w = document.createElement("p");
-          w.className = "pm-media-confirm-warn";
-          w.id = "pm-media-confirm-warn";
-          w.textContent = c.warning;
-          bar.appendChild(w);
-          describedBy += " pm-media-confirm-warn";
-        }
-        const row = document.createElement("div");
-        row.className = "pm-media-confirm-actions";
-        const keep = document.createElement("button");
-        keep.type = "button";
-        keep.className = "pm-btn-ghost";
-        keep.id = "pm-media-keep";
-        keep.textContent = "Keep";
-        // Focus lands on Keep (the safe default), so what is being asked rides on the button's
-        // description: the bar's own text is what a screen reader reads next to "Keep".
-        keep.setAttribute("aria-describedby", describedBy);
-        keep.onclick = pmMediaCancelRemove;
-        const rm = document.createElement("button");
-        rm.type = "button";
-        rm.className = "pm-btn-danger";
-        rm.id = "pm-media-remove";
-        rm.textContent = "Remove";
-        rm.onclick = () => {
-          const id = a.id;
-          pmMediaClearRemove();
-          pmRemoveMedia(id);
-          const q = pmEl("pm-media-q");
-          if (q) q.focus();
-        };
-        row.append(keep, rm);
-        bar.appendChild(row);
-        keep.focus(); // the safe default
-      }
-      function pmMediaClearRemove() {
-        const st = pmMediaModal;
-        if (st) st.removing = null;
-        const bar = pmEl("pm-media-confirm");
-        if (bar) { bar.hidden = true; bar.textContent = ""; }
-      }
-      function pmMediaCancelRemove() {
-        const st = pmMediaModal;
-        const trigger = st && st.removing ? st.removing.trigger : null;
-        pmMediaClearRemove();
-        const q = pmEl("pm-media-q");
-        if (trigger && document.contains(trigger) && trigger.focus) trigger.focus();
-        else if (q) q.focus();
+        if (trigger && trigger.focus) trigger.focus(); // the control focus returns to
+        pmConfirm({
+          stack: true,
+          dlgId: "pm-media-confirm",
+          title: "Remove " + a.name + "?",
+          body: c.body,
+          warning: c.warning,
+          cancelLabel: "Keep",
+          cancelId: "pm-media-keep",
+          confirmLabel: "Remove",
+          okId: "pm-media-remove",
+          fallbackFocus: pmEl("pm-media-q"),
+          onConfirm: () => {
+            pmRemoveMedia(a.id);
+            const q = pmEl("pm-media-q");
+            if (q) q.focus();
+          },
+        });
       }
 
       // The words of the remove-media bar for asset `a` (a DeckView `media.assets` row): `{body,
@@ -12665,7 +13393,7 @@
           const meta = document.createElement("div");
           meta.className = "pm-asset-meta";
           meta.textContent = a.missing ? "File moved" : a.kind.toUpperCase() + (a.size_label ? " · " + a.size_label : "");
-          // Remove-from-library → the inline confirmation bar, which warns when the asset is still
+          // Remove-from-library → the stacked remove confirm, which warns when the asset is still
           // used on k slides (C-002): removing it leaves those slides with missing media.
           const rm = document.createElement("button");
           rm.type = "button";

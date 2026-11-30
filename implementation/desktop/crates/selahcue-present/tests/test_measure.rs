@@ -154,6 +154,7 @@ fn stage_frame_at(remaining: u32, width: u32, height: u32) -> Frame {
         warn: false,
         progress: f64::from(remaining) / 300.0,
         overrun_secs: 0,
+        ..TimerView::default()
     };
     let current = Slide::new(
         "Amazing Grace",

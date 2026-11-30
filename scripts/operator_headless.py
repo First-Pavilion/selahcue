@@ -2150,6 +2150,69 @@ EXPECTED_MIN_CHECKS = 3166
 # retires its Merge, and clicking it sends nothing; reopening restores it (the old ok(true)
 # placeholder became the real assertion).
 EXPECTED_MIN_CHECKS = 3168
+# 3168 -> 3182 (86ak0qn15, FR-139 plan bundles): measured, 0 new FAIL. +15 -1: the disabled
+# "Import a plan bundle…" placeholder check became the live control's checks (preview says
+# presentations are not part of the bundle, "not in this library" never "deleted", media listed by
+# name, nothing sent before confirm or on cancel, confirm carries token + name, the host's view is
+# rendered, a refused bundle opens nothing), Export in the Plan Summary (sent, reported, a failure
+# is an alert), and the deck-0 card wording with its deleted-deck control.
+EXPECTED_MIN_CHECKS = 3182
+# 3182 -> 3183 (86ak0qn15 review round 1): +1, the preview says a theme the host lacks is not
+# kept (the host drops it), never that it "falls back".
+EXPECTED_MIN_CHECKS = 3183
+# 3183 -> 3227 (W3 timers, 17tnw2bawu7 / 17tnw2bawvw): measured, 0 new FAIL. +44: the W3 block —
+# the panel is on screen (premise), the list and Add live in the Service Timer panel, Add via
+# pmPrompt (focus, one create_timer, trimmed, dialog closes, listed and selected, count), a
+# 41-character name refused, a second timer added unselected with a numbered name, select (sends
+# the id, moves the selection, a repeat sends nothing), rename (pre-filled, blank refused, sent),
+# TIME UP (three behaviours, pre-filled message, a 25-character message refused, configure sent),
+# the selected timer's own TIME UP words on the console readout, focus kept across a rebuild, Tab-
+# reachable named row buttons, remove via pmConfirm (Cancel focused, running warning, Cancel sends
+# nothing, confirm sends, selection moves), the 8-timer cap (aria-disabled but focusable, the
+# reason as its description, Add does nothing, 8 of 8, 7 re-enables) and no live-control command;
+# review round 1 (+7): the readout per behaviour (countdown before zero, message, hold 0:00, count
+# over -M:SS) and the remove confirm naming its successor (idle preferred, a running one warned).
+EXPECTED_MIN_CHECKS = 3227
+# 3227 -> 3257 (dialogs, part 2, 17tnw2bm4bd, owner 2026-11-29): measured, 0 new FAIL. +30.
+# Consent "Review before sending" is a dialog (+6: modal on the shared scrim, scrim stops 56px up,
+# shared ×/lg width, the dlgKeyProbe never reaches Live, Esc = Cancel with nothing sent and focus
+# back on Generate, reopen). Regeneration decision is a dialog (+4: Keep focused, the key probe,
+# Esc = decide later leaving it pending, "Review new draft" reopens; the banner checks now assert
+# the dialog). Media remove is a confirm stacked over the library (+3: second layer above it, Tab
+# stays in the top layer, Esc returns focus into the library; the inline-bar un-hide-order check
+# became the alertdialog name/description check). New DLG block (+17): account setup as a dialog
+# on first run (modal, labelled by the visible heading, 56px scrim, BLACKOUT hit-testable, × says
+# what dismiss does, Tab trap, Ctrl+Shift+B pierces, the key probe on a card button, Esc = Skip),
+# the probe's no-dialog control, the Settings copy (opens as the dialog, Esc returns focus), and one
+# header/×/width/radius (every × identical with an aria-label, the confirm header + sm width +
+# 14px radius, Esc closes it, palette/search/shortcuts/account on md, the palette × by Tab).
+EXPECTED_MIN_CHECKS = 3257
+# 3257 -> 3267 (17tnw2bm4bd review round 1): measured, 0 new FAIL. +10: a regeneration staged while
+# the Live Console shows opens no dialog over Live, opens on the way back and resolves (+3); a
+# refusal survives "Decide later" in the pending row, the row copy hides when the dialog reopens,
+# Esc and × cannot close the dialog while Keep is in flight, the held refusal lands in it (+4); a
+# Confirm disabled under focus keeps focus inside the consent dialog, and its control (+2); the
+# download dialog takes focus when it appears (+1).
+EXPECTED_MIN_CHECKS = 3267
+# 3267 -> 3291 (signed auto-update, 86ak0qmza / FR-155, incl. security review round 1; merged
+# after W3 timers and dialogs part 2): measured, 0 new FAIL. +24 net. The two
+# "update check is honestly inert" About checks were retired. Added: no check at startup, idle /
+# unavailable / available / downloading (progress) / verified / installing / rejected / offline
+# states, the dev-key badge, Download and Install disabled while live and sending nothing,
+# re-enabled when cleared, and update state only on the About page. Sleeps are kept at 5 ms so
+# the run stays inside the 90 s virtual-time budget (at 40 ms it overran: NO RESULTS BLOCK).
+# Of these, review round 1 added one: going live between
+# the Install click and the host's re-check cancels the install, and the page follows the host
+# back to VERIFIED with the reason.
+EXPECTED_MIN_CHECKS = 3291
+# 3291 -> 3292 (86ak0qmza security review round 2): measured, 0 new FAIL. +1: a notify-only
+# platform (macOS, Linux) announces the version and the download page with no Download/Install.
+EXPECTED_MIN_CHECKS = 3292
+# 3292 -> 3309 (17tnw2bmc7j, incl. review round 1): +17 — NDI OUTPUT's "NDI Runtime not installed" state, the user-started
+# Install NDI Runtime button (single-flight, success and refusal), the offline link + selectable
+# address, the no-restart pickup once NDI's runtime is installed, and review round 1's focus
+# retention, waiting/confirmation states and untrusted/unsupported copy.
+EXPECTED_MIN_CHECKS = 3309
 
 
 def find_chrome():
@@ -3079,6 +3142,41 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
     // but NOT bundled (loads from an on-disk cache at runtime, feature `download`) and so is the
     // one real `downloadable:true` entry this command ever returns today (Cody's review of PR #68
     // caught the fixture under-counting this at five).
+    // FR-155 signed updater (86ak0qmza; settings-about.js). window.__upd is the fake HOST state;
+    // the real decisions (signature, anti-rollback, live guard) are Rust-tested in src/updater.
+    // The fake mirrors the host's refusals so the page is exercised against them, not around them.
+    if (cmd === "update_status" || cmd === "update_check" || cmd === "update_download" || cmd === "update_install") {
+      var U = window.__upd = window.__upd || {phase:"idle", installed_version:"0.1.0", offered_version:null,
+        size_bytes:null, received_bytes:0, error_code:null, rejected:false,
+        message:"Check for updates when you're ready.", live_blocker:null, development_key:true};
+      var snap = function(extra){ return Promise.resolve(Object.assign({}, U, extra || {})); };
+      if (cmd === "update_check") {
+        Object.assign(U, {error_code:null, rejected:false, received_bytes:0}, window.__updNext ||
+          {phase:"available", offered_version:"0.2.0", size_bytes:1000000, message:"Version 0.2.0 is available (1 MB)."});
+      }
+      if (cmd === "update_download") {
+        if (U.live_blocker) return snap({error_code:"live", message:"Not while live: " + U.live_blocker + "."});
+        U.phase = "downloading"; U.received_bytes = 400000; U.message = "Downloading…";
+        return new Promise(function(res){ setTimeout(function(){
+          Object.assign(U, {phase:"verified", received_bytes:U.size_bytes,
+            message:"Version 0.2.0 is downloaded and verified. Install when nothing is live."});
+          res(Object.assign({}, U));
+        }, 20); });
+      }
+      if (cmd === "update_install") {
+        if (U.live_blocker) return snap({error_code:"live", message:"Not while live: " + U.live_blocker + "."});
+        U.phase = "installing"; U.message = "Preparing to install…";
+        // The host's step 2 re-checks liveness before launching; window.__updFinishLive makes
+        // that re-check find something live, which cancels the install (back to verified).
+        var wentLive = window.__updFinishLive;
+        setTimeout(function(){
+          if (wentLive) Object.assign(U, {phase:"verified", error_code:"live",
+            message:"The update was not installed: " + wentLive + ". It is still ready; install it when nothing is live."});
+          else U.message = "Installing… SelahCue will restart on the new version.";
+        }, 20);
+      }
+      return snap();
+    }
     if (cmd === "list_translations") return Promise.resolve({translations:[
       {code:"KJV", name:"King James Version", downloadable:false, available:true},
       {code:"WEB", name:"World English Bible", downloadable:false, available:true},
@@ -3095,6 +3193,32 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
       // A stalled-but-connected host on Backend::Remote (Vera, PR #69 review round 2): the
       // promise NEVER settles, so only pmLibDelete's own client-side timeout can move the UI on.
       if (window.__viewHangOnce) { window.__viewHangOnce = false; return new Promise(function(){}); }
+      return Promise.resolve(JSON.parse(JSON.stringify(V)));
+    }
+    // W3 timers: a mirror of the host's bounded collection (selahcue-app/src/timers.rs) — the
+    // cap, stable never-reused ids, select-on-first-create and the five commands. A refusal
+    // returns the view unchanged, exactly as the host's Denied does through the shell's act().
+    if (cmd === "timer_command") {
+      var tcmd = args && args.command;
+      var tl = V.timers || (V.timers = []);
+      window.__timerNextId = window.__timerNextId || 1;
+      var tfind = function(id){ return tl.filter(function(t){ return t.id === id; })[0]; };
+      if (tcmd.cmd === "create_timer" && tl.length < 8) {
+        var nid = window.__timerNextId++;
+        tl.push({id:nid, name:tcmd.name || ("Timer " + nid), time_up_message:"TIME UP",
+          time_up_behaviour:"show_message", selected: tl.length === 0});
+      } else if (tcmd.cmd === "select_timer" && tfind(tcmd.timer_id)) {
+        tl.forEach(function(t){ t.selected = t.id === tcmd.timer_id; });
+      } else if (tcmd.cmd === "rename_timer" && tfind(tcmd.timer_id) && tcmd.name) {
+        tfind(tcmd.timer_id).name = tcmd.name;
+      } else if (tcmd.cmd === "configure_timer" && tfind(tcmd.timer_id)) {
+        tfind(tcmd.timer_id).time_up_message = tcmd.time_up_message || "TIME UP";
+        tfind(tcmd.timer_id).time_up_behaviour = tcmd.time_up_behaviour;
+      } else if (tcmd.cmd === "remove_timer" && tfind(tcmd.timer_id)) {
+        var wasSel = tfind(tcmd.timer_id).selected;
+        V.timers = tl = tl.filter(function(t){ return t.id !== tcmd.timer_id; });
+        if (wasSel && tl.length) (tl.filter(function(t){ return !t.state; })[0] || tl[0]).selected = true;
+      }
       return Promise.resolve(JSON.parse(JSON.stringify(V)));
     }
     // Service Plan builder (86ajxxuz9): plan mutations + content-link + scripture search.
@@ -3178,6 +3302,24 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
         delete pv.summary;
       }
       return Promise.resolve(pv);
+    }
+    // Plan bundles (FR-139). Export replies with what the driver parked (default: saved); the
+    // preview replies with __bundlePreviewReply (default: the operator cancelled the picker);
+    // confirm is a plan replacement like import_plan, returning the host's new view.
+    if (cmd === "export_plan_bundle") {
+      if (window.__bundleExportRejectOnce) { window.__bundleExportRejectOnce = false; return Promise.reject("the plan bundle couldn't be saved there"); }
+      return Promise.resolve(JSON.parse(JSON.stringify(window.__bundleExportReply || { outcome: "saved", items: 2, bytes: 900 })));
+    }
+    if (cmd === "preview_plan_bundle") {
+      return Promise.resolve(JSON.parse(JSON.stringify(window.__bundlePreviewReply || { outcome: "cancelled" })));
+    }
+    if (cmd === "confirm_plan_bundle") {
+      if (window.__planRejectOnce) { window.__planRejectOnce = false; return Promise.reject(new Error("simulated host rejection")); }
+      var bv = JSON.parse(JSON.stringify(window.__planLifeReply || V));
+      if (args && typeof args.name === "string") bv.plan_name = args.name;
+      bv.items = [{ id: 900, kind: "song", title: "Bundled song", is_live: false, is_staged: false }];
+      delete bv.summary;
+      return Promise.resolve(bv);
     }
     // Blackout mirrors the host: it MUTATES the state and returns the new view. It used to fall
     // through to `Promise.resolve(null)`, so the engaged blackout state could never be exercised
@@ -3305,6 +3447,12 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
       });
       return Promise.resolve(JSON.parse(JSON.stringify(V)));
     }
+    // 17tnw2bmc7j: NDI's official runtime status (default READY, so every older NDI check keeps
+    // its meaning) and the user-started install, held PENDING until a test settles it.
+    if (cmd === "ndi_runtime_status") return Promise.resolve(JSON.parse(JSON.stringify(window.__ndiRuntimeFixture ||
+      {state:"ready", detail:"NDI Runtime installed", download_page:"https://ndi.video/tools/", can_install:false, installing:false})));
+    if (cmd === "install_ndi_runtime") return new Promise(function(res, rej){ window.__ndiInstallCtl = {resolve:res, reject:rej}; });
+    if (cmd === "open_ndi_download_page") return Promise.resolve(null);
     if (cmd === "set_custom_theme") return Promise.resolve({});
     if (cmd === "save_theme") return Promise.resolve({saved_themes:[{name:args.name, theme_json:args.themeJson}]});
     if (cmd === "operator_state" || cmd === "state") return Promise.resolve({});
@@ -4277,6 +4425,7 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
     // --- Providers & Privacy (Settings 338:124) ---
     if (cmd === "pilot_access_status") return Promise.resolve(window.__task3PilotStatus || null);
     if (cmd === "account_view") return Promise.resolve(window.__acctView || null);
+    if (cmd === "account_skip_setup") return Promise.resolve(window.__acctSkipView || null);
     if (cmd === "providers_view") return Promise.resolve(ppView()); // the resync read is NEVER rejected
     // One-shot rejection hook for the PP MUTATION commands only (not providers_view): lets the driver
     // exercise the "host rejected a setting" path — the optimistic control must revert to the
@@ -4768,6 +4917,27 @@ DRIVER = r"""
     return !!b;
   }
   function openThenConfirm(btn){ openDialog(btn); return confirmModal(); }
+  // 17tnw2bm4bd: the live keys a dialog must hold back. Dispatches B, Enter, →, ←, Space, Backspace
+  // and "." at `target` (inside an open dialog), then Esc, Esc, and returns the Live commands that
+  // leaked. The transport keys only act while the console surface is active, so the probe makes it
+  // active for its own length: what it tests is the DIALOG guard, never the surface guard (a dialog
+  // on Transcripts would otherwise pass vacuously). A final Shift disarms any Esc it armed.
+  var DLG_LIVE_CMDS = ["next", "previous", "go_live", "present_authored", "clear", "blackout", "clear_layer"];
+  async function dlgKeyProbe(target){
+    var cons = document.getElementById("surface-console"), wasActive = cons.classList.contains("active");
+    cons.classList.add("active");
+    var from = window.__calls.length;
+    var key = function(t, k){ t.dispatchEvent(new KeyboardEvent("keydown", {key:k, bubbles:true, cancelable:true})); };
+    ["b", "Enter", "ArrowRight", "ArrowLeft", " ", "Backspace", "."].forEach(function(k){ key(target, k); });
+    var openAfterKeys = !!target.closest(".pm-confirm-back");
+    key(target, "Escape");
+    key(document.activeElement || document.body, "Escape");
+    await sleep(20);
+    var leaked = window.__calls.slice(from).filter(function(c){ return DLG_LIVE_CMDS.indexOf(c.cmd) >= 0; }).map(function(c){ return c.cmd; });
+    key(document.body, "Shift");
+    if (!wasActive) cons.classList.remove("active");
+    return { leaked: leaked, openAfterKeys: openAfterKeys };
+  }
   var sleep=(ms)=>new Promise(function(r){setTimeout(r,ms);});
   // Poll a predicate up to `tries`×20ms of virtual time instead of a fixed sleep (audit #11):
   // the gate then waits exactly as long as the boot render needs and stays deterministic
@@ -6964,6 +7134,109 @@ DRIVER = r"""
       savedNdiState.ndi_name = savedNdiNameBefore;
       V.ndi_available = savedNdiAvailableBefore;
 
+      // === 17tnw2bmc7j: no installer bundles NDI. With NDI's official runtime absent, NDI OUTPUT
+      // says "NDI Runtime not installed", offers Install NDI Runtime (user-started, never on its
+      // own), shows NDI's download page as selectable text + a link, and picks the runtime up
+      // after install without a restart. ===
+      var rtMain = V.screens.find(function(s){ return s.screen === "main"; });
+      var rtSaved = JSON.parse(JSON.stringify(rtMain.config));
+      rtMain.config = Object.assign({}, rtMain.config, {ndi_enabled: true, ndi_name: "Runtime Feed"});
+      var rtNotInstalled = {state:"not_installed", detail:"NDI Runtime not installed", download_page:"https://ndi.video/tools/", can_install:true, installing:false};
+      var rtReady = {state:"ready", detail:"NDI Runtime installed", download_page:"https://ndi.video/tools/", can_install:false, installing:false};
+      var rtInspector = function(){ return document.getElementById("screens-inspector"); };
+      var rtBox = function(){ var i = rtInspector(); return i && i.querySelector(".scr-ndi-runtime"); };
+      var rtInstallCalls = function(){ return window.__calls.filter(function(c){ return c.cmd === "install_ndi_runtime"; }).length; };
+      // Re-opening Screens (already the active page) forces the runtime re-check at once; it
+      // never leaves Screens, so no other surface's first-run behaviour is triggered.
+      var rtRecheck = function(){
+        document.querySelector('.nav-item[data-surface="screens"]').click();
+      };
+      window.__ndiRuntimeFixture = rtNotInstalled;
+      rtRecheck();
+      await waitFor(function(){ return !!rtBox(); });
+      var rtTitle = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title");
+      ok(!!rtTitle && rtTitle.textContent === "NDI Runtime not installed" && rtTitle.getAttribute("role") === "status",
+         "17tnw2bmc7j: a missing NDI runtime renders the announced line \"NDI Runtime not installed\"");
+      var rtBtn = rtBox() && rtBox().querySelector("button.scr-ndi-install");
+      ok(!!rtBtn && rtBtn.textContent === "Install NDI Runtime" && rtBtn.getAttribute("aria-disabled") === "false",
+         "17tnw2bmc7j: an enabled Install NDI Runtime button is offered");
+      ok(rtInstallCalls() === 0, "17tnw2bmc7j: nothing installs on its own — no install call before the button is pressed");
+      var rtUrl = rtBox() && rtBox().querySelector(".scr-ndi-url");
+      var rtUrlSelect = rtUrl ? (getComputedStyle(rtUrl).userSelect || getComputedStyle(rtUrl).webkitUserSelect) : "none";
+      ok(!!rtUrl && rtUrl.textContent === "https://ndi.video/tools/" && rtUrlSelect !== "none",
+         "17tnw2bmc7j: NDI's download page is shown as selectable text for offline machines");
+      var rtLink = rtBox() && rtBox().querySelector("a.scr-ndi-link");
+      ok(!!rtLink && rtLink.getAttribute("href") === "https://ndi.video/tools/" && /download page/.test(rtLink.textContent),
+         "17tnw2bmc7j: and as a link to it");
+      rtLink.click();
+      await waitFor(function(){ return window.__calls.some(function(c){ return c.cmd === "open_ndi_download_page"; }); });
+      ok(window.__calls.some(function(c){ return c.cmd === "open_ndi_download_page" && (!c.args || Object.keys(c.args).length === 0); }),
+         "17tnw2bmc7j: the link asks the shell to open NDI's page and passes no URL from the webview");
+      var rtSignal = rtInspector().querySelector(".scr-signal");
+      ok(/nothing is on the network until the NDI Runtime is installed/.test(rtSignal.textContent) && !/Broadcasting NDI/.test(rtSignal.textContent),
+         "17tnw2bmc7j: a saved-on broadcast without the runtime never claims to be broadcasting");
+      var rtBtnEl = function(){ return rtBox() && rtBox().querySelector("button.scr-ndi-install"); };
+      rtBtn.click();
+      await waitFor(function(){ var b = rtBtnEl(); return b && b.getAttribute("aria-disabled") === "true"; });
+      var rtBusy = rtBtnEl();
+      ok(rtBusy.textContent === "Downloading NDI Runtime…" && rtBusy.getAttribute("aria-busy") === "true" && rtInstallCalls() === 1,
+         "17tnw2bmc7j: pressing Install starts exactly one install and shows it is downloading");
+      ok(document.activeElement === rtBusy,
+         "17tnw2bmc7j (review): keyboard focus stays on the Install button across the rebuild");
+      rtBusy.click();
+      ok(rtInstallCalls() === 1, "17tnw2bmc7j: a second press while downloading starts no second install");
+      // NDI's installer opens; the runtime is not there yet: the page waits, it does not re-offer.
+      window.__ndiInstallCtl.resolve("NDI's installer is open. Follow its steps (licence, then your administrator password); NDI turns on here when it finishes.");
+      await waitFor(function(){ var b = rtBtnEl(); return b && b.textContent === "Waiting for NDI's installer…"; });
+      var rtWait = rtBtnEl();
+      var rtWaitMsg = rtBox() && rtBox().querySelector(".scr-ndi-install-msg");
+      ok(rtWait && rtWait.getAttribute("aria-disabled") === "true" && !!rtWaitMsg &&
+         rtWaitMsg.classList.contains("scr-signal-neutral") && /installer is open/.test(rtWaitMsg.textContent),
+         "17tnw2bmc7j (review): while NDI's installer is open the button waits and the note is neutral, not a success");
+      rtWait.click();
+      ok(rtInstallCalls() === 1, "17tnw2bmc7j (review): pressing Install while NDI's installer is open starts no second installer");
+      // NDI's installer finishes: the runtime is found without a restart, and the page says so.
+      window.__ndiRuntimeFixture = rtReady;
+      rtRecheck();
+      await waitFor(function(){ return !rtBox(); });
+      ok(!rtBox() && /Broadcasting NDI · Runtime Feed/.test(rtInspector().querySelector(".scr-signal").textContent),
+         "17tnw2bmc7j: once NDI's runtime is installed the section re-checks and broadcasting resumes, no restart");
+      var rtDone = rtInspector().querySelector(".scr-ndi-install-msg");
+      ok(!!rtDone && /NDI Runtime installed\. NDI is now broadcasting\./.test(rtDone.textContent) &&
+         !/turn on Broadcast/.test(rtDone.textContent) && rtDone.getAttribute("role") === "status",
+         "17tnw2bmc7j (review): a finished install is confirmed in an announced line");
+      // Failure path: a refused download is reported plainly and the button comes back.
+      window.__ndiRuntimeFixture = rtNotInstalled;
+      rtRecheck();
+      await waitFor(function(){ var b = rtBtnEl(); return b && b.getAttribute("aria-disabled") === "false"; });
+      rtBtnEl().click();
+      await waitFor(function(){ return !!window.__ndiInstallCtl && rtInstallCalls() === 2; });
+      window.__ndiInstallCtl.reject("The downloaded file isn't signed by NDI, so SelahCue deleted it and didn't open it. Use NDI's download page below.");
+      await waitFor(function(){ var m = rtBox() && rtBox().querySelector(".scr-ndi-install-msg"); return m && /isn't signed by NDI/.test(m.textContent); });
+      var rtErr = rtBox() && rtBox().querySelector(".scr-ndi-install-msg");
+      ok(!!rtErr && rtErr.classList.contains("scr-signal-warn") && rtErr.getAttribute("role") === "alert" &&
+         rtBtnEl().getAttribute("aria-disabled") === "false" && document.activeElement === rtErr,
+         "17tnw2bmc7j: a refused download is announced as an alert that takes focus, and the button is usable again");
+      // An untrusted install says it was found but refused; an OS with no NDI installer offers nothing to install.
+      window.__ndiRuntimeFixture = {state:"untrusted", detail:"The installed NDI Runtime was refused: its signature is not NDI's (wrong team). Reinstall it from NDI.", download_page:"https://ndi.video/tools/", can_install:true, installing:false};
+      rtRecheck();
+      await waitFor(function(){ var t = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title"); return t && /not trusted/.test(t.textContent); });
+      ok(rtBox().querySelector(".scr-ndi-runtime-title").textContent === "NDI Runtime found, but not trusted" &&
+         !/wrong team/.test(rtBox().textContent),
+         "17tnw2bmc7j: a runtime with a bad signature says it was found but not trusted, with no technical reason on the page");
+      window.__ndiRuntimeFixture = {state:"unsupported", detail:"NDI publishes no runtime installer for this operating system", download_page:"https://ndi.video/tools/", can_install:false, installing:false};
+      rtRecheck();
+      await waitFor(function(){ var t = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title"); return t && /isn't available/.test(t.textContent); });
+      ok(!!rtBox() && !rtBox().querySelector("button.scr-ndi-install") && !rtBox().querySelector("a.scr-ndi-link") &&
+         /Other outputs still work/.test(rtBox().textContent),
+         "17tnw2bmc7j (review): where NDI publishes no runtime there is nothing to install or download, and the page says other outputs still work");
+      // Restore the default (ready) runtime and main's saved NDI config for every later check.
+      window.__ndiRuntimeFixture = undefined;
+      window.__ndiInstallCtl = null;
+      rtMain.config = rtSaved;
+      rtRecheck();
+      await waitFor(function(){ return !rtBox(); });
+
       // Restore: the set_ndi_output mock above (CON-156/157/158) is a REAL mutation, unlike the
       // rest of this file's earlier no-op stub for it, so "stream" and "main" are genuinely left
       // broadcasting at this point. Reset both, so that state does not leak into a later fixture
@@ -7835,34 +8108,47 @@ DRIVER = r"""
       Array.from(document.querySelectorAll('.pm-confirm .pm-btn-danger')).filter(function(b){ return /Delete slide/.test(b.textContent); })[0].click();
       ok(window.__calls.some(function(c){ return c.cmd === "deck_remove_slide"; }), "PM: confirming delete-slide drives deck_remove_slide");
 
-      // --- C-002 Remove-media confirmation, INLINE in the media modal, with the in-use warning ---
-      // (The shared confirm dialog refuses to open over another `.pm-confirm-back`, so the modal owns
-      // its own role=alert bar.)
+      // --- C-002 Remove-media confirmation, a pmConfirm STACKED over the media modal (17tnw2bm4bd;
+      // it used to be an inline role=alert bar because the shared confirm could not open over another
+      // `.pm-confirm-back`), with the in-use warning ---
       el("pm-open-media").click();
       await waitFor(function(){ return !!el("pm-media-back"); });
       var inUseCell = Array.from(document.querySelectorAll("#pm-media-grid .pm-asset")).filter(function(cell){
         var d = cell.querySelector(".pm-asset-del"); return d && /used on 2/i.test(d.getAttribute("aria-label") || ""); })[0];
       ok(!!inUseCell, "PM: an in-use asset cell has a remove affordance labelling its usage (C-002)");
-      inUseCell.querySelector(".pm-asset-del").click();
-      await waitFor(function(){ return !el("pm-media-confirm").hidden; });
-      ok(el("pm-media-confirm").getAttribute("role") === "alert" && !!el("pm-media-confirm").querySelector(".pm-media-confirm-warn")
-         && /2 slide/i.test(el("pm-media-confirm").querySelector(".pm-media-confirm-warn").textContent),
-         "PM: removing an in-use asset shows the inline role=alert bar warning 'Used on 2 slides'");
+      var inUseDel = inUseCell.querySelector(".pm-asset-del");
+      inUseDel.click();
+      await waitFor(function(){ return !!el("pm-media-confirm"); });
+      ok(el("pm-media-confirm").getAttribute("role") === "alertdialog" && !!el("pm-media-confirm").querySelector(".pm-confirm-warn")
+         && /2 slide/i.test(el("pm-media-confirm").querySelector(".pm-confirm-warn").textContent),
+         "PM: removing an in-use asset opens the remove confirm (role=alertdialog) warning 'Used on 2 slides'");
       ok(/can’t be undone/.test(el("pm-media-confirm").textContent) && !/You can undo/i.test(el("pm-media-confirm").textContent),
-         "PM: the bar says removal deletes SelahCue's copy and can't be undone (it used to claim 'You can undo it')");
-      ok(document.activeElement === el("pm-media-keep"), "PM: the inline confirmation focuses Keep (the safe default)");
+         "PM: the confirm says removal deletes SelahCue's copy and can't be undone (it used to claim 'You can undo it')");
+      ok(document.activeElement === el("pm-media-keep"), "PM: the remove confirm focuses Keep (the safe default)");
+      // Stacked: the confirm is its OWN dialog layer above the library, which stays open under it.
+      var stackBacks = document.querySelectorAll(".pm-confirm-back");
+      ok(stackBacks.length === 2 && stackBacks[0] === el("pm-media-back") && stackBacks[1].contains(el("pm-media-confirm")) &&
+         Number(getComputedStyle(stackBacks[1]).zIndex) > Number(getComputedStyle(stackBacks[0]).zIndex),
+         "PM stacked confirm (17tnw2bm4bd): the remove confirm is a second dialog layer ABOVE the library, which stays open beneath it");
+      // The Tab trap belongs to the TOP layer only: Tab from Keep stays in the confirm.
+      document.dispatchEvent(new KeyboardEvent("keydown", {key:"Tab", bubbles:true, cancelable:true}));
+      ok(el("pm-media-confirm").contains(document.activeElement),
+         "PM stacked confirm: Tab stays inside the top layer (the confirm), never into the library beneath it");
+      el("pm-media-keep").focus();
       var rmBefore = window.__calls.filter(function(c){ return c.cmd === "deck_remove_media"; }).length;
       document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
-      ok(el("pm-media-confirm").hidden && !!el("pm-media-back"),
-         "PM: Esc backs out ONE layer — it dismisses the remove bar and leaves the library open");
-      ok(window.__calls.filter(function(c){ return c.cmd === "deck_remove_media"; }).length === rmBefore, "PM: dismissing the bar removes nothing");
+      ok(!el("pm-media-confirm") && !!el("pm-media-back"),
+         "PM: Esc closes ONLY the top layer — it dismisses the remove confirm and leaves the library open");
+      ok(window.__calls.filter(function(c){ return c.cmd === "deck_remove_media"; }).length === rmBefore, "PM: dismissing the confirm removes nothing");
+      ok(el("pm-media-back").contains(document.activeElement) && document.activeElement !== document.body,
+         "PM stacked confirm: after Esc, focus returns INTO the media library (the tile's remove button), not behind the scrim");
       inUseCell = Array.from(document.querySelectorAll("#pm-media-grid .pm-asset")).filter(function(cell){
         var d = cell.querySelector(".pm-asset-del"); return d && /used on 2/i.test(d.getAttribute("aria-label") || ""); })[0];
       inUseCell.querySelector(".pm-asset-del").click();
-      await waitFor(function(){ return !el("pm-media-confirm").hidden; });
+      await waitFor(function(){ return !!el("pm-media-confirm"); });
       el("pm-media-remove").click();
       ok(window.__calls.some(function(c){ return c.cmd === "deck_remove_media" && c.args.id === 1; }), "PM: confirming remove-media drives deck_remove_media(id)");
-      ok(el("pm-media-confirm").hidden, "PM: the bar closes once removal is confirmed");
+      ok(!el("pm-media-confirm") && !!el("pm-media-back"), "PM: the confirm closes once removal is confirmed, and the library stays open");
       ok(document.activeElement === el("pm-media-q"), "PM: after Remove, focus goes to the search field (the confirming control is gone; focus must not fall to the page behind the modal)");
       document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true}));
       ok(!el("pm-media-back"), "PM: a second Esc closes the library");
@@ -7877,21 +8163,19 @@ DRIVER = r"""
       var removeCell = function(re){ return Array.from(document.querySelectorAll("#pm-media-grid .pm-asset")).filter(function(c){ return re.test(c.textContent); })[0]; };
       var removeBar = async function(re){
         removeCell(re).querySelector(".pm-asset-del").click();
-        await waitFor(function(){ return !el("pm-media-confirm").hidden; });
+        await waitFor(function(){ return !!el("pm-media-confirm"); });
       };
       var removeCalls = function(id){ return window.__calls.filter(function(c){ return c.cmd === "deck_remove_media" && c.args.id === id; }).length; };
       // Control first: an asset NO other deck shows keeps today's wording — it deletes the copy.
-      // The bar is a role="alert" region, so it must be on the a11y tree BEFORE its text changes:
-      // the first thing that happens to it is the `hidden` attribute coming off, then it is filled.
-      var barRecs = [];
-      var barObs = new MutationObserver(function(rs){ rs.forEach(function(r){ barRecs.push(r.type === "attributes" ? "attr:" + r.attributeName : "child"); }); });
-      barObs.observe(el("pm-media-confirm"), {attributes:true, attributeFilter:["hidden"], childList:true});
+      // The confirm is a modal alertdialog: what it asks is announced from its accessible name and
+      // description (it replaced a role=alert bar whose un-hide-before-fill order this used to pin).
       await removeBar(/sunrise/);
-      barObs.takeRecords().forEach(function(r){ barRecs.push(r.type === "attributes" ? "attr:" + r.attributeName : "child"); });
-      barObs.disconnect();
-      ok(barRecs[0] === "attr:hidden" && barRecs.indexOf("child") > 0,
-         "PM remove: the alert bar is un-hidden BEFORE it is filled, so the announcement is not lost (mutation order: " + barRecs.join(",") + ")");
-      ok(/deletes SelahCue’s copy/.test(el("pm-media-confirm").textContent) && !el("pm-media-confirm").querySelector(".pm-media-confirm-warn"),
+      var rmDlg = el("pm-media-confirm");
+      var rmName = (document.getElementById(rmDlg.getAttribute("aria-labelledby") || "") || {}).textContent || "";
+      ok(rmDlg.getAttribute("aria-modal") === "true" && /Remove sunrise/.test(rmName) &&
+         (rmDlg.getAttribute("aria-describedby") || "").split(/\s+/).indexOf("pm-confirm-body") >= 0,
+         "PM remove: the remove confirm is a labelled modal alertdialog ('" + rmName + "') whose description carries what removal does");
+      ok(/deletes SelahCue’s copy/.test(el("pm-media-confirm").textContent) && !el("pm-media-confirm").querySelector(".pm-confirm-warn"),
          "PM remove: an asset no other deck shows still says it deletes SelahCue's copy, with no keep notice");
       el("pm-media-keep").click();
       // Now the same asset, shown by 2 other saved decks.
@@ -7902,15 +8186,16 @@ DRIVER = r"""
       ok(/also used in 2 other presentations/.test(removeCell(/sunrise/).querySelector(".pm-asset-del").getAttribute("aria-label")),
          "PM remove: the remove affordance names the other presentations that use the asset (not colour/position only)");
       await removeBar(/sunrise/);
-      var keepDesc = (el("pm-media-keep").getAttribute("aria-describedby") || "").split(/\s+/).map(function(i){ var n = document.getElementById(i); return n ? n.textContent : ""; }).join(" ");
-      ok(/Remove sunrise/.test(keepDesc) && /keeps its copy of the file/.test(keepDesc) && /2 other presentations/.test(keepDesc) && el("pm-media-confirm").getAttribute("role") === "alert",
-         "PM remove: focus lands on Keep, so the bar's own text is Keep's accessible description (what is being asked is read next to the button): " + keepDesc);
-      var keepWarn = (el("pm-media-confirm").querySelector(".pm-media-confirm-warn") || {}).textContent || "";
+      var keepDlg = el("pm-media-confirm");
+      var keepDesc = [keepDlg.getAttribute("aria-labelledby") || ""].concat((keepDlg.getAttribute("aria-describedby") || "").split(/\s+/)).map(function(i){ var n = document.getElementById(i); return n ? n.textContent : ""; }).join(" ");
+      ok(document.activeElement === el("pm-media-keep") && /Remove sunrise/.test(keepDesc) && /keeps its copy of the file/.test(keepDesc) && /2 other presentations/.test(keepDesc) && keepDlg.getAttribute("role") === "alertdialog",
+         "PM remove: focus lands on Keep inside an alertdialog whose name + description say what is being asked: " + keepDesc);
+      var keepWarn = (el("pm-media-confirm").querySelector(".pm-confirm-warn") || {}).textContent || "";
       var keepBody = el("pm-media-confirm").textContent;
       ok(/2 other presentations/.test(keepWarn) && /file is kept/.test(keepWarn) && !/missing media/.test(keepWarn),
-         "PM remove: the inline bar warns that 2 other presentations use it and that the file is kept: " + keepWarn);
+         "PM remove: the remove confirm warns that 2 other presentations use it and that the file is kept: " + keepWarn);
       ok(/keeps its copy of the file/.test(keepBody) && !/deletes SelahCue’s copy/.test(keepBody),
-         "PM remove: the bar no longer claims the copy is deleted when other presentations still need it");
+         "PM remove: the confirm no longer claims the copy is deleted when other presentations still need it");
       window.__removeReport = {removed:true, file_deleted:false, kept_for_decks:2, kept_for_deleted:0};
       el("pm-media-remove").click();
       await waitFor(function(){ return /file is kept/.test(el("pm-media-note").textContent); });
@@ -8888,6 +9173,34 @@ DRIVER = r"""
       ok(el("tr-generate").hidden === true, "TR F-5: the Generate button is hidden while its own review step is open (no double-fire path)");
       ok(document.activeElement === trPreview.querySelector(".pp-gen-preview-title"),
          "TR F-5 a11y: opening the review step moves focus into it");
+      // 17tnw2bm4bd (owner 2026-11-29): the consent step is a DIALOG on the shared pattern.
+      var trBack = trPreview.closest(".pm-confirm-back");
+      ok(trPreview.getAttribute("role") === "dialog" && trPreview.getAttribute("aria-modal") === "true" && !!trBack &&
+         trPreview.getAttribute("aria-labelledby") === "tr-gen-preview-title" && trBack.parentElement === document.body,
+         "DLG-1 consent: 'Review before sending' is a labelled modal dialog (role=dialog, aria-modal) on the shared .pm-confirm-back scrim, not an inline role=group");
+      ok(!!trBack && getComputedStyle(trBack).position === "fixed" && getComputedStyle(trBack).bottom === "56px",
+         "DLG-1 consent: its scrim stops 56px above the bottom, so the emergency bar stays clickable");
+      ok(!!el("tr-gen-preview-close") && el("tr-gen-preview-close").classList.contains("sc-dlg-x") &&
+         /send nothing/i.test(el("tr-gen-preview-close").getAttribute("aria-label") || "") && trPreview.classList.contains("sc-dlg-lg"),
+         "DLG-1 consent: the shared header × (its aria-label says nothing is sent) and the shared lg width");
+      var trProbe = await dlgKeyProbe(trPreview);
+      ok(trProbe.openAfterKeys && trProbe.leaked.length === 0,
+         "DLG-1 consent: B, Enter, arrows, Space, Backspace, '.' and Esc Esc inside the dialog never reach Live (leaked: " + JSON.stringify(trProbe.leaked) + ")");
+      ok(el("tr-gen-preview").hidden === true && !el("tr-gen-preview").closest(".pm-confirm-back") && !el("tr-gen-preview-back") &&
+         trCall("transcript_generate_notes").length === trGenBefore && document.activeElement === el("tr-generate"),
+         "DLG-1 consent: Esc means Cancel — the dialog and its scrim are gone, nothing was sent, focus is back on Generate");
+      trEntry().click();
+      await sleep(40);
+      ok(!el("tr-gen-preview").hidden && !!el("tr-gen-preview").closest(".pm-confirm-back"), "DLG-1 consent: Generate opens the dialog again");
+      // Review fix 4: the pilot expiring while Confirm has focus disables it; focus must stay INSIDE
+      // the dialog (it used to jump to the page notice behind the scrim).
+      el("tr-gen-preview-confirm").focus();
+      window.scPilotAccess.accept({state:"expired",notes_state:"expired",transcription_state:"expired",notes_uses_pilot:true,
+        effective_expiry_unix_seconds:1809129599,replacement_required:true}, window.scPilotAccess.revision());
+      ok(el("tr-gen-preview-confirm").disabled && el("tr-gen-preview").contains(document.activeElement) && document.activeElement !== el("tr-gen-preview-confirm"),
+         "DLG-1 consent: when an expiring pilot disables a focused Confirm, focus stays inside the dialog (on " + (document.activeElement && document.activeElement.id) + "), not behind the scrim");
+      window.scPilotAccess.accept(window.__task3PilotStatus || null, window.scPilotAccess.revision());
+      ok(!el("tr-gen-preview-confirm").disabled, "DLG-1 consent (control): restoring the pilot status re-enables Confirm");
 
       // (b) TR F-5 L-2 (AC3/AC4): the from-history disclosure is honest — it states the COMPLETE
       // stored transcript is being sent, in contrast to the live-tail flow's "recent window"
@@ -9076,11 +9389,17 @@ DRIVER = r"""
       var trRegenResult = el("tr-gen-result");
       ok(/From-History Sermon \(regenerated\)/.test(trRegenResult.textContent),
          "TR REGEN-1: the freshly regenerated draft's content is shown immediately");
-      var trRegenBanner = trRegenResult.querySelector(".pp-gen-regen-banner");
-      ok(!!trRegenBanner && getComputedStyle(trRegenBanner).display !== "none",
-         "TR REGEN-1: a pending-confirmation banner is rendered (computed display)");
-      ok(/From-History Sermon/.test(trRegenBanner.textContent) && !/\(regenerated\)/.test(trRegenBanner.textContent),
-         "TR REGEN-1: the banner names the STILL-SAVED prior draft's own title");
+      // 17tnw2bm4bd (owner 2026-11-29): the accept/discard decision is a DIALOG, not an inline banner.
+      var trRegenBanner = el("tr-gen-regen-dialog");
+      ok(!!trRegenBanner && getComputedStyle(trRegenBanner).display !== "none" && trRegenBanner.getAttribute("role") === "dialog" &&
+         trRegenBanner.getAttribute("aria-modal") === "true" && !!trRegenBanner.closest(".pm-confirm-back") &&
+         !trRegenResult.querySelector(".pp-gen-regen-banner, #tr-gen-regen-confirm"),
+         "TR REGEN-1 / DLG-2: a freshly staged regeneration opens the accept/discard decision as a modal dialog (computed display), not an inline banner");
+      ok(document.activeElement === el("tr-gen-regen-discard"),
+         "DLG-2 regen: 'Keep my current notes' (the safe default) has focus when the decision dialog opens");
+      ok(/From-History Sermon/.test(el("tr-gen-regen-desc").textContent) && !/\(regenerated\)/.test(el("tr-gen-regen-desc").textContent) &&
+         /\(regenerated\)/.test(el("tr-gen-regen-preview").textContent),
+         "TR REGEN-1: the dialog names the STILL-SAVED prior draft's own title, and previews the new draft");
       ok(!document.getElementById("tr-gen-edit"),
          "TR REGEN-1: Edit is hidden while a regeneration is pending, on this surface too");
       var c4PendingBefore = JSON.stringify(window.__TR.detail[1]);
@@ -9094,14 +9413,27 @@ DRIVER = r"""
          "TR REGEN-1 (AC): the prior draft is retrievable and UNCHANGED on the host immediately " +
          "after a regenerate is requested, before the operator confirms replacement");
 
+      // DLG-2: Esc (or ×, "Decide later") only closes the dialog: nothing is confirmed or discarded,
+      // the regeneration stays pending, and "Review new draft" reopens it. The live keys never leak.
+      var trRegenCalls = function(){ return trCall("confirm_sermon_note_regeneration").length + trCall("discard_sermon_note_regeneration").length; };
+      var trRegenCallsBefore = trRegenCalls();
+      var trRegenProbe = await dlgKeyProbe(el("tr-gen-regen-dialog"));
+      ok(trRegenProbe.openAfterKeys && trRegenProbe.leaked.length === 0,
+         "DLG-2 regen: B, Enter, arrows, Space, Backspace, '.' and Esc Esc inside the decision dialog never reach Live (leaked: " + JSON.stringify(trRegenProbe.leaked) + ")");
+      ok(!el("tr-gen-regen-dialog") && trRegenCalls() === trRegenCallsBefore && !!window.__TR.detail[1].pending &&
+         !!el("tr-gen-regen-review") && document.activeElement === el("tr-gen-regen-review"),
+         "DLG-2 regen: Esc closes the dialog only — nothing confirmed or discarded, still pending, focus on 'Review new draft'");
+      el("tr-gen-regen-review").click();
+      ok(!!el("tr-gen-regen-dialog") && document.activeElement === el("tr-gen-regen-discard"),
+         "DLG-2 regen: 'Review new draft' reopens the decision dialog, Keep focused");
       // Discard leaves the saved draft exactly as it was.
       el("tr-gen-regen-discard").click();
       await sleep(60);
       var trAfterDiscard = el("tr-gen-result");
       ok(/From-History Sermon/.test(trAfterDiscard.textContent) && !/regenerated/.test(trAfterDiscard.textContent),
          "TR REGEN-2: after Discard, the view shows the ORIGINAL saved draft");
-      ok(!trAfterDiscard.querySelector(".pp-gen-regen-banner"),
-         "TR REGEN-2: the pending-confirmation banner is gone after Discard");
+      ok(!el("tr-gen-regen-dialog") && !document.querySelector(".pp-gen-regen-banner") && !el("tr-gen-regen-review"),
+         "TR REGEN-2: the decision dialog is gone after Discard");
       ok(!!document.getElementById("tr-gen-edit"),
          "TR REGEN-2: Edit is offered again once nothing is pending");
 
@@ -9116,8 +9448,8 @@ DRIVER = r"""
       var trAfterConfirm = el("tr-gen-result");
       ok(/From-History Sermon \(regenerated\)/.test(trAfterConfirm.textContent),
          "TR REGEN-3: after Confirm, the view shows the NEW draft as the current one");
-      ok(!trAfterConfirm.querySelector(".pp-gen-regen-banner"),
-         "TR REGEN-3: the banner is gone once confirmed");
+      ok(!el("tr-gen-regen-dialog") && !document.querySelector(".pp-gen-regen-banner"),
+         "TR REGEN-3: the decision dialog is gone once confirmed");
       ok(window.__TR.detail[1].draft.title === "From-History Sermon (regenerated)",
          "TR REGEN-3: the CONFIRMED content is what the host now actually persists for this transcript");
 
@@ -9131,7 +9463,7 @@ DRIVER = r"""
       await sleep(60);
       var trRegenDegResult = el("tr-gen-result");
       ok(/Offline outline \(regenerated\)/.test(trRegenDegResult.textContent) &&
-         !!trRegenDegResult.querySelector(".pp-gen-regen-banner") &&
+         !!el("tr-gen-regen-dialog") &&
          !trRegenDegResult.querySelector(".pp-gen-ai-label"),
          "TR REGEN-4: a degraded regenerate stages and shows its (unlabelled) content, exactly like the original flow's degraded handling");
       el("tr-gen-regen-confirm").click();
@@ -9143,20 +9475,66 @@ DRIVER = r"""
       var trRegenDegAfterRefusal = el("tr-gen-result");
       ok(/Offline outline \(regenerated\)/.test(trRegenDegAfterRefusal.textContent),
          "TR REGEN-4: the pending draft's content is STILL shown after the refused confirm");
-      var trRegenDegInlineError = trRegenDegAfterRefusal.querySelector(".pp-gen-regen-error");
+      var trRegenDegInlineError = el("tr-gen-regen-dialog") && el("tr-gen-regen-dialog").querySelector(".pp-gen-regen-error");
       ok(!!trRegenDegInlineError && trRegenDegInlineError.getAttribute("role") === "alert" &&
          /AI-generated label/.test(trRegenDegInlineError.textContent),
-         "TR REGEN-4: the refusal reason renders INLINE on the banner, not as a separate message that replaces the draft view");
+         "TR REGEN-4: the refusal reason renders INLINE in the still-open decision dialog, not as a separate message that replaces the draft view");
       ok(!!document.getElementById("tr-gen-regen-discard") && !!document.getElementById("tr-gen-regen-confirm"),
          "TR REGEN-4: Confirm/Discard remain reachable after a refused confirm — no dead end");
       ok(window.__TR.detail[1].draft.title === "From-History Sermon (regenerated)",
          "TR REGEN-4: the accepted draft is untouched by the refused confirm attempt");
       ok(!!window.__TR.detail[1].pending,
          "TR REGEN-4: the refused pending draft remains staged on the host, not silently discarded");
+      // Review fix 2: "Decide later" after a refusal must not lose it — the reason stays on the page.
+      document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
+      var trRowErr = el("tr-gen-regen-row-error");
+      ok(!el("tr-gen-regen-dialog") && !!trRowErr && !trRowErr.hidden && getComputedStyle(trRowErr).display !== "none" &&
+         trRowErr.getAttribute("role") === "alert" && /AI-generated label/.test(trRowErr.textContent),
+         "DLG-2 regen: after a refusal, 'Decide later' keeps the reason visible on the page (role=alert in the pending row)");
+      el("tr-gen-regen-review").click();
+      ok(!!el("tr-gen-regen-dialog") && el("tr-gen-regen-row-error").hidden,
+         "DLG-2 regen: reopening shows the reason in the dialog again (the row copy hides, no double alert)");
+      // ...and while Use/Keep is still in flight, Esc / × cannot close the dialog its answer lands in.
+      window.__rcDeferred = null;
+      window.__rcDeferCommand = "discard_sermon_note_regeneration";
+      el("tr-gen-regen-discard").click();
+      var trHeld = window.__rcDeferred;
+      window.__rcDeferCommand = null;
+      document.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape", bubbles:true, cancelable:true}));
+      if (el("tr-gen-regen-close")) el("tr-gen-regen-close").click();
+      ok(!!trHeld && !!el("tr-gen-regen-dialog"),
+         "DLG-2 regen: while Keep is in flight, Esc and × do not close the decision dialog");
+      trHeld.reject(new Error("held"));
+      await settleMicro(function(){ return !!(el("tr-gen-regen-dialog") && el("tr-gen-regen-dialog").querySelector(".pp-gen-regen-error")); });
+      for (var trHop = 0; trHop < 8; trHop++) await Promise.resolve();
+      if (!el("tr-gen-regen-dialog") && el("tr-gen-regen-review")) el("tr-gen-regen-review").click();
+      ok(!!el("tr-gen-regen-dialog") && /could not be discarded/i.test(el("tr-gen-regen-dialog").textContent) && !el("tr-gen-regen-discard").disabled,
+         "DLG-2 regen: the held Keep's refusal lands in the still-open dialog, and Keep is usable again");
       el("tr-gen-regen-discard").click();
       await sleep(60);
       ok(/From-History Sermon \(regenerated\)/.test(el("tr-gen-result").textContent),
          "TR REGEN-4: discarding the refused degraded regeneration cleanly restores the accepted draft");
+      // Review fix 1: a staged draft that lands while the operator is on ANOTHER surface (Regenerate,
+      // then ⌘1 to the Live Console) never opens a modal over it. It opens on the way back.
+      window.__trGen = "regenerate_pending";
+      trEntry().click();
+      await sleep(40);
+      el("tr-gen-preview-confirm").click();
+      document.querySelector('.nav-item[data-surface="console"]').click();
+      await sleep(60);
+      ok(el("surface-console").classList.contains("active") && !el("tr-gen-regen-dialog") && !document.querySelector(".pm-confirm-back") &&
+         !!window.__TR.detail[1].pending,
+         "DLG-2 regen: a regeneration staged while the Live Console is showing opens NO dialog over Live (no .pm-confirm-back)");
+      document.querySelector('.nav-item[data-surface="transcripts"]').click();
+      await sleep(20);
+      ok(!!el("tr-gen-regen-dialog") && document.activeElement === el("tr-gen-regen-discard"),
+         "DLG-2 regen: returning to Transcripts opens the waiting decision, Keep focused");
+      el("tr-gen-regen-discard").click();
+      await sleep(60);
+      ok(!el("tr-gen-regen-dialog") && !window.__TR.detail[1].pending, "DLG-2 regen: the waiting decision resolves from there");
+      await waitFor(function(){ return !!el("tr-list").querySelector('.tr-card[data-id="1"] .tr-card-open'); });
+      el("tr-list").querySelector('.tr-card[data-id="1"] .tr-card-open').click();
+      await waitFor(function(){ return !!el("tr-gen-edit"); });
 
       // TR REGEN-5/6 (Quinn, 86akgqdx8 four-reviewer gate — Low): PP REGEN-4/PP REGEN-5 prove
       // consent-off and transport-failure SPECIFICALLY against a transcript that ALREADY has a
@@ -9460,11 +9838,14 @@ DRIVER = r"""
             window.__rcDeferCommand = null;
             if (axMode === "reject") axPending.reject(new Error(axHostile));
             else axPending.resolve({ok:false,error:axMode === "unknown" ? axHostile : "refused",message:axHostile});
-            await settleMicro(function(){ return !!el("tr-gen-result").querySelector('[role="alert"]') || el("tr-gen-result").getAttribute("role") === "alert"; });
+            // A refused Use/Keep reports INSIDE the still-open decision dialog (17tnw2bm4bd); the
+            // other operations report in #tr-gen-result as before.
+            var axHost = function(){ return (axPath[0] === "confirm" || axPath[0] === "discard") ? (el("tr-gen-regen-dialog") || el("tr-gen-result")) : el("tr-gen-result"); };
+            await settleMicro(function(){ return !!axHost().querySelector('[role="alert"]') || axHost().getAttribute("role") === "alert"; });
             // Drain the observed promise chain, including its busy-state cleanup and the
             // MutationObserver delivery, without giving unrelated app poll timers an oracle.
             for (var axHop = 0; axHop < 16; axHop++) await Promise.resolve();
-            var axResult = el("tr-gen-result"), axAlert = axResult.querySelector('[role="alert"]') || axResult;
+            var axResult = axHost(), axAlert = axResult.querySelector('[role="alert"]') || axResult;
             ok(axAlert.getAttribute("role") === "alert" && axPath[3].test(axAlert.textContent),
                "AXPP3 feedback/" + axPath[0] + "/" + axMode + ": a meaningful operation-specific alert is rendered");
             ok(axSecrets.every(function(secret){ return axDomText().indexOf(secret) === -1; }),
@@ -13513,9 +13894,80 @@ DRIVER = r"""
       ok(el("plan-empty-duplicate").disabled && !!el("plan-empty-no-library") &&
          /saved-plan library/i.test(el("plan-empty-no-library").textContent),
          "PL AC-17: 'Duplicate previous' states its real reason — duplicate_plan copies the OPEN plan, and this build keeps exactly one, so there is no past service to choose from");
-      ok(el("plan-empty-bundle").disabled && !!el("plan-empty-no-bundle") &&
-         /media/i.test(el("plan-empty-no-bundle").textContent),
-         "PL AC-17: FR-139's plan BUNDLE is a named, disabled affordance — the run-sheet import must not stand in for it and silently drop every operator's media");
+      // --- FR-139: the plan BUNDLE import is live, previewed, and installs only on confirm -----
+      ok(!el("plan-empty-bundle").disabled && !el("plan-empty-no-bundle"),
+         "FR-139: 'Import a plan bundle…' is a live control with edit permission (it was a disabled placeholder)");
+      var BUNDLE_PREVIEW = { outcome: "ready", token: 41, preview: {
+        name: "Christmas Eve", item_count: 3, kinds: [["slide_group", 1], ["song", 1], ["media", 1]],
+        decks: [{ item: 1, title: "Nativity slides", label: "Nativity", in_library: false }],
+        media_not_carried: [{ item: 3, title: "Countdown", name: "countdown.mp4" }],
+        themed_items: 2, format_version: 1, app_version: "0.1.0" } };
+      window.__bundlePreviewReply = BUNDLE_PREVIEW;
+      var bcBefore = plCalls("confirm_plan_bundle").length;
+      el("plan-empty-bundle").click();
+      await waitFor(function(){ return !!document.querySelector(".pm-confirm"); }, 25);
+      var bDlg = document.querySelector(".pm-confirm");
+      var bText = bDlg ? bDlg.textContent : "";
+      ok(!!bDlg && /Presentations are not part of the bundle/.test(bText),
+         "FR-139: the import preview states that presentations are not part of the bundle (owner decision 2026-11-29)");
+      ok(/not in this library/.test(bText) && /Nativity/.test(bText) && !/deleted|removed/i.test(bText),
+         "FR-139: a presentation the library lacks is named as 'not in this library', never as deleted or removed");
+      ok(/countdown\.mp4/.test(bText) && /not carried/.test(bText),
+         "FR-139: media the bundle does not carry is listed by name, so the relink is explicit, never a silent broken item");
+      ok(/2 items name its own theme/.test(bText) && /isn't in this library is not kept/.test(bText) &&
+         /use the default theme/.test(bText) && !/falls back/.test(bText),
+         "FR-139 (review): a theme the host lacks is said to be NOT KEPT (the host drops it), never to 'fall back'");
+      ok(/3 items/.test(bText) && el("pm-prompt-input").value === "Christmas Eve",
+         "FR-139: the preview says what will be created, with the bundle's own name prefilled");
+      ok(plCalls("confirm_plan_bundle").length === bcBefore,
+         "FR-139: previewing installs nothing — no confirm is sent before the operator confirms");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      await sleep(20);
+      ok(plCalls("confirm_plan_bundle").length === bcBefore && !document.querySelector(".pm-confirm"),
+         "FR-139: cancelling the preview sends nothing and changes nothing");
+      el("plan-empty-bundle").click();
+      // The preview opens after an async host round trip: wait for the dialog (bounded) rather
+      // than a fixed 30 ms, which an interleaved 1 s view poll could outlast.
+      await waitFor(function(){ return !!el("pm-prompt-input"); }, 25);
+      el("pm-prompt-input").value = "Christmas Eve 2026";
+      dlgOk().click();
+      await sleep(40);
+      var bcCalls = plCalls("confirm_plan_bundle");
+      var bcLast = bcCalls.length ? bcCalls[bcCalls.length - 1].args || {} : {};
+      ok(bcCalls.length === bcBefore + 1 && bcLast.token === 41 && bcLast.name === "Christmas Eve 2026",
+         "FR-139: confirming sends exactly one confirm_plan_bundle carrying the preview's token and the chosen name");
+      ok(document.querySelectorAll("#plan-b-list .plan-b-row").length === 1,
+         "FR-139: ...and the run sheet re-renders from the view the HOST returned");
+      window.__bundlePreviewReply = { outcome: "rejected", reason: "this plan bundle was made by a newer version of SelahCue" };
+      openPlan(emptyLife({ publish: PUB_CLEAN }));
+      var bcRej = plCalls("confirm_plan_bundle").length;
+      el("plan-empty-bundle").click();
+      await sleep(30);
+      ok(!document.querySelector(".pm-confirm") && plCalls("confirm_plan_bundle").length === bcRej &&
+         /newer version/.test(el("plan-notice").textContent) && /Nothing was changed/.test(el("plan-notice").textContent),
+         "FR-139: a refused bundle (version too new) opens no dialog, installs nothing and says nothing changed");
+      window.__bundlePreviewReply = null;
+      // Export lives in the Plan Summary beside Duplicate, and reports that presentations stay.
+      openPlan(lifeView({ publish: PUB_CLEAN }));
+      var exBefore = plCalls("export_plan_bundle").length;
+      ok(!!el("plan-sum-export") && !el("plan-sum-export").disabled && !!el("plan-sum-import-bundle"),
+         "FR-139: the Plan Summary offers 'Export plan…' and 'Import plan bundle…'");
+      el("plan-sum-export").click();
+      await sleep(30);
+      ok(plCalls("export_plan_bundle").length === exBefore + 1 &&
+         /Exported 2 items/.test(el("plan-notice").textContent) && /not part of the bundle/.test(el("plan-notice").textContent),
+         "FR-139: export sends export_plan_bundle and the notice says presentations and media are not carried");
+      window.__bundleExportRejectOnce = true;
+      el("plan-sum-export").click();
+      await sleep(30);
+      ok(!!el("plan-notice").querySelector("p[role=alert]") && /couldn't be saved/.test(el("plan-notice").textContent),
+         "FR-139: a failed export is reported in the host's own words, as an alert");
+      var nilCard = planDeckCard({ kind: "deck", id: 0, label: "Nativity", status: "missing" });
+      ok(/not in this library/.test(nilCard.textContent) && !/deleted/.test(nilCard.textContent),
+         "FR-139: an imported link the library lacks (deck 0) reads 'not in this library', not 'deleted'");
+      var goneCard = planDeckCard({ kind: "deck", id: 987654, label: "Old deck", status: "missing" });
+      ok(/deleted from the library/.test(goneCard.textContent),
+         "FR-139 (control): a link to a deck this library really deleted still says so");
 
       // --- import: a run-sheet item list, typed per line ----------------------------------------
       openPlan(emptyLife({ publish: PUB_CLEAN }));
@@ -13823,15 +14275,21 @@ DRIVER = r"""
       // without a mouse.
       openPlan(emptyLife({ publish: PUB_CLEAN, plan_templates: PL_TEMPLATES }));
       el("plan-empty-import").click();
-      await sleep(20);
+      // Wait for the dialog itself, not a fixed 20 ms: the previous dialog's Escape close and
+      // the app's 1 Hz poll can land in that window, and a missing input then threw and took the
+      // whole run down (seen when 17tnw2bmc7j's NDI checks shifted the poll phase).
+      await waitFor(function(){ return !!el("pm-prompt-input"); });
       el("pm-prompt-input").focus();
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
       ok(document.activeElement === el("plan-import-text"),
          "PL AC-36 (Cody M2): the dialog's Tab trap reaches the run-sheet textarea — content opts.body adds must be reachable, or the import dialog cannot be operated without a mouse");
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await sleep(20);
+      // Re-open the empty plan: the 1 Hz poll can land in the Escape's yield above and redraw
+      // the plan from the harness's default view, which has no empty-plan template button.
+      openPlan(emptyLife({ publish: PUB_CLEAN, plan_templates: PL_TEMPLATES }));
       el("plan-empty-template").click();
-      await sleep(20);
+      await waitFor(function(){ return !!el("pm-prompt-input"); });
       el("pm-prompt-input").focus();
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
       ok(document.activeElement === document.getElementById("plan-tpl-1"),
@@ -17415,11 +17873,130 @@ DRIVER = r"""
         ok(/Young's Literal Translation/.test(abRows[5].textContent) && !/Public Domain/.test(abRows[5].textContent),
            "Settings/About: the one downloadable (not-yet-installed) translation does NOT get the Public Domain badge its bundled siblings get — the code reads downloadable, not a hardcoded assumption every entry is bundled");
 
-        // Update status: honestly inert — a real, disabled, labelled control, never a fake "UP TO DATE".
-        ok(el("ab-check-update").disabled && el("ab-check-update").getAttribute("aria-disabled") === "true",
-           "Settings/About: 'Check for updates' is a real disabled control (no update mechanism exists yet) — not a live-looking button that would silently no-op");
-        ok(!/UP TO DATE/.test(el("set-page-about").textContent),
-           "Settings/About: no fabricated 'UP TO DATE' status — this build has no update-check mechanism to report one from");
+        // === Signed updates (FR-155, 86ak0qmza): available / downloading / verified / failed /
+        // blocked while live. Driven by the fake host's update_* commands (window.__upd).
+        // try/catch: a throw here must surface as a named FAIL, not as "NO RESULTS BLOCK".
+        try {
+          function _updCalls(cmd){ return window.__calls.filter(function(c){ return c.cmd === cmd; }).length; }
+          function _updReopen(){ window.__resetSettingsAboutForTest(); setSettingsPage("about"); }
+          ok(_updCalls("update_status") >= 1,
+             "Updates: opening About reads the host's update_status (no update check at startup)");
+          ok(_updCalls("update_check") === 0,
+             "Updates: nothing checks for updates until the operator asks (offline-first)");
+          ok(el("ab-update-badge").textContent === "NOT CHECKED" && !el("ab-check-update").disabled,
+             "Updates: idle state reads NOT CHECKED with a live Check button (\"" + el("ab-update-badge").textContent + "\")");
+          ok(!el("ab-update-devkey").hidden,
+             "Updates: a build trusting the DEVELOPMENT updater key says so on the page");
+          ok(!/UP TO DATE/.test(el("ab-update-row").textContent),
+             "Updates: no 'UP TO DATE' claim before a check has actually run");
+
+          // Unavailable (no key/feed configured, or not in this build): honestly inert.
+          window.__upd.phase = "unavailable"; window.__upd.message = "Updates are not configured in this build.";
+          _updReopen(); await sleep(5);
+          ok(el("ab-check-update").disabled && el("ab-check-update").getAttribute("aria-disabled") === "true" &&
+             el("ab-update-badge").textContent === "UNAVAILABLE",
+             "Updates: an unconfigured build shows UNAVAILABLE with a disabled, aria-disabled Check button");
+          window.__upd.phase = "idle";
+          _updReopen(); await sleep(5);
+
+          // Available.
+          el("ab-check-update").click(); await sleep(5);
+          ok(_updCalls("update_check") === 1, "Updates: Check calls update_check exactly once");
+          ok(el("ab-update-badge").textContent === "AVAILABLE" && el("ab-update-row").getAttribute("data-update-phase") === "available",
+             "Updates: a verified newer version reads AVAILABLE");
+          ok(!el("ab-download-update").hidden && !el("ab-download-update").disabled && /0\.2\.0/.test(el("ab-download-update").textContent),
+             "Updates: Download is offered and names the version (\"" + el("ab-download-update").textContent + "\")");
+          ok(el("ab-install-update").hidden, "Updates: Install is not offered before the download verified");
+
+          // Blocked while live: download refused in the page AND by the (fake) host.
+          window.__upd.live_blocker = "scripture is on the audience output";
+          _updReopen(); await sleep(5);
+          ok(el("ab-download-update").disabled && !el("ab-update-live").hidden && /Not while live/.test(el("ab-update-live").textContent),
+             "Updates: while live, Download is disabled and the page says why (\"" + el("ab-update-live").textContent.slice(0, 60) + "\")");
+          el("ab-download-update").click(); await sleep(5);
+          ok(_updCalls("update_download") === 0, "Updates: a disabled Download sends nothing to the host while live");
+          window.__upd.live_blocker = null;
+          _updReopen(); await sleep(5);
+          ok(!el("ab-download-update").disabled && el("ab-update-live").hidden,
+             "Updates: clearing the output re-enables Download (positive control for the live guard)");
+
+          // Downloading -> verified.
+          el("ab-download-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "DOWNLOADING" && !el("ab-update-progress").hidden && el("ab-update-progress").value === 40,
+             "Updates: downloading shows DOWNLOADING with real progress (" + el("ab-update-progress").value + "%)");
+          ok(el("ab-check-update").disabled, "Updates: Check is disabled while a download runs");
+          await sleep(40);
+          ok(el("ab-update-badge").textContent === "VERIFIED" && el("ab-update-progress").hidden,
+             "Updates: a downloaded file whose hash matched the signed value reads VERIFIED");
+          ok(!el("ab-install-update").hidden && !el("ab-install-update").disabled && el("ab-download-update").hidden,
+             "Updates: Install is offered only once verified");
+
+          // Install blocked while live, then allowed.
+          window.__upd.live_blocker = "a plan item is on the audience output";
+          _updReopen(); await sleep(5);
+          ok(el("ab-install-update").disabled && /plan item/.test(el("ab-update-live").textContent),
+             "Updates: Install is disabled while a plan item is live — the app never restarts mid-service");
+          el("ab-install-update").click(); await sleep(5);
+          ok(_updCalls("update_install") === 0, "Updates: a disabled Install sends nothing to the host");
+          window.__upd.live_blocker = null;
+          _updReopen(); await sleep(5);
+          el("ab-install-update").click(); await sleep(5);
+          ok(_updCalls("update_install") === 1 && el("ab-update-badge").textContent === "INSTALLING",
+             "Updates: with nothing live, Install hands off to the host and reads INSTALLING");
+
+          // Something went live between the click and the host's re-check: the install is
+          // cancelled (no exit), and the page follows the host back to VERIFIED and says why.
+          window.__upd.phase = "verified";
+          window.__updFinishLive = "a timer is running";
+          _updReopen(); await sleep(5);
+          el("ab-install-update").click(); await sleep(90);
+          ok(el("ab-update-badge").textContent === "VERIFIED" && /not installed: a timer is running/.test(el("ab-update-msg").textContent) &&
+             !el("ab-install-update").hidden,
+             "Updates: going live before the installer starts cancels the install and the page says so (\"" + el("ab-update-msg").textContent.slice(0, 60) + "\")");
+          window.__updFinishLive = null;
+
+          // Failed: a rejected (bad signature) feed is a visible security failure, not silence.
+          window.__upd.phase = "idle";
+          window.__updNext = {phase:"failed", offered_version:null, size_bytes:null, rejected:true,
+            error_code:"bad_signature", message:"The update's signature did not verify. Nothing was installed."};
+          _updReopen(); await sleep(5);
+          el("ab-check-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "REJECTED" && el("ab-update-badge").classList.contains("pp-badge-danger") &&
+             /signature did not verify/.test(el("ab-update-msg").textContent),
+             "Updates: a bad signature reads REJECTED and says nothing was installed");
+          ok(el("ab-download-update").hidden && el("ab-install-update").hidden,
+             "Updates: a rejected update offers neither Download nor Install");
+          ok(el("ab-update-msg").getAttribute("role") === "status",
+             "Updates: status changes are announced to assistive tech");
+          window.__updNext = {phase:"failed", offered_version:null, size_bytes:null, rejected:false,
+            error_code:"offline", message:"Couldn't reach the update service. SelahCue works normally offline."};
+          el("ab-check-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "FAILED" && !el("ab-check-update").disabled,
+             "Updates: offline is an ordinary, retryable FAILED, not a security rejection");
+
+          // Notify-only platforms (macOS, Linux): an available update is announced with where to
+          // get it, and the page offers neither Download nor Install.
+          window.__updNext = {phase:"available", offered_version:"0.2.0", size_bytes:1000000, notify_only:true,
+            download_page:"https://selahcue.example/download", rejected:false, error_code:null,
+            message:"Version 0.2.0 is available. Download it from the SelahCue download page and install it when nothing is live."};
+          el("ab-check-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "AVAILABLE" && el("ab-download-update").hidden && el("ab-install-update").hidden &&
+             /selahcue\.example\/download/.test(el("ab-update-msg").textContent),
+             "Updates: a notify-only platform announces the version and the download page, with no Download or Install");
+          window.__updNext = null;
+          window.__upd.notify_only = false;
+
+          // Operator-only: every update element lives inside the Settings page, none elsewhere.
+          var updEls = document.querySelectorAll('[id^="ab-update"], #ab-check-update, #ab-download-update, #ab-install-update');
+          ok(updEls.length >= 8 && Array.prototype.every.call(updEls, function(n){ return !!n.closest("#set-page-about"); }),
+             "Updates: update state renders only on the operator's About page (" + updEls.length + " elements)");
+          window.__updNext = null;
+          window.__upd = null;
+        } catch (updErr) {
+          ok(false, "Updates: the update-state block threw (" + updErr + ")");
+          window.__updNext = null;
+          window.__upd = null;
+        }
 
         // DPA row: driven by the REAL providers_view().any_cloud_enabled — flips with real state,
         // never a static "SHOWN WITH CLOUD" pill regardless of whether cloud is actually on. This
@@ -17613,7 +18190,12 @@ DRIVER = r"""
         var mkCount = function (cmd, from) { return window.__calls.slice(from).filter(function (c) { return c.cmd === cmd; }).length; };
         // (1) The download dialog is modal: with focus on one of its buttons, → and a double Esc
         // must never reach Live (they used to fire Next and Clear All behind it).
+        // Review fix 3: when it appears, focus moves INTO it (onto its title), so a native Enter /
+        // Space cannot re-activate the control behind the scrim, nor Cancel the download.
+        el("blackout").focus();
         window.__dlModal.onPhase({phase:"downloading", done:1, total:10, pct:10});
+        ok(document.activeElement === el("dl-modal-title") && el("dl-modal").contains(document.activeElement),
+           "Modal: the download dialog takes focus (its title) when it appears, off the control behind the scrim");
         el("dl-modal-hide").focus();
         el("dl-modal-hide").dispatchEvent(new KeyboardEvent("keydown", {key:"k", metaKey:true, bubbles:true, cancelable:true}));
         ok(!el("dl-modal-back").hidden && !(window.__cmdPalette && window.__cmdPalette.isOpen()),
@@ -19012,6 +19594,112 @@ DRIVER = r"""
       NT.reap();
       // NOTIF-BLOCK-END
 
+      // ---- Dialogs, part 2 (17tnw2bm4bd, owner 2026-11-29): account setup is a dialog, every dialog
+      // shares one header / × / width set / radius, and only the emergency chords pierce. Runs before
+      // the BETA block: the first account view the app ever receives decides whether first-run shows.
+      try {
+        document.querySelector('.nav-item[data-surface="console"]').click();
+        await sleep(20);
+        var dgCount = function (cmd, from) { return window.__calls.slice(from).filter(function (c) { return c.cmd === cmd; }).length; };
+        var dgNeeded = {revision: 50, setup_state: "needed", device_state: "unregistered", entitlement_state: "unavailable",
+          operation_state: "idle", pending_cleanup: false};
+        window.__acctSkipView = Object.assign({}, dgNeeded, {revision: 51, setup_state: "skipped"});
+        (window.__ev["account-state-changed"] || []).forEach(function (cb) { cb({payload: dgNeeded}); });
+        await waitFor(function () { return !el("account-card").hidden; }, 50);
+        var dgBack = el("account-first-run"), dgCard = el("account-card");
+        ok(!dgCard.hidden && dgCard.getAttribute("role") === "dialog" && dgCard.getAttribute("aria-modal") === "true" &&
+           dgBack.classList.contains("pm-confirm-back") && dgBack.parentElement === document.body && !el("surface-console").contains(dgCard),
+           "DLG-3 account: first-run setup opens as a modal dialog on the shared .pm-confirm-back scrim, outside the console");
+        var dgLabel = document.getElementById(dgCard.getAttribute("aria-labelledby") || "");
+        ok(!!dgLabel && /Activate SelahCue/.test(dgLabel.textContent) && !dgLabel.closest("[hidden]"),
+           "DLG-3 account: the dialog is labelled by the visible state's heading ('" + (dgLabel ? dgLabel.textContent : "") + "')");
+        ok(getComputedStyle(dgBack).position === "fixed" && getComputedStyle(dgBack).bottom === "56px",
+           "DLG-3 account: the scrim stops 56px above the bottom");
+        var dgB = el("blackout").getBoundingClientRect();
+        var dgHit = document.elementFromPoint(dgB.left + dgB.width / 2, dgB.top + dgB.height / 2);
+        ok(!!dgHit && el("blackout").contains(dgHit), "DLG-3 account: BLACKOUT is still the element under the pointer with the setup dialog open");
+        ok(el("account-close").classList.contains("sc-dlg-x") && el("account-close").getAttribute("aria-label") === el("account-dismiss").textContent &&
+           /Skip/.test(el("account-close").getAttribute("aria-label")),
+           "DLG-3 account: the shared × says exactly what the card's dismiss button does ('" + el("account-close").getAttribute("aria-label") + "')");
+        var dgBtn = dgCard.querySelector('[data-account-go="enroll"]');
+        dgBtn.focus();
+        var dgTabs = 0;
+        for (var dgi = 0; dgi < 12; dgi++) {
+          document.dispatchEvent(new KeyboardEvent("keydown", {key: "Tab", bubbles: true, cancelable: true}));
+          if (dgCard.contains(document.activeElement)) dgTabs++;
+        }
+        ok(dgTabs === 12, "DLG-3 account: Tab stays inside the setup dialog (" + dgTabs + "/12 presses)");
+        // The emergency chords DO pierce the dialog (owner decision): Ctrl+Shift+B blackouts, and again restores.
+        var dgFrom = window.__calls.length;
+        dgBtn.focus();
+        dgBtn.dispatchEvent(new KeyboardEvent("keydown", {key: "B", code: "KeyB", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true}));
+        await sleep(40);
+        dgBtn.dispatchEvent(new KeyboardEvent("keydown", {key: "B", code: "KeyB", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true}));
+        await sleep(40);
+        ok(dgCount("blackout", dgFrom) === 2 && !dgCard.hidden,
+           "DLG-3 account: the Ctrl/Cmd+Shift+B emergency chord still pierces the setup dialog (and leaves it open)");
+        // With focus on a card button, B / Esc Esc / Enter / arrows used to reach Live. They must not.
+        dgBtn.focus();
+        var dgProbe = await dlgKeyProbe(dgBtn);
+        ok(dgProbe.openAfterKeys && dgProbe.leaked.length === 0,
+           "DLG-3 account: B, Enter, arrows, Space, Backspace, '.' and Esc Esc on a setup-card button never reach Live (leaked: " + JSON.stringify(dgProbe.leaked) + ")");
+        await waitFor(function () { return dgCard.hidden; }, 50);
+        ok(dgCard.hidden && dgBack.hidden && !dgBack.classList.contains("pm-confirm-back") && dgCount("account_skip_setup", dgFrom) === 1,
+           "DLG-3 account: Esc does what the dismiss button says (Skip — set up later, once), and the dialog and its sentinel are gone");
+        // Control: with the dialog gone the same probe DOES reach Live (the checks above are not vacuous).
+        var dgCtl = await dlgKeyProbe(el("plan-wrap"));
+        ok(dgCtl.leaked.indexOf("blackout") >= 0 && dgCtl.leaked.indexOf("next") >= 0 && dgCtl.leaked.indexOf("go_live") + dgCtl.leaked.indexOf("present_authored") > -2,
+           "DLG keys (control): with no dialog open the same keys reach Live (" + JSON.stringify(dgCtl.leaked) + ")");
+        if (dgCtl.leaked.indexOf("blackout") >= 0) { el("plan-wrap").dispatchEvent(new KeyboardEvent("keydown", {key: "b", bubbles: true, cancelable: true})); await sleep(40); }
+
+        // The SAME dialog from Settings › Account › "Set up this device".
+        document.querySelector('.nav-item[data-surface="settings"]').click();
+        setSettingsPage("account");
+        await waitFor(function () { return !el("account-start-setup").hidden && !el("account-start-setup").disabled; }, 50);
+        var dgOpener = el("account-start-setup");
+        dgOpener.focus();
+        dgOpener.click();
+        await waitFor(function () { return !dgCard.hidden; }, 50);
+        ok(!dgCard.hidden && dgBack.classList.contains("pm-confirm-back") && el("account-close").getAttribute("aria-label") === "Back to Account" &&
+           dgCard.contains(document.activeElement),
+           "DLG-3 account: Settings › Account › Set up this device opens the same card as a dialog, focus inside, × = 'Back to Account'");
+        document.activeElement.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}));
+        await waitFor(function () { return dgCard.hidden; }, 50);
+        ok(dgCard.hidden && !dgBack.classList.contains("pm-confirm-back") && document.activeElement === el("account-start-setup"),
+           "DLG-3 account: Esc closes the Settings copy and focus returns to 'Set up this device'");
+
+        // DLG-4: one header and one × across every dialog (and the notification popover's ×).
+        document.querySelector('.nav-item[data-surface="console"]').click();
+        await sleep(20);
+        pmConfirm({title: "Probe", body: "A probe confirm.", onConfirm: function () {}});
+        var dgConfirm = document.querySelector(".pm-confirm-back .pm-confirm");
+        var dgXs = [["confirm", dgConfirm && dgConfirm.querySelector(".sc-dlg-head > .sc-dlg-x")], ["palette", el("cmd-close")],
+          ["search", el("gsearch-close")], ["shortcuts", el("sc-close")], ["notifications", el("notif-close")],
+          ["download", el("dl-modal-x")], ["account", el("account-close")], ["consent", null]];
+        var dgSig = function (b) { var c = getComputedStyle(b); return [c.width, c.height, c.borderTopLeftRadius, c.borderTopWidth, c.fontSize, c.backgroundColor].join("|"); };
+        var dgRef = dgXs[0][1] ? dgSig(dgXs[0][1]) : "none";
+        var dgOdd = dgXs.filter(function (x) { return x[1] && (dgSig(x[1]) !== dgRef || !x[1].getAttribute("aria-label") || x[1].textContent.trim() !== "\u2715"); }).map(function (x) { return x[0]; });
+        ok(!!dgXs[0][1] && dgXs.filter(function (x) { return x[1]; }).length === 7 && dgOdd.length === 0 && /^28px\|28px\|8px/.test(dgRef),
+           "DLG-4: every dialog's × (confirm, palette, search, shortcuts, notifications, download, account) is the one shared 28px × with an aria-label (" + dgRef + "; odd: " + JSON.stringify(dgOdd) + ")");
+        var dgTitle = dgConfirm && dgConfirm.querySelector(".sc-dlg-head > .sc-dlg-title");
+        ok(!!dgTitle && dgTitle.id === "pm-confirm-title" && dgConfirm.classList.contains("sc-dlg-sm") &&
+           getComputedStyle(dgConfirm).borderTopLeftRadius === "14px" && Math.round(dgConfirm.getBoundingClientRect().width) === 420,
+           "DLG-4: the confirm uses the shared header (title + ×), the sm width (420px) and the shared 14px radius");
+        document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true, cancelable: true}));
+        ok(!document.querySelector(".pm-confirm-back"), "DLG-4: Esc closes the probe confirm");
+        var dgPal = el("cmd-palette").querySelector(".cmd-box");
+        ok(dgPal.classList.contains("sc-dlg-md") && getComputedStyle(dgPal).borderTopLeftRadius === "14px" &&
+           el("shortcuts").querySelector(".cmd-box").classList.contains("sc-dlg-md") && el("shortcuts").querySelector(".sc-dlg-head") &&
+           dgCard.classList.contains("sc-dlg-md"),
+           "DLG-4: the palette, search, shortcuts and account dialogs take widths from the fixed set (md) and the shared radius");
+        // The palette's × is reachable by Tab and closes it (it used to have no close control at all).
+        window.__cmdPalette.open();
+        el("cmd-input").dispatchEvent(new KeyboardEvent("keydown", {key: "Tab", bubbles: true, cancelable: true}));
+        var dgPalX = document.activeElement === el("cmd-close");
+        el("cmd-close").click();
+        ok(dgPalX && !window.__cmdPalette.isOpen(), "DLG-4: Tab reaches the palette's × and clicking it closes the palette");
+      } catch (e) { R.push("FAIL: DLG block threw " + e.message); }
+
       // ---- Beta licensing (17tnw2bhkd2): the Account page reads a signed plan end and shows dates in words.
       try {
         window.__acctView = {revision: 90, setup_state: "completed", device_state: "unregistered",
@@ -19050,6 +19738,207 @@ DRIVER = r"""
            "BETA-7: POLICY_DENIED during activation keeps the activation-policy text exactly (got '" + el("account-status-error").textContent + "')");
         window.__acctView = null;
       } catch (e) { R.push("FAIL: BETA block threw " + e.message); }
+
+      // === W3 timers (17tnw2bawu7 / 17tnw2bawvw): up to 8 named timers, each with its own
+      // TIME UP, in the Service Timer panel. Every action goes through the one timer_command
+      // entry point and the console's own pmPrompt / pmConfirm dialogs. ===
+      try {
+        // The block before this one leaves Settings open: the panel must be on screen, or
+        // focus() on its rows is a silent no-op.
+        document.querySelector('.nav-item[data-surface="console"]').click();
+        el("rtab-timer").click();
+        el("seg-timer").click();
+        await waitFor(function(){ return el("timer-list").getClientRects().length > 0; }, 25);
+        ok(el("timer-list").getClientRects().length > 0, "W3-0 (premise): the Service Timer panel is on screen");
+        var w3Calls = function(){ return window.__calls.filter(function(c){ return c.cmd === "timer_command"; }); };
+        var w3Last = function(){ var c = w3Calls(); return c.length ? c[c.length - 1].args.command : null; };
+        var w3Ctrl = function(){ return window.__calls.filter(function(c){ return ["next","go_live","clear","blackout","select","start_timer","stop_timer"].indexOf(c.cmd) >= 0; }).length; };
+        var w3CtrlBefore = w3Ctrl();
+        var w3Prompt = function(){ return document.querySelector(".pm-confirm-back .pm-confirm[role=dialog]"); };
+        var w3Submit = function(v){
+          var inp = el("pm-prompt-input"); inp.value = v;
+          document.querySelector(".pm-confirm-back .pm-btn-primary").click();
+        };
+        var w3Row = function(id){ return el("timer-pick-" + id); };
+        window.__timerNextId = 1;
+        V.timers = [];
+        // Host-data changes are rendered directly (mirroring the next view poll) rather than
+        // waited for: the suite runs close to its virtual-time budget.
+        var w3Render = function(){ lastRendered = ""; render(JSON.parse(JSON.stringify(V))); };
+        w3Render();
+        ok(el("stab-timer").contains(el("timer-list")) && el("stab-timer").contains(el("timer-add")),
+           "W3-1: the timers list and Add control live in the Service Timer panel");
+        ok(el("timer-add").getAttribute("aria-disabled") === "false" && el("timer-add-reason").hidden,
+           "W3-2: with no timers the Add control is enabled and states no reason");
+
+        // Add: the console's pmPrompt, then exactly one create_timer with the typed name.
+        var w3N = w3Calls().length;
+        el("timer-add").click();
+        ok(!!w3Prompt() && el("pm-prompt-title").textContent === "Add timer",
+           "W3-3: Add opens the console's pmPrompt dialog (role=dialog) titled 'Add timer'");
+        ok(document.activeElement === el("pm-prompt-input"), "W3-4: the name field has focus in the Add dialog");
+        w3Submit("  Sermon  ");
+        await settleMicro(function(){ return !!w3Row(1); });
+        ok(w3Calls().length === w3N + 1 && JSON.stringify(w3Last()) === JSON.stringify({cmd:"create_timer", name:"Sermon"}),
+           "W3-5: Add sends ONE create_timer with the trimmed name (got " + JSON.stringify(w3Last()) + ")");
+        ok(!w3Prompt(), "W3-6: the dialog closes after Add");
+        ok(w3Row(1).querySelector(".timer-name").textContent === "Sermon" && w3Row(1).getAttribute("aria-pressed") === "true",
+           "W3-7: the new timer is listed by name and, as the only one, shown selected (aria-pressed)");
+        ok(el("timer-count").textContent === "1 of 8", "W3-8: the count states how many of the 8 are in use (got '" + el("timer-count").textContent + "')");
+
+        // A name over the 40-character limit is refused inside the dialog and nothing is sent.
+        w3N = w3Calls().length;
+        el("timer-add").click();
+        w3Submit("x".repeat(41));
+        ok(!!w3Prompt() && !el("pm-prompt-error").hidden && w3Calls().length === w3N,
+           "W3-9: a 41-character name is refused in the dialog (role=alert shown) and sends nothing");
+        document.querySelector(".pm-confirm-back .pm-btn-ghost").click();
+
+        // Second timer: not selected (creating never changes what the stage shows).
+        el("timer-add").click();
+        w3Submit("");
+        await settleMicro(function(){ return !!w3Row(2); });
+        ok(w3Row(2).getAttribute("aria-pressed") === "false" && w3Row(1).getAttribute("aria-pressed") === "true",
+           "W3-10: a second timer is added unselected; the first stays selected");
+        ok(w3Row(2).querySelector(".timer-name").textContent === "Timer 2", "W3-11: a blank name gets the host's numbered name");
+
+        // Select.
+        w3Row(2).click();
+        await settleMicro(function(){ return w3Row(2) && w3Row(2).getAttribute("aria-pressed") === "true"; });
+        ok(JSON.stringify(w3Last()) === JSON.stringify({cmd:"select_timer", timer_id:2}) && w3Row(1).getAttribute("aria-pressed") === "false",
+           "W3-12: clicking a timer sends select_timer with its id and the selection moves to it");
+        w3N = w3Calls().length;
+        w3Row(2).click();
+        ok(w3Calls().length === w3N, "W3-13: clicking the already-selected timer sends nothing");
+
+        // Rename: blank refused, then a real name.
+        el("timer-rename-2").click();
+        ok(!!w3Prompt() && el("pm-prompt-input").value === "Timer 2", "W3-14: Rename opens pmPrompt pre-filled with the current name");
+        w3N = w3Calls().length;
+        w3Submit("   ");
+        ok(!!w3Prompt() && !el("pm-prompt-error").hidden && w3Calls().length === w3N, "W3-15: a blank rename is refused in the dialog and sends nothing");
+        w3Submit("Announcements");
+        await settleMicro(function(){ return w3Row(2) && w3Row(2).querySelector(".timer-name").textContent === "Announcements"; });
+        ok(JSON.stringify(w3Last()) === JSON.stringify({cmd:"rename_timer", timer_id:2, name:"Announcements"}),
+           "W3-16: Rename sends rename_timer with the id and new name");
+
+        // TIME UP: message + behaviour radios; over-long message refused.
+        el("timer-timeup-2").click();
+        var w3Radios = document.querySelectorAll('.pm-confirm-back input[type=radio][name="timer-behaviour"]');
+        ok(w3Radios.length === 3 && document.querySelector('.pm-confirm-back input[value="show_message"]').checked,
+           "W3-17: the TIME UP dialog offers the three behaviours, the current one (show message) checked");
+        ok(el("pm-prompt-input").value === "TIME UP", "W3-18: the TIME UP dialog is pre-filled with the timer's own message");
+        document.querySelector('.pm-confirm-back input[value="count_over"]').click();
+        w3N = w3Calls().length;
+        w3Submit("y".repeat(25));
+        ok(!!w3Prompt() && !el("pm-prompt-error").hidden && w3Calls().length === w3N,
+           "W3-19: a 25-character TIME UP message is refused in the dialog (limit 24) and sends nothing");
+        w3Submit(" Wrap up now ");
+        await settleMicro(function(){ return !w3Prompt(); });
+        ok(JSON.stringify(w3Last()) === JSON.stringify({cmd:"configure_timer", timer_id:2, time_up_message:"Wrap up now", time_up_behaviour:"count_over"}),
+           "W3-20: Save sends configure_timer with the trimmed message and the chosen behaviour (got " + JSON.stringify(w3Last()) + ")");
+
+        // At zero the console readout shows what the STAGE shows for the timer's behaviour (the
+        // wire's time_up is true at zero for all three; selahcue-present `with_time_up`).
+        var w3T2 = function(){ return V.timers.filter(function(t){ return t.id === 2; })[0]; };
+        var w3Big = function(){ return el("timer-big"); };
+        var w3Val = function(){ return w3Row(2).querySelector(".timer-val"); };
+        V.timer = {remaining_secs:30, elapsed_secs:30, time_up:false, warn:false, running:true, total_secs:60};
+        w3T2().state = V.timer;
+        var w3Before = ["show_message","hold_at_zero","count_over"].every(function(b){
+          w3T2().time_up_behaviour = b; w3Render();
+          return w3Big().textContent === "0:30" && w3Val().textContent === "0:30";
+        });
+        ok(w3Before, "W3-21d: before zero every behaviour shows the plain countdown");
+        V.timer = {remaining_secs:0, elapsed_secs:65, time_up:true, warn:false, running:true, total_secs:60};
+        w3T2().state = V.timer;
+        w3T2().time_up_behaviour = "show_message";
+        w3Render();
+        ok(w3Big().textContent === "Wrap up now" && w3Val().textContent === "Wrap up now" &&
+           w3Big().classList.contains("up") && w3Val().classList.contains("up"),
+           "W3-21: Show message: at zero the console readout and the row show the timer's own message, in red");
+        w3T2().time_up_behaviour = "hold_at_zero";
+        w3Render();
+        ok(w3Big().textContent === "0:00" && w3Val().textContent === "0:00" &&
+           w3Big().classList.contains("warn") && !w3Big().classList.contains("up") && !w3Val().classList.contains("up"),
+           "W3-21b: Hold at 0:00: the readout and the row hold 0:00 in amber, no message, no TIME UP red (got '" + w3Big().textContent + "')");
+        w3T2().time_up_behaviour = "count_over";
+        w3Render();
+        ok(w3Big().textContent === "-0:05" && w3Val().textContent === "-0:05" && w3Big().classList.contains("up"),
+           "W3-21c: Count over: the readout and the row count over as -0:05, as the stage does (got '" + w3Big().textContent + "')");
+
+        // Focus survives a poll that rebuilds the list (WCAG 2.4.3).
+        w3Row(1).focus();
+        V.timers[0].name = "Sermon (main)";
+        w3Render();
+        ok(w3Row(1).querySelector(".timer-name").textContent === "Sermon (main)", "W3-22a: a renamed timer is redrawn from the host view");
+        ok(document.activeElement === w3Row(1), "W3-22: keyboard focus stays on the same timer when the list is rebuilt by a poll");
+        ok(["timer-pick-1","timer-rename-1","timer-timeup-1","timer-remove-1"].every(function(id){ return el(id).tagName === "BUTTON" && el(id).tabIndex === 0; }),
+           "W3-23: every row control is a native, Tab-reachable button");
+        ok(/Sermon \(main\)/.test(el("timer-rename-1").getAttribute("aria-label")) && /TIME UP/.test(el("timer-timeup-1").getAttribute("aria-label")),
+           "W3-24: the icon-only row controls carry accessible names that include the timer's name");
+
+        // Remove: pmConfirm, Cancel first and sends nothing; confirm sends remove_timer.
+        w3N = w3Calls().length;
+        el("timer-remove-2").click();
+        ok(confirmOpen() && document.activeElement && document.activeElement.textContent === "Cancel",
+           "W3-25: Remove opens the pmConfirm alertdialog with Cancel focused");
+        ok(/running/i.test(document.querySelector(".pm-confirm-back .pm-confirm-warn").textContent),
+           "W3-26: removing a running timer warns that it is running");
+        var w3Body = function(){ return document.querySelector(".pm-confirm-back .pm-confirm-body").textContent; };
+        var w3Warn = function(){ var w = document.querySelector(".pm-confirm-back .pm-confirm-warn"); return w ? w.textContent : ""; };
+        ok(/“Sermon \(main\)” takes over the stage output/.test(w3Body()) && !/Sermon \(main\)/.test(w3Warn()),
+           "W3-26b: removing the selected timer names the idle timer that takes over the stage and the controls");
+        document.querySelector(".pm-confirm-back .pm-btn-ghost").click();
+        ok(!confirmOpen() && w3Calls().length === w3N && !!w3Row(2), "W3-27: Cancel removes nothing and sends nothing");
+        // A running successor is warned about; an idle timer is preferred over a running one.
+        V.timers[0].state = {remaining_secs:100, elapsed_secs:20, time_up:false, warn:false, running:true, total_secs:120};
+        w3Render();
+        el("timer-remove-2").click();
+        ok(/“Sermon \(main\)” is running/.test(w3Warn()),
+           "W3-26c: when the timer taking over is running, the confirm warns that its countdown will show");
+        document.querySelector(".pm-confirm-back .pm-btn-ghost").click();
+        V.timers.push({id:3, name:"Spare", time_up_message:"TIME UP", time_up_behaviour:"show_message", selected:false});
+        w3Render();
+        el("timer-remove-2").click();
+        ok(/“Spare” takes over/.test(w3Body()) && !/is running: its countdown/.test(w3Warn()),
+           "W3-26d: an idle timer takes over in preference to the first, running one (the host's rule)");
+        document.querySelector(".pm-confirm-back .pm-btn-ghost").click();
+        V.timers.pop();
+        delete V.timers[0].state;
+        w3Render();
+        ok(w3Calls().length === w3N, "W3-26e: none of those cancelled confirms sent anything");
+        el("timer-remove-2").click();
+        confirmModal();
+        await settleMicro(function(){ return !w3Row(2); });
+        ok(JSON.stringify(w3Last()) === JSON.stringify({cmd:"remove_timer", timer_id:2}), "W3-28: confirming sends remove_timer with the id");
+        ok(w3Row(1).getAttribute("aria-pressed") === "true", "W3-29: removing the selected timer selects the remaining one");
+
+        // The cap: 8 timers disable Add (focusable, with the reason), and Add then does nothing.
+        V.timer = null;
+        V.timers = [];
+        for (var w3i = 1; w3i <= 8; w3i++) V.timers.push({id:100 + w3i, name:"T" + w3i, time_up_message:"TIME UP", time_up_behaviour:"show_message", selected: w3i === 1});
+        w3Render();
+        ok(el("timer-add").getAttribute("aria-disabled") === "true" && el("timer-add").tabIndex === 0,
+           "W3-30: at 8 timers Add is disabled (aria-disabled) but still keyboard-reachable");
+        ok(!el("timer-add-reason").hidden && /8 timers/.test(el("timer-add-reason").textContent) &&
+           el("timer-add").getAttribute("aria-describedby") === "timer-add-reason",
+           "W3-31: at the cap the reason is shown and is the Add control's description (got '" + el("timer-add-reason").textContent + "')");
+        w3N = w3Calls().length;
+        el("timer-add").click();
+        ok(!w3Prompt() && w3Calls().length === w3N, "W3-32: at the cap Add opens no dialog and sends nothing");
+        ok(el("timer-count").textContent === "8 of 8", "W3-33: the count reads 8 of 8");
+        // Positive control for the cap: one fewer re-enables Add.
+        V.timers.pop();
+        w3Render();
+        ok(el("timer-add").getAttribute("aria-disabled") === "false" && el("timer-add-reason").hidden,
+           "W3-34: with 7 timers Add is enabled again and the reason is gone");
+
+        ok(w3Ctrl() === w3CtrlBefore, "W3-35: no timer-list action sent a live-control command (go_live/next/clear/blackout/start/stop)");
+        V.timers = [];
+        V.timer = null;
+        w3Render();
+      } catch (e) { R.push("FAIL: W3 timers block threw " + e.message); }
 
     } catch(e){ R.push("FAIL: exception "+e.message+" @ "+(e.stack||"").split("\n")[1]); }
     el("__r").textContent = "RESULTS\n"+R.join("\n")+"\nDONE("+R.length+")";
@@ -19124,7 +20013,12 @@ try:
          # it to ~73 s: 90 s leaves the same ~17 s. Keep the budget TIGHT — unused budget is not free:
          # Chrome fast-forwards the remainder too, and a 150 s budget made the same run take ~38 s of wall
          # clock instead of ~20 s.
-         "--virtual-time-budget=90000"],
+         # Raised again to 105000 for 17tnw2bmc7j (NDI Runtime install flow). Measured by reading
+         # performance.now() at the end: origin/main 59304570 already ends at 89.7 s of the 90 s
+         # budget (~0.3 s headroom, so any addition overflows into "NO RESULTS BLOCK"), and the new
+         # NDI block takes the run to ~92.2 s. 105 s restores ~12.8 s of headroom, below the
+         # earlier ~17 s, to keep the budget tight.
+         "--virtual-time-budget=105000"],
         timeout=_CHROME_TIMEOUT_S)
 except OSError as error:
     # Includes executable-image/interpreter errors that isfile/X_OK cannot detect, and local

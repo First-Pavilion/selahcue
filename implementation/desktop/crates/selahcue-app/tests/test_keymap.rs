@@ -204,6 +204,29 @@ fn operator_webview_mirrors_the_canonical_keymap_and_pierces_modals() {
         "emergency chords must be matched before the input-focus early return \
          (else they would not pierce a focused field/dialog)"
     );
+
+    // DIALOG GUARD (17tnw2bm4bd, owner decision 2026-11-29, UX-CANONICAL §3): only the
+    // chords pierce an open dialog. Every dialog carries the `.pm-confirm-back` sentinel
+    // (scDialog / scDialogOpen), and the keymap returns on it — disarming the double-Esc —
+    // AFTER the two chords and BEFORE the command palette (⌘K) and every plain live key.
+    // The behavioural half (B, Esc Esc, Enter, arrows in each dialog never reach Live) is
+    // the headless gate's DLG-1..3 probes.
+    let dialog_guard = "if (document.querySelector(\".pm-confirm-back\")) {\n          disarm();\n          return;\n        }";
+    let guard_at = html
+        .find(dialog_guard)
+        .expect("the keymap's dialog guard (return on .pm-confirm-back, disarming Esc) is present");
+    let palette_at = html
+        .find("if (window.__cmdPalette) window.__cmdPalette.open();")
+        .expect("the ⌘K palette handler is present");
+    assert!(
+        blackout_at < guard_at && clear_at < guard_at && guard_at < palette_at && guard_at < bail,
+        "the dialog guard must sit after the emergency chords (they pierce) and before ⌘K and \
+         the plain live keys (they must not)"
+    );
+    assert!(
+        html.contains("h.back.classList.add(\"pm-confirm-back\", \"sc-dlg-back\");"),
+        "scDialogOpen must put the .pm-confirm-back sentinel on every registered dialog"
+    );
 }
 
 #[test]

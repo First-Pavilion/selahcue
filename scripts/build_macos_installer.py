@@ -19,7 +19,8 @@ PORTABLE_WHISPER = dict.fromkeys(
     ("GGML_NATIVE", "GGML_SSE42", "GGML_AVX", "GGML_AVX2", "GGML_BMI2", "GGML_FMA", "GGML_F16C"),
     "OFF",
 )
-RPATH_FLAG = "-C link-arg=-Wl,-rpath,@executable_path/../Frameworks"
+# Names that are an NDI runtime, matched on base names anywhere in the .app (17tnw2bmc7j).
+NDI_RUNTIME_NAMES = re.compile(r"^(libndi.*|processing\.ndi\..*\.dll)$", re.IGNORECASE)
 TAURI_VERSION = "tauri-cli 2.12.4"
 DMG_NAME = "SelahCue Operator_0.1.0_universal.dmg"
 
@@ -28,9 +29,12 @@ class PackagingError(RuntimeError):
     pass
 
 
-def build_environment(sdk: Path, *, operator_target_dir: Path | None = None) -> dict[str, str]:
+def build_environment(*, operator_target_dir: Path | None = None) -> dict[str, str]:
     # Derive the tool paths from the actual account home. Keep invocation-specific
     # state and provider, compiler, loader and signing overrides out of Cargo.
+    # No NDI_SDK_DIR: grafton-ndi 3 needs no SDK to build for macOS. The .app ships no NDI
+    # runtime (17tnw2bmc7j); the sidecar loads NDI's official /usr/local/lib/libndi.dylib only
+    # after its signature verified as NDI's, so it needs no Frameworks rpath either.
     home = Path.home()
     env = {
         "HOME": str(home),
@@ -38,8 +42,6 @@ def build_environment(sdk: Path, *, operator_target_dir: Path | None = None) -> 
         "TMPDIR": "/private/tmp",
         "CARGO_BUILD_JOBS": "1",
         "MACOSX_DEPLOYMENT_TARGET": "13.0",
-        "NDI_SDK_DIR": str(sdk),
-        "RUSTFLAGS": RPATH_FLAG,
     }
     if operator_target_dir is not None:
         env.update(PORTABLE_WHISPER, CARGO_TARGET_DIR=str(operator_target_dir), CI="true")
@@ -69,6 +71,31 @@ def sidecar_artifact(receipt: str, target_dir: Path, target: str) -> Path:
     if architectures(binary) != {arch}:
         raise PackagingError(f"Cargo emitted selahcue-output without the expected single {arch} slice")
     return binary
+
+
+def ndi_files(app: Path) -> list[Path]:
+    """Every file or symlink in the .app whose name is an NDI runtime."""
+    return sorted(p for p in app.rglob("*") if NDI_RUNTIME_NAMES.match(p.name))
+
+
+def check_app_bundle(app: Path) -> None:
+    """The built .app must ship the universal sidecar and no NDI runtime (17tnw2bmc7j).
+
+    SelahCue no longer bundles NDI: the sidecar loads NDI's official, user-installed runtime
+    after verifying NDI's Developer ID signature (selahcue-ndi-runtime). The sidecar check is
+    the positive anchor, so a bundle this function could not really read never passes as
+    "no NDI".
+    """
+    sidecar = app / "Contents/MacOS/selahcue-output"
+    if not sidecar.is_file():
+        raise PackagingError(f"The app does not ship the selahcue-output sidecar: {app}")
+    slices = architectures(sidecar)
+    if slices != set(ARCHITECTURES.values()):
+        raise PackagingError(f"The bundled sidecar must be universal, found {sorted(slices)}")
+    found = ndi_files(app)
+    if found:
+        shown = ", ".join(str(p.relative_to(app)) for p in found)
+        raise PackagingError(f"The app ships an NDI runtime, which SelahCue no longer bundles: {shown}")
 
 
 def check_whisper_flags(target_dir: Path) -> dict[str, str]:
@@ -138,14 +165,9 @@ def build_installer(root: Path, output: Path, cli: Path) -> Path:
         raise PackagingError("The universal DMG must be built on macOS")
     desktop = root / "implementation/desktop"
     operator = desktop / "crates/selahcue-operator"
-    sdk = desktop / "vendor/ndi/macos"
-    env = build_environment(sdk)
+    env = build_environment()
     if subprocess.check_output([str(cli), "tauri", "--version"], env=env, text=True).strip() != TAURI_VERSION:
         raise PackagingError(f"Preflight requires {TAURI_VERSION}")
-    if not (sdk / "include/Processing.NDI.Lib.h").is_file() or not (sdk / "lib/libndi.dylib").is_file():
-        raise PackagingError("Stage the macOS NDI SDK under implementation/desktop/vendor/ndi/macos")
-    if architectures(sdk / "lib/libndi.dylib") != set(ARCHITECTURES.values()):
-        raise PackagingError("The NDI dylib must be universal")
     output.mkdir(parents=True, exist_ok=True)
     candidate = output / DMG_NAME
     require_new_file(candidate)
@@ -173,13 +195,17 @@ def build_installer(root: Path, output: Path, cli: Path) -> Path:
         raise PackagingError("The staged sidecar must contain both slices")
     shutil.copy2(lipo_output, universal)
 
-    operator_env = build_environment(sdk, operator_target_dir=target_dir)
+    operator_env = build_environment(operator_target_dir=target_dir)
     tauri = [str(cli), "tauri"]
     options = ["--target", "universal-apple-darwin", "--features", "stt", "--ci"]
     run([*tauri, "build", *options, "--no-bundle", "--", "--locked"], operator, operator_env, work / "tauri-build")
     for arch, receipt in check_whisper_flags(target_dir).items():
         (work / f"whisper-{arch}.txt").write_text(receipt)
     run([*tauri, "bundle", *options, "--bundles", "dmg"], operator, operator_env, work / "tauri-bundle")
+    apps = list((target_dir / "universal-apple-darwin/release/bundle/macos").glob("*.app"))
+    if len(apps) != 1:
+        raise PackagingError(f"Expected one .app from Tauri, found {len(apps)}")
+    check_app_bundle(apps[0])
     package = target_dir / "universal-apple-darwin/release/bundle/dmg" / DMG_NAME
     if not package.is_file() or package.stat().st_size == 0:
         raise PackagingError("Tauri did not produce the expected DMG")

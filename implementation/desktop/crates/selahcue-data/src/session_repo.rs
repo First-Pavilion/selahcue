@@ -49,6 +49,10 @@ pub struct SessionState {
     /// A custom theme (serialized JSON) authored in the Theme Designer; takes
     /// precedence over `theme` on restore. `None` = no custom theme (S8-3c).
     pub custom_theme: Option<String>,
+    /// The whole timer collection (W3) as opaque JSON written by the application layer
+    /// (`None` = no timers, or a pre-v28 row). The `timer_*` fields above carry the selected
+    /// timer and are the fallback when this is `None`.
+    pub timers: Option<String>,
 }
 
 /// Upsert the singleton snapshot (atomic single-statement write).
@@ -58,14 +62,17 @@ pub fn save(db: &Database, s: &SessionState) -> Result<()> {
             (id, plan_id, live_idx, staged_idx, plan_cursor, blackout,
              timer_total_secs, timer_elapsed_secs, timer_running,
              live_scripture, staged_scripture, live_free_text,
-             live_slide, staged_slide, cursor_slide, live_free_body, theme, custom_theme)
-         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             live_slide, staged_slide, cursor_slide, live_free_body, theme, custom_theme,
+             timers)
+         VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                 ?18)
          ON CONFLICT(id) DO UPDATE SET
             plan_id = ?1, live_idx = ?2, staged_idx = ?3, plan_cursor = ?4,
             blackout = ?5, timer_total_secs = ?6, timer_elapsed_secs = ?7,
             timer_running = ?8, live_scripture = ?9, staged_scripture = ?10,
             live_free_text = ?11, live_slide = ?12, staged_slide = ?13,
-            cursor_slide = ?14, live_free_body = ?15, theme = ?16, custom_theme = ?17",
+            cursor_slide = ?14, live_free_body = ?15, theme = ?16, custom_theme = ?17,
+            timers = ?18",
         params![
             s.plan_id,
             s.live_idx.map(i64::from),
@@ -84,6 +91,7 @@ pub fn save(db: &Database, s: &SessionState) -> Result<()> {
             s.live_free_body,
             s.theme,
             s.custom_theme,
+            s.timers,
         ],
     )?;
     Ok(())
@@ -99,7 +107,7 @@ pub fn load(db: &Database) -> Result<Option<SessionState>> {
                     timer_total_secs, timer_elapsed_secs, timer_running,
                     live_scripture, staged_scripture, live_free_text,
                     live_slide, staged_slide, cursor_slide, live_free_body, theme,
-                    custom_theme
+                    custom_theme, timers
              FROM session_state WHERE id = 1",
             [],
             |r| {
@@ -121,6 +129,7 @@ pub fn load(db: &Database) -> Result<Option<SessionState>> {
                     r.get::<_, Option<String>>(14)?,
                     r.get::<_, Option<String>>(15)?,
                     r.get::<_, Option<String>>(16)?,
+                    r.get::<_, Option<String>>(17)?,
                 ))
             },
         )
@@ -148,6 +157,7 @@ pub fn load(db: &Database) -> Result<Option<SessionState>> {
         live_free_body,
         theme,
         custom_theme,
+        timers,
     )) = row
     else {
         return Ok(None);
@@ -176,6 +186,7 @@ pub fn load(db: &Database) -> Result<Option<SessionState>> {
         live_free_body,
         theme,
         custom_theme,
+        timers,
     }))
 }
 
