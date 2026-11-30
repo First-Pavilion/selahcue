@@ -334,15 +334,12 @@
         let bigText = "–:––";
         if (!t) {
           // no timer
-        } else if (t.time_up) {
-          // The selected timer's own TIME UP words (W3), as the stage shows them.
-          const sel = Array.isArray(view.timers) ? view.timers.find((x) => x.selected) : null;
-          bigText = (sel && sel.time_up_message) || "TIME UP";
-          big.classList.add("up");
         } else {
-          const secs = t.remaining_secs != null ? t.remaining_secs : t.elapsed_secs;
-          bigText = fmtClock(secs);
-          if (t.warn) big.classList.add("warn");
+          // What the stage shows for the selected timer, per its TIME UP behaviour (W3).
+          const sel = Array.isArray(view.timers) ? view.timers.find((x) => x.selected) : null;
+          const r = timerReadout(t, sel);
+          bigText = r.text;
+          if (r.cls) big.classList.add(r.cls);
         }
         big.textContent = bigText;
         // Topbar timer chip mirrors the readout (hidden when no timer is active).
@@ -3514,6 +3511,25 @@
         return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
       }
 
+      // A timer's readout exactly as the stage draws it (selahcue-present `with_time_up` +
+      // `timer_readout`). The wire's `time_up` is the raw countdown state, true at zero for every
+      // behaviour, so the behaviour decides the words: show_message -> the timer's message (red),
+      // hold_at_zero -> "0:00" (amber, as the stage's warn ink), count_over -> "-M:SS" over (red,
+      // steady). `entry` is the timer's collection entry (null for a pre-W3 host: message mode).
+      function timerReadout(t, entry) {
+        if (!t.time_up) {
+          const secs = t.remaining_secs != null ? t.remaining_secs : t.elapsed_secs;
+          return { text: fmtClock(secs), cls: t.warn ? "warn" : "" };
+        }
+        const behaviour = (entry && entry.time_up_behaviour) || "show_message";
+        if (behaviour === "hold_at_zero") return { text: "0:00", cls: "warn" };
+        if (behaviour === "count_over") {
+          const over = t.total_secs != null ? Math.max(0, t.elapsed_secs - t.total_secs) : 0;
+          return { text: "-" + fmtClock(over), cls: "up" };
+        }
+        return { text: (entry && entry.time_up_message) || "TIME UP", cls: "up" };
+      }
+
       async function act(fn) {
         try {
           // Any explicit action invalidates the render cache (e.g. a cancelled
@@ -3716,13 +3732,11 @@
           if (hasControl(t)) return "Remove the special characters from the message.";
           return null;
         };
-        const clock = (secs) => Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
         const readout = (t) => {
           const s = t.state;
-          if (!s) return "Idle";
-          if (s.time_up) return t.time_up_message || "TIME UP";
-          const secs = s.remaining_secs != null ? s.remaining_secs : s.elapsed_secs;
-          return clock(secs) + (s.paused ? " paused" : "");
+          if (!s) return { text: "Idle", cls: "" };
+          const r = timerReadout(s, t);
+          return { text: r.text + (s.paused && !s.time_up ? " paused" : ""), cls: r.cls };
         };
         const tool = (t, role, text, label, fn) => {
           const b = document.createElement("button");
@@ -3788,16 +3802,39 @@
               }),
           });
         };
-        const remove = (t) =>
+        // Which timer takes over when the selected one is removed — the host's rule
+        // (selahcue-app timers.rs `successor`): the first idle timer (no countdown set), else
+        // the first remaining one. Mirrored here only to say so in the confirm.
+        const successor = (t) => {
+          const rest = timers.filter((x) => x.id !== t.id);
+          return rest.find((x) => !x.state) || rest[0] || null;
+        };
+        const remove = (t) => {
+          const warnings = [];
+          if (t.state && t.state.running) warnings.push("This timer is running.");
+          let body = "The timer and its TIME UP settings are removed. The other timers are not affected.";
+          if (t.selected) {
+            const next = successor(t);
+            if (next) {
+              body =
+                "The timer and its TIME UP settings are removed. “" + next.name +
+                "” takes over the stage output and the Start, Pause, ±1:00 and Stop controls" +
+                " (including a connected phone's).";
+              if (next.state && next.state.running) {
+                warnings.push("“" + next.name + "” is running: its countdown will show on stage.");
+              }
+            } else if (t.state) {
+              warnings.push("This timer is on the stage output; no timer will be shown.");
+            }
+          }
           pmConfirm({
             title: "Remove “" + t.name + "”?",
-            body: "The timer and its TIME UP settings are removed. The other timers are not affected.",
-            warning: t.state && t.state.running
-              ? "This timer is running."
-              : t.selected && t.state ? "This timer is on the stage output." : "",
+            body,
+            warning: warnings.join(" "),
             confirmLabel: "Remove",
             onConfirm: () => send({ cmd: "remove_timer", timer_id: t.id }),
           });
+        };
         const build = () => {
           // Rebuilding drops the row buttons; put keyboard focus back on the same control
           // (WCAG 2.4.3) so a 1 s poll never steals it.
@@ -3841,9 +3878,11 @@
             const pick = document.getElementById("timer-pick-" + t.id);
             if (!pick) return;
             const val = pick.querySelector(".timer-val");
-            const text = readout(t);
+            const r = readout(t);
+            const text = r.text;
             if (val.textContent !== text) val.textContent = text;
-            val.classList.toggle("up", !!(t.state && t.state.time_up));
+            val.classList.toggle("up", r.cls === "up");
+            val.classList.toggle("warn", r.cls === "warn");
             pick.setAttribute(
               "aria-label",
               t.name + ", " + text + (t.selected ? ", selected, on the stage output" : ", select")

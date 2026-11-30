@@ -582,3 +582,96 @@ fn restore_bounds_and_repairs_a_damaged_collection() {
         assert_eq!(all[0].name, "Timer 1");
     }
 }
+
+/// Removing the selected timer hands the stage and the legacy commands (a phone's Start/Stop)
+/// to an IDLE timer when one exists, so the next legacy Stop cannot silently clear another
+/// running countdown; only when every remaining timer is set does the first one take over.
+#[test]
+fn removing_the_selected_timer_prefers_an_idle_successor() {
+    let mut c = controller();
+    let worship = create(&mut c, "Worship");
+    let sermon = create(&mut c, "Sermon");
+    let spare = create(&mut c, "Spare");
+    // Sermon is counting down; Worship is selected and counting down too.
+    select(&mut c, sermon);
+    assert_eq!(c.apply(&Command::StartTimer { seconds: 1800 }), ACK);
+    select(&mut c, worship);
+    assert_eq!(c.apply(&Command::StartTimer { seconds: 300 }), ACK);
+    c.tick(Instant::now());
+    assert!(entry(&c, sermon).state.is_some(), "premise: Sermon is set");
+    assert!(entry(&c, spare).state.is_none(), "premise: Spare is idle");
+
+    assert_eq!(c.apply(&Command::RemoveTimer { timer_id: worship }), ACK);
+    assert_eq!(
+        selected(&c),
+        Some(spare),
+        "the idle timer takes over, not the first (running) one"
+    );
+    // A legacy Stop now acts on the idle successor: the Sermon countdown is untouched.
+    assert_eq!(c.apply(&Command::StopTimer), ACK);
+    assert!(
+        entry(&c, sermon).state.is_some(),
+        "Sermon must keep counting"
+    );
+
+    // With no idle timer left, the first remaining one takes over.
+    select(&mut c, spare);
+    assert_eq!(c.apply(&Command::StartTimer { seconds: 60 }), ACK);
+    let late = create(&mut c, "Late");
+    select(&mut c, late);
+    assert_eq!(c.apply(&Command::StartTimer { seconds: 60 }), ACK);
+    c.tick(Instant::now());
+    assert_eq!(c.apply(&Command::RemoveTimer { timer_id: late }), ACK);
+    assert_eq!(
+        selected(&c),
+        Some(sermon),
+        "every timer is set: the first takes over"
+    );
+}
+
+/// A damaged restore with ids or an id counter at the top of the range never makes a later
+/// create hand out an id that is already in use: the out-of-range id is dropped, the counter is
+/// repaired, and an exhausted counter refuses the create instead of duplicating.
+#[test]
+fn a_damaged_id_counter_never_duplicates_an_id() {
+    let max = u32::MAX;
+    for json in [
+        format!(
+            r#"{{"v":1,"next_id":{max},"selected":1,"timers":[{{"id":1,"name":"A","time_up_message":"X"}},{{"id":{max},"name":"B","time_up_message":"Y"}}]}}"#
+        ),
+        format!(
+            r#"{{"v":1,"next_id":{max},"selected":5,"timers":[{{"id":5,"name":"A","time_up_message":"X"}}]}}"#
+        ),
+    ] {
+        let mut c = controller();
+        c.restore(&ControllerSnapshot {
+            timers: Some(json.clone()),
+            ..Default::default()
+        });
+        assert!(
+            !timers(&c).is_empty(),
+            "premise: the readable timer restored: {json}"
+        );
+        while timers(&c).len() < MAX_TIMERS {
+            create(&mut c, "");
+        }
+        let mut all = ids(&c);
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), MAX_TIMERS, "an id was handed out twice: {json}");
+    }
+
+    // The counter exhausted at the top of the valid range: create is refused, nothing changes.
+    let top = 1u32 << 30;
+    let json = format!(
+        r#"{{"v":1,"next_id":{top},"selected":{top},"timers":[{{"id":{top},"name":"A","time_up_message":"X"}}]}}"#
+    );
+    let mut c = controller();
+    c.restore(&ControllerSnapshot {
+        timers: Some(json),
+        ..Default::default()
+    });
+    assert_eq!(ids(&c), vec![top], "premise: the top valid id restores");
+    assert_eq!(c.apply(&Command::CreateTimer { name: "B".into() }), DENY);
+    assert_eq!(ids(&c), vec![top]);
+}

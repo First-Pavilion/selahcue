@@ -5072,6 +5072,10 @@
         color: var(--sc-live);
       }
 
+      .timer-pick .timer-val.warn {
+        color: var(--sc-warn);
+      }
+
       .timer-item .timer-tool {
         flex: none;
         min-width: 32px;

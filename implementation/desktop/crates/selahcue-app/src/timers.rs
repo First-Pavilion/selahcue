@@ -212,6 +212,11 @@ struct BankRecord {
 
 const BANK_RECORD_VERSION: u32 = 1;
 
+/// The largest id a timer may carry. Far beyond any real session (ids are never reused, but a
+/// service creates a handful), and low enough that `id + 1` can never overflow: a persisted
+/// id or `next_id` above it is damage, and is dropped or repaired on restore.
+pub(crate) const MAX_TIMER_ID: u32 = 1 << 30;
+
 /// The bounded timer collection. See the module docs.
 #[derive(Debug, Clone)]
 pub(crate) struct TimerBank {
@@ -265,7 +270,13 @@ impl TimerBank {
         }
         let name = clean_name(name)?;
         let id = self.next_id;
-        self.next_id = self.next_id.saturating_add(1);
+        // `next_id` only grows, so it can be exhausted (a session would need four billion
+        // creates, or a damaged restore). An exhausted or already-used id is refused rather
+        // than handed out twice: ids are identities.
+        if id == 0 || id > MAX_TIMER_ID || self.slots.iter().any(|s| s.id == id) {
+            return Err(TimerRefusal::Full);
+        }
+        self.next_id = id + 1;
         let name = if name.is_empty() {
             format!("Timer {id}")
         } else {
@@ -278,7 +289,9 @@ impl TimerBank {
         Ok(id)
     }
 
-    /// Remove a timer. Removing the selected one selects the first remaining (or none).
+    /// Remove a timer. Removing the selected one selects [`Self::successor`]: the legacy
+    /// commands (a phone's Start/Stop) and the stage then follow that timer, so an idle one is
+    /// preferred over silently handing them a running countdown.
     pub(crate) fn remove(&mut self, id: u32) -> Result<(), TimerRefusal> {
         let pos = self
             .slots
@@ -287,9 +300,20 @@ impl TimerBank {
             .ok_or(TimerRefusal::UnknownId)?;
         self.slots.remove(pos);
         if self.selected == Some(id) {
-            self.selected = self.slots.first().map(|s| s.id);
+            self.selected = self.successor();
         }
         Ok(())
+    }
+
+    /// The timer that takes over when the selected one is removed: the first idle timer (no
+    /// countdown set), else the first remaining one, else none. The console's remove confirm
+    /// mirrors this rule to name it (`dist/app.js` `successor`).
+    fn successor(&self) -> Option<u32> {
+        self.slots
+            .iter()
+            .find(|s| s.clock.is_none())
+            .or_else(|| self.slots.first())
+            .map(|s| s.id)
     }
 
     pub(crate) fn select(&mut self, id: u32) -> Result<(), TimerRefusal> {
@@ -532,7 +556,7 @@ impl TimerBank {
             }
             // Ids are identities: a damaged record with a zero or repeated id is dropped
             // rather than allowed to alias another timer.
-            if r.id == 0 || bank.slots.iter().any(|s| s.id == r.id) {
+            if r.id == 0 || r.id > MAX_TIMER_ID || bank.slots.iter().any(|s| s.id == r.id) {
                 continue;
             }
             let name = repair(&r.name, MAX_TIMER_NAME_LEN);
@@ -553,7 +577,14 @@ impl TimerBank {
             bank.slots.push(slot);
         }
         let max_id = bank.slots.iter().map(|s| s.id).max().unwrap_or(0);
-        bank.next_id = record.next_id.max(max_id.saturating_add(1)).max(1);
+        // Every kept id is at most MAX_TIMER_ID, so `max_id + 1` cannot overflow; an
+        // out-of-range persisted `next_id` is repaired down to the first free id.
+        let next = record.next_id.max(max_id + 1).max(1);
+        bank.next_id = if next > MAX_TIMER_ID {
+            max_id + 1
+        } else {
+            next
+        };
         bank.selected = match record.selected {
             Some(id) if bank.slots.iter().any(|s| s.id == id) => Some(id),
             _ => bank.slots.first().map(|s| s.id),

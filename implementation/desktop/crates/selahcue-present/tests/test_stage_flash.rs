@@ -349,63 +349,112 @@ const TEMPLATES: [(&str, StageTemplate); 3] = [
     ("timer-only", StageTemplate::TimerOnly),
 ];
 
-#[test]
-fn the_longest_custom_time_up_message_stays_within_the_fr175_limits_on_every_template() {
-    const LIMIT: f64 = 3.0;
-    let label = widest_label();
-    assert_eq!(label.as_str().chars().count(), MAX_TIME_UP_LABEL_CHARS);
-    let long = |e: u32| timed_up(e).with_time_up(TimeUpMode::ShowMessage, label);
-    for (name, template) in TEMPLATES {
-        let frames = capture_with(template, long);
-        // Not vacuous: the message pulses, so the capture varies.
-        assert!(
-            frames.iter().any(|f| f != &frames[0]),
-            "{name}: the long-message capture never changes — the rate below is vacuous"
-        );
-        // And the message is really drawn: it differs from the default TIME UP screen.
-        let default_frames = capture(template);
-        assert!(
-            frames[0] != default_frames[0],
-            "{name}: the custom message rendered the same screen as the default"
-        );
-        let report = analyze_flashes(&frames, FPS);
-        println!(
-            "FR-175 {name:>11} longest message: luminance={:.3}/s red={:.3}/s passes={}",
-            report.luminance_flashes_per_sec, report.red_flashes_per_sec, report.passes
-        );
-        assert!(
-            report.passes,
-            "{name}: the longest TIME UP message fails the analyzer"
-        );
-        assert!(report.luminance_flashes_per_sec <= LIMIT);
-        assert!(report.red_flashes_per_sec <= LIMIT);
-
-        // The area half: the pulsing pixels of the longest message, at true 1080p, stay under
-        // WCAG's small-safe 25 %.
-        let mut sd = stage_at(template, 1920, 1080);
-        let cur = slide("Sermon", &["Amazing grace, how sweet the sound"]);
-        sd.update(Some(&cur), None, Some(&long(900)));
-        let bright = sd.output().clone();
-        sd.update(Some(&cur), None, Some(&long(901)));
-        let base = sd.output();
-        let mut changed = 0u64;
-        for y in 0..1080 {
-            for x in 0..1920 {
-                if bright.pixel(x, y) != base.pixel(x, y) {
-                    changed += 1;
-                }
+/// The fraction of a `w`x`h` stage whose pixels change between the bright and the dim second
+/// of `label`'s TIME UP pulse: the flashing area. The peak search runs at true 1080p: where a
+/// message starts to shrink depends on the integer pixel size, so the peak length found at the
+/// small capture size need not be the 1080p one.
+fn label_pulse_area(template: StageTemplate, label: TimeUpLabel, w: u32, h: u32) -> f64 {
+    let cur = slide("Sermon", &["Amazing grace, how sweet the sound"]);
+    let mut sd = stage_at(template, w, h);
+    let view = |e: u32| timed_up(e).with_time_up(TimeUpMode::ShowMessage, label);
+    sd.update(Some(&cur), None, Some(&view(900)));
+    let bright = sd.output().clone();
+    sd.update(Some(&cur), None, Some(&view(901)));
+    let base = sd.output();
+    let mut changed = 0u64;
+    for y in 0..h {
+        for x in 0..w {
+            if bright.pixel(x, y) != base.pixel(x, y) {
+                changed += 1;
             }
         }
-        let area = changed as f64 / (1920.0 * 1080.0);
+    }
+    changed as f64 / (f64::from(w) * f64::from(h))
+}
+
+/// The label that pulses the LARGEST area on `template`. It is not the longest one: a message
+/// is drawn at the design size until it no longer fits and is shrunk from then on, so the area
+/// peaks at a message that still fits at (or near) full size and falls after it. Every length
+/// of wide capitals the limit admits is measured at 1080p, so the peak is found, not assumed.
+fn largest_area_label(template: StageTemplate) -> (TimeUpLabel, f64) {
+    (1..=MAX_TIME_UP_LABEL_CHARS)
+        .map(|n| {
+            let label = TimeUpLabel::new(&"W".repeat(n));
+            (label, label_pulse_area(template, label, 1920, 1080))
+        })
+        .fold((TimeUpLabel::default(), 0.0), |best, (l, a)| {
+            if a > best.1 {
+                (l, a)
+            } else {
+                best
+            }
+        })
+}
+
+#[test]
+fn the_worst_custom_time_up_messages_stay_within_the_fr175_limits_on_every_template() {
+    const LIMIT: f64 = 3.0;
+    let longest = widest_label();
+    assert_eq!(longest.as_str().chars().count(), MAX_TIME_UP_LABEL_CHARS);
+    for (name, template) in TEMPLATES {
+        let (peak, peak_area) = largest_area_label(template);
+        let default_area = label_pulse_area(template, TimeUpLabel::default(), 1920, 1080);
         println!(
-            "FR-175 {name:>11} longest message pulsing area={:.3}%",
-            area * 100.0
+            "FR-175 {name:>11} largest-area message: {} chars, area={:.3}% (default {:.3}%)",
+            peak.as_str().chars().count(),
+            peak_area * 100.0,
+            default_area * 100.0
         );
-        assert!(area > 0.0, "{name}: the long message does not pulse at all");
+        // The search is not vacuous: the peak pulses at least as much as the default words and
+        // the longest message do (it is the maximum over a set containing the longest).
         assert!(
-            area < 0.25,
-            "{name}: the longest message pulses over {:.2}% of the screen",
-            area * 100.0
+            peak_area >= default_area && peak_area > 0.0,
+            "{name}: peak search found nothing"
+        );
+        for (what, label) in [("longest", longest), ("largest-area", peak)] {
+            let view = |e: u32| timed_up(e).with_time_up(TimeUpMode::ShowMessage, label);
+            let frames = capture_with(template, view);
+            // Not vacuous: the message pulses, so the capture varies.
+            assert!(
+                frames.iter().any(|f| f != &frames[0]),
+                "{name}/{what}: the capture never changes — the rate below is vacuous"
+            );
+            let report = analyze_flashes(&frames, FPS);
+            println!(
+                "FR-175 {name:>11} {what} message: luminance={:.3}/s red={:.3}/s passes={}",
+                report.luminance_flashes_per_sec, report.red_flashes_per_sec, report.passes
+            );
+            assert!(
+                report.passes,
+                "{name}/{what}: the TIME UP message fails the analyzer"
+            );
+            assert!(report.luminance_flashes_per_sec <= LIMIT);
+            assert!(report.red_flashes_per_sec <= LIMIT);
+
+            // The area half, at true 1080p: under WCAG's small-safe 25 %.
+            let area = label_pulse_area(template, label, 1920, 1080);
+            println!(
+                "FR-175 {name:>11} {what} message pulsing area={:.3}%",
+                area * 100.0
+            );
+            assert!(
+                area > 0.0,
+                "{name}/{what}: the message does not pulse at all"
+            );
+            assert!(
+                area < 0.25,
+                "{name}/{what}: the message pulses over {:.2}% of the screen",
+                area * 100.0
+            );
+        }
+        // The default words still render their own (different) screen.
+        let default_frames = capture(template);
+        let long_frames = capture_with(template, |e| {
+            timed_up(e).with_time_up(TimeUpMode::ShowMessage, longest)
+        });
+        assert!(
+            long_frames[0] != default_frames[0],
+            "{name}: the custom message rendered the same screen as the default"
         );
     }
 }

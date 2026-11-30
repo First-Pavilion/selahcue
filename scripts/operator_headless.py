@@ -2160,7 +2160,7 @@ EXPECTED_MIN_CHECKS = 3182
 # 3182 -> 3183 (86ak0qn15 review round 1): +1, the preview says a theme the host lacks is not
 # kept (the host drops it), never that it "falls back".
 EXPECTED_MIN_CHECKS = 3183
-# 3183 -> MEASURE (W3 timers, 17tnw2bawu7 / 17tnw2bawvw): measured, 0 new FAIL. +37: the W3 block —
+# 3183 -> 3227 (W3 timers, 17tnw2bawu7 / 17tnw2bawvw): measured, 0 new FAIL. +44: the W3 block —
 # the panel is on screen (premise), the list and Add live in the Service Timer panel, Add via
 # pmPrompt (focus, one create_timer, trimmed, dialog closes, listed and selected, count), a
 # 41-character name refused, a second timer added unselected with a numbered name, select (sends
@@ -2169,8 +2169,10 @@ EXPECTED_MIN_CHECKS = 3183
 # the selected timer's own TIME UP words on the console readout, focus kept across a rebuild, Tab-
 # reachable named row buttons, remove via pmConfirm (Cancel focused, running warning, Cancel sends
 # nothing, confirm sends, selection moves), the 8-timer cap (aria-disabled but focusable, the
-# reason as its description, Add does nothing, 8 of 8, 7 re-enables) and no live-control command.
-EXPECTED_MIN_CHECKS = 3220
+# reason as its description, Add does nothing, 8 of 8, 7 re-enables) and no live-control command;
+# review round 1 (+7): the readout per behaviour (countdown before zero, message, hold 0:00, count
+# over -M:SS) and the remove confirm naming its successor (idle preferred, a running one warned).
+EXPECTED_MIN_CHECKS = 3227
 
 
 def find_chrome():
