@@ -41,7 +41,7 @@ For the public beta, the publisher can accept a release while cloud AI is switch
 | `accepted` | All twelve gates, including `cloud-transcription`, `cloud-notes` and `quota-provider-reconciliation`, as before | `"cloud_ai": "accepted"` |
 | `server_disabled` | The nine non-cloud gates unchanged, plus `cloud-ai-server-disabled` with retained evidence of the server switch's state. The three cloud gates must be absent. | `"cloud_ai": "not_accepted"` |
 
-`parse_acceptance` (`scripts/installer_publication/contracts.py`) refuses a missing or unknown value, cloud gate evidence beside `server_disabled`, a `cloud-ai-server-disabled` gate beside `accepted`, and any gate set other than the one its declaration requires. The inspection contracts, including the macOS ad-hoc/unsigned/not-notarised mapping that W4 will change separately, are untouched. `manifest._project` writes the public `cloud_ai` field, and the website parser (`implementation/marketing/src/lib/releases/downloads.ts`) requires it on every published manifest. The unpublished manifest shape is unchanged.
+`parse_acceptance` (`scripts/installer_publication/contracts.py`) refuses a missing or unknown value, cloud gate evidence beside `server_disabled`, a `cloud-ai-server-disabled` gate beside `accepted`, and any gate set other than the one its declaration requires. The inspection contracts, including the macOS ad-hoc/unsigned/not-notarised mapping are untouched (the beta keeps them: unsigned installers, DEC-022). `manifest._project` writes the public `cloud_ai` field, and the website parser (`implementation/marketing/src/lib/releases/downloads.ts`) requires it on every published manifest. The unpublished manifest shape is unchanged.
 
 | Local source check | Result |
 | --- | --- |

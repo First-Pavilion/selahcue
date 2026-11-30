@@ -4,6 +4,26 @@ Durable record of material product/scope/architecture decisions, with traceabili
 
 ---
 
+## DEC-022 - The public beta ships unsigned installers; Windows code signing and Apple Developer ID are deferred
+
+- **Date:** 2026-11-30
+- **Stage:** Public Beta W4 (Installers and signing), ClickUp [17tnw2bhkd5](https://app.clickup.com/t/17tnw2bhkd5)
+- **Decided by:** User (product owner): "Let's leave Windows code signing and the Apple developer ID. Let's make it unsigned for now"
+- **Type:** Release / packaging
+- **Status:** DECIDED
+
+**Decision.**
+- The 15 Dec 2026 public beta installers are unsigned. Windows: no Authenticode signature. macOS: the ad-hoc-signed app in an unsigned, not-notarised DMG (the existing waiver continues).
+- The installer publisher's existing contract already accepts exactly this, so no publisher change is needed. The download page shows each package's signature state and SHA-256; the support page explains the SmartScreen and Gatekeeper steps.
+- The in-app updater is unaffected: update feeds are verified with the Ed25519 updater key, not OS code signing. The real updater key is still required before release.
+- Not changed: iOS distribution certificates and the Play upload keystore (W6, mobile store release), which the stores require.
+
+**Supersedes.** The beta design's W4 requirement for Authenticode signing and Developer ID signing, notarisation and stapling, and its verification line for `signtool verify` and `spctl`/`stapler`.
+
+**Consequences.** Users see SmartScreen ("Windows protected your PC") and Gatekeeper warnings on first run. Some church IT policies may block unsigned software. W4 at go/no-go means unsigned packages built, inspected, scanned and published with their warnings disclosed.
+
+**Reversibility.** Reversible: signing can be added for a later release; the publisher's contract and the website manifest then need the signed states.
+
 ## DEC-021 - NDI: use NDI's official runtime, installed by the user on first use; no installer bundles it
 
 - **Date:** 2026-11-30
