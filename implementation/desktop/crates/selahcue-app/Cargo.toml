@@ -34,6 +34,9 @@ selahcue-data = { path = "../selahcue-data" }
 # For `test_sermon_note_remote.rs`'s real on-disk SQLite file (a genuine tempdir path, the
 # same shape as the desktop's real `data_dir()/selahcue.db3`).
 tempfile = "3"
+# Dev-only: the plan-bundle tests (FR-139) drive a real bundle from one controller into a fresh one
+# and a fresh database. The bundle format itself lives in the pure importer crate.
+selahcue-import = { path = "../selahcue-import" }
 
 [lints]
 workspace = true

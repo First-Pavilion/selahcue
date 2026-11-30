@@ -93,10 +93,9 @@
         // directly. "Import" used to read "coming soon" here, which Cody's PR #85 review
         // correctly called a mislabel: the Service Plan surface's primary Import
         // ("Import a run sheet…" → planImportPlan) is real and working for an operator with
-        // edit permission; only the SEPARATE "Import a plan bundle…" control is genuinely
-        // unbuilt (its own honest disabled treatment lives on that surface, untouched by this
-        // ticket). So this button now names and links to the real capability instead of
-        // claiming it does not exist.
+        // edit permission, and so is the SEPARATE "Import a plan bundle…" (FR-139), which also
+        // lives on that surface. So this button names and links to the real capability instead
+        // of claiming it does not exist.
         if (!view.items.length) {
           const empty = document.createElement("div");
           empty.className = "plan-console-empty";
@@ -335,13 +334,12 @@
         let bigText = "–:––";
         if (!t) {
           // no timer
-        } else if (t.time_up) {
-          bigText = "TIME UP";
-          big.classList.add("up");
         } else {
-          const secs = t.remaining_secs != null ? t.remaining_secs : t.elapsed_secs;
-          bigText = fmtClock(secs);
-          if (t.warn) big.classList.add("warn");
+          // What the stage shows for the selected timer, per its TIME UP behaviour (W3).
+          const sel = Array.isArray(view.timers) ? view.timers.find((x) => x.selected) : null;
+          const r = timerReadout(t, sel);
+          bigText = r.text;
+          if (r.cls) big.classList.add(r.cls);
         }
         big.textContent = bigText;
         // Topbar timer chip mirrors the readout (hidden when no timer is active).
@@ -364,6 +362,7 @@
         }
 
         renderOutputs(view);
+        if (window.__syncTimers) window.__syncTimers(view);
 
         // The live-adjust + pause/reset buttons act on an active timer only.
         const hasTimer = !!view.timer;
@@ -3512,6 +3511,25 @@
         return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
       }
 
+      // A timer's readout exactly as the stage draws it (selahcue-present `with_time_up` +
+      // `timer_readout`). The wire's `time_up` is the raw countdown state, true at zero for every
+      // behaviour, so the behaviour decides the words: show_message -> the timer's message (red),
+      // hold_at_zero -> "0:00" (amber, as the stage's warn ink), count_over -> "-M:SS" over (red,
+      // steady). `entry` is the timer's collection entry (null for a pre-W3 host: message mode).
+      function timerReadout(t, entry) {
+        if (!t.time_up) {
+          const secs = t.remaining_secs != null ? t.remaining_secs : t.elapsed_secs;
+          return { text: fmtClock(secs), cls: t.warn ? "warn" : "" };
+        }
+        const behaviour = (entry && entry.time_up_behaviour) || "show_message";
+        if (behaviour === "hold_at_zero") return { text: "0:00", cls: "warn" };
+        if (behaviour === "count_over") {
+          const over = t.total_secs != null ? Math.max(0, t.elapsed_secs - t.total_secs) : 0;
+          return { text: "-" + fmtClock(over), cls: "up" };
+        }
+        return { text: (entry && entry.time_up_message) || "TIME UP", cls: "up" };
+      }
+
       async function act(fn) {
         try {
           // Any explicit action invalidates the render cache (e.g. a cancelled
@@ -3675,6 +3693,236 @@
       document.getElementById("timer-10").onclick = () =>
         act(() => invoke("start_timer", { seconds: 600 }));
       document.getElementById("timer-stop").onclick = () => act(() => invoke("stop_timer"));
+
+      // --- W3 timers: up to 8 named timers (selahcue_lan::protocol::MAX_TIMERS) ---
+      // The host owns the list (view.timers); this only renders it and sends the five
+      // timer-collection commands through the one `timer_command` entry point. The SELECTED
+      // timer is the one the controls below (start / pause / ±1:00 / reset / stop) and the stage
+      // output act on. Naming, TIME UP and removal use pmPrompt / pmConfirm, the console's one
+      // dialog pattern (WKWebView implements neither prompt() nor confirm()).
+      (function wireTimers() {
+        const MAX_TIMERS = 8; // selahcue_lan::protocol::MAX_TIMERS
+        const MAX_NAME = 40; // MAX_TIMER_NAME_LEN
+        const MAX_MSG = 24; // MAX_TIME_UP_MESSAGE_LEN
+        const list = document.getElementById("timer-list");
+        const addBtn = document.getElementById("timer-add");
+        const reason = document.getElementById("timer-add-reason");
+        const count = document.getElementById("timer-count");
+        if (!list || !addBtn || !reason || !count) return;
+        const BEHAVIOURS = [
+          ["show_message", "Show the message", "The message pulses calmly on stage, with how far over."],
+          ["hold_at_zero", "Hold at 0:00", "The readout stops at 0:00. No message, no pulse."],
+          ["count_over", "Count over", "The readout keeps counting past zero as −0:32. No pulse."],
+        ];
+        let timers = [];
+        let lastShape = null;
+        const send = (command) => act(() => invoke("timer_command", { command }));
+        const chars = (s) => Array.from(s).length;
+        const hasControl = (s) => /[\u0000-\u001f\u007f-\u009f]/.test(s);
+        const nameProblem = (v, allowBlank) => {
+          const t = v.trim();
+          if (!t && !allowBlank) return "Enter a name for this timer.";
+          if (chars(t) > MAX_NAME) return "Use " + MAX_NAME + " characters or fewer.";
+          if (hasControl(t)) return "Remove the special characters from the name.";
+          return null;
+        };
+        const msgProblem = (v) => {
+          const t = v.trim();
+          if (chars(t) > MAX_MSG) return "Use " + MAX_MSG + " characters or fewer.";
+          if (hasControl(t)) return "Remove the special characters from the message.";
+          return null;
+        };
+        const readout = (t) => {
+          const s = t.state;
+          if (!s) return { text: "Idle", cls: "" };
+          const r = timerReadout(s, t);
+          return { text: r.text + (s.paused && !s.time_up ? " paused" : ""), cls: r.cls };
+        };
+        const tool = (t, role, text, label, fn) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "timer-tool";
+          b.id = "timer-" + role + "-" + t.id;
+          b.dataset.timerId = String(t.id);
+          b.dataset.role = role;
+          b.textContent = text;
+          b.setAttribute("aria-label", label);
+          b.onclick = fn;
+          return b;
+        };
+        const rename = (t) =>
+          pmPrompt({
+            title: "Rename timer",
+            label: "Timer name",
+            value: t.name,
+            confirmLabel: "Rename",
+            validate: (v) => nameProblem(v, false),
+            onConfirm: (v) => {
+              const n = v.trim();
+              if (n !== t.name) send({ cmd: "rename_timer", timer_id: t.id, name: n });
+            },
+          });
+        const configure = (t) => {
+          let chosen = t.time_up_behaviour || "show_message";
+          pmPrompt({
+            title: "TIME UP for “" + t.name + "”",
+            label: "TIME UP message",
+            value: t.time_up_message,
+            confirmLabel: "Save",
+            describe:
+              "What the stage output shows when this timer reaches 0:00. Up to " + MAX_MSG +
+              " characters; leave it blank for TIME UP. The audience output never shows a timer.",
+            body: (el) => {
+              const fs = document.createElement("fieldset");
+              fs.className = "timer-behaviour";
+              const lg = document.createElement("legend");
+              lg.textContent = "At 0:00";
+              fs.appendChild(lg);
+              BEHAVIOURS.forEach(([value, text, hint]) => {
+                const lab = document.createElement("label");
+                const r = document.createElement("input");
+                r.type = "radio";
+                r.name = "timer-behaviour";
+                r.value = value;
+                r.checked = value === chosen;
+                r.onchange = () => { if (r.checked) chosen = value; };
+                lab.appendChild(r);
+                lab.appendChild(document.createTextNode(" " + text + " — " + hint));
+                fs.appendChild(lab);
+              });
+              el.appendChild(fs);
+            },
+            validate: msgProblem,
+            onConfirm: (v) =>
+              send({
+                cmd: "configure_timer",
+                timer_id: t.id,
+                time_up_message: v.trim(),
+                time_up_behaviour: chosen,
+              }),
+          });
+        };
+        // Which timer takes over when the selected one is removed — the host's rule
+        // (selahcue-app timers.rs `successor`): the first idle timer (no countdown set), else
+        // the first remaining one. Mirrored here only to say so in the confirm.
+        const successor = (t) => {
+          const rest = timers.filter((x) => x.id !== t.id);
+          return rest.find((x) => !x.state) || rest[0] || null;
+        };
+        const remove = (t) => {
+          const warnings = [];
+          if (t.state && t.state.running) warnings.push("This timer is running.");
+          let body = "The timer and its TIME UP settings are removed. The other timers are not affected.";
+          if (t.selected) {
+            const next = successor(t);
+            if (next) {
+              body =
+                "The timer and its TIME UP settings are removed. “" + next.name +
+                "” takes over the stage output and the Start, Pause, ±1:00 and Stop controls" +
+                " (including a connected phone's).";
+              if (next.state && next.state.running) {
+                warnings.push("“" + next.name + "” is running: its countdown will show on stage.");
+              }
+            } else if (t.state) {
+              warnings.push("This timer is on the stage output; no timer will be shown.");
+            }
+          }
+          pmConfirm({
+            title: "Remove “" + t.name + "”?",
+            body,
+            warning: warnings.join(" "),
+            confirmLabel: "Remove",
+            onConfirm: () => send({ cmd: "remove_timer", timer_id: t.id }),
+          });
+        };
+        const build = () => {
+          // Rebuilding drops the row buttons; put keyboard focus back on the same control
+          // (WCAG 2.4.3) so a 1 s poll never steals it.
+          const a = document.activeElement;
+          const keep = a && list.contains(a) && a.id ? a.id : null;
+          list.textContent = "";
+          timers.forEach((t) => {
+            const li = document.createElement("li");
+            li.className = "timer-item";
+            li.dataset.name = "timer-" + t.id;
+            const pick = document.createElement("button");
+            pick.type = "button";
+            pick.className = "timer-pick";
+            pick.id = "timer-pick-" + t.id;
+            pick.dataset.timerId = String(t.id);
+            pick.dataset.role = "pick";
+            pick.setAttribute("aria-pressed", t.selected ? "true" : "false");
+            const nm = document.createElement("span");
+            nm.className = "timer-name";
+            nm.textContent = t.name;
+            const val = document.createElement("span");
+            val.className = "timer-val";
+            pick.appendChild(nm);
+            pick.appendChild(val);
+            pick.onclick = () => {
+              if (!t.selected) send({ cmd: "select_timer", timer_id: t.id });
+            };
+            li.appendChild(pick);
+            li.appendChild(tool(t, "rename", "✏", "Rename " + t.name, () => rename(t)));
+            li.appendChild(tool(t, "timeup", "⚑", "TIME UP settings for " + t.name, () => configure(t)));
+            li.appendChild(tool(t, "remove", "✕", "Remove " + t.name, () => remove(t)));
+            list.appendChild(li);
+          });
+          if (keep) {
+            const back = document.getElementById(keep);
+            if (back) back.focus();
+          }
+        };
+        const refresh = () => {
+          timers.forEach((t) => {
+            const pick = document.getElementById("timer-pick-" + t.id);
+            if (!pick) return;
+            const val = pick.querySelector(".timer-val");
+            const r = readout(t);
+            const text = r.text;
+            if (val.textContent !== text) val.textContent = text;
+            val.classList.toggle("up", r.cls === "up");
+            val.classList.toggle("warn", r.cls === "warn");
+            pick.setAttribute(
+              "aria-label",
+              t.name + ", " + text + (t.selected ? ", selected, on the stage output" : ", select")
+            );
+          });
+        };
+        window.__syncTimers = (view) => {
+          timers = Array.isArray(view.timers) ? view.timers : [];
+          const shape = JSON.stringify(
+            timers.map((t) => [t.id, t.name, t.time_up_message, t.time_up_behaviour, t.selected])
+          );
+          if (shape !== lastShape) {
+            lastShape = shape;
+            build();
+          }
+          refresh();
+          const full = timers.length >= MAX_TIMERS;
+          // aria-disabled (not disabled) keeps the control focusable, so a keyboard or screen
+          // reader user reaches it and hears why it does nothing (the reason is its description).
+          addBtn.setAttribute("aria-disabled", full ? "true" : "false");
+          addBtn.classList.toggle("is-disabled", full);
+          reason.hidden = !full;
+          reason.textContent = full
+            ? "All " + MAX_TIMERS + " timers are in use. Remove one to add another."
+            : "";
+          count.textContent = timers.length ? timers.length + " of " + MAX_TIMERS : "";
+        };
+        addBtn.onclick = () => {
+          if (timers.length >= MAX_TIMERS) return;
+          pmPrompt({
+            title: "Add timer",
+            label: "Timer name",
+            value: "",
+            confirmLabel: "Add",
+            describe: "Leave it blank for a numbered name. The new timer starts idle; select it to show it on stage.",
+            validate: (v) => nameProblem(v, true),
+            onConfirm: (v) => send({ cmd: "create_timer", name: v.trim() }),
+          });
+        };
+      })();
 
       // --- Timer | Stage sub-tabs + the stage theme picker / message composer (stage-only) ---
       (function wireStageTab() {
@@ -6214,8 +6462,14 @@
           try { res = await invoke("plan_deck_slides", { deckId: deckId }); } catch (e) { res = null; }
           if (!res || !res.available) { // the linked deck was removed (FR-007) → honest missing state
             strip.hidden = true; empty.hidden = false;
-            el("slides-empty-msg").textContent = "Presentation missing — the linked deck was removed.";
-            el("slides-empty-sub").textContent = "Re-link it from the service plan.";
+            // Deck number 0 is the link an imported plan bundle (FR-139) carries for a
+            // presentation this machine does not hold: it was never here, so it was not removed.
+            el("slides-empty-msg").textContent = deckId === 0
+              ? "Presentation missing — it is not in this library."
+              : "Presentation missing — the linked deck was removed.";
+            el("slides-empty-sub").textContent = deckId === 0
+              ? "Import or create it here, then re-link it from the service plan."
+              : "Re-link it from the service plan.";
             if (status) status.textContent = "Presentation missing.";
             return;
           }
@@ -9931,10 +10185,9 @@
           mk("plan-empty-duplicate", "Duplicate previous…", null, "plan-empty-no-library");
           mk("plan-empty-import", "Import a run sheet…", lifecycle ? () => planImportPlan(planLastView) : null, "plan-empty-later");
           // FR-139's portable bundle is a DIFFERENT thing from the run-sheet import above: it
-          // carries items AND their media references. No such format exists in any layer, and
-          // letting the run-sheet import stand in for it would ship an "Import" that silently
-          // drops every operator's media.
-          mk("plan-empty-bundle", "Import a plan bundle…", null, "plan-empty-no-bundle");
+          // carries the whole plan (lyrics, links, owners, durations) from another SelahCue,
+          // with a preview before anything changes (planImportBundle).
+          mk("plan-empty-bundle", "Import a plan bundle…", lifecycle ? () => planImportBundle(planLastView) : null, "plan-empty-later");
           empty.appendChild(acts);
 
           const reason = (id, text) => {
@@ -9947,7 +10200,6 @@
           if (!lifecycle) reason("plan-empty-later", PLAN_NO_LIFECYCLE_REASON);
           else if (!templates) reason("plan-empty-no-templates", "This host reported no usable starter templates.");
           reason("plan-empty-no-library", "Duplicating a past service needs a saved-plan library. This build keeps one plan at a time.");
-          reason("plan-empty-no-bundle", "A plan bundle carries items and their media together. That file format doesn't exist yet — paste a run sheet instead.");
           list.appendChild(empty);
           planClearInspector(view);
           return;
@@ -10525,6 +10777,161 @@
         });
       }
 
+      // --- plan bundles (FR-139) ---------------------------------------------------------------
+      //
+      // A plan BUNDLE is the whole plan as one file (lyrics, scripture links, owners, durations,
+      // presentation links by identity) for another SelahCue to import. The host does the
+      // export read and the whole-or-nothing install; the operator shell does the file dialogs,
+      // the safe read and the deck binding. Import is two steps: the shell parks a validated
+      // preview, this dialog shows it, and only the operator's Import installs it. Cancelling
+      // changes nothing (the parked preview is simply replaced by the next one).
+      //
+      // Wording rules (86ak196cr review, owner decision 2026-11-29): presentations are NOT part
+      // of the bundle and the preview says so; a presentation this library lacks is "not in this
+      // library", never "deleted"; media files are not carried and are listed by name.
+      const PLAN_BUNDLE_PREVIEW_ROWS = 8;
+      function planBundleKindLabel(tag) {
+        const k = PLAN_ADD_KINDS.find((x) => x[0] === tag);
+        return k ? k[1] : tag;
+      }
+      function planBundleErrorDetail(e) {
+        return e && e.message ? e.message : typeof e === "string" ? e : "";
+      }
+      function planExportBundle(view) {
+        if (!planLifecycleAvailable(view) || !planCanEdit(view)) return;
+        if (planLifecycleBusy) {
+          planNotice("status", "Still finishing the last change. Try again in a moment.");
+          return;
+        }
+        planLifecycleBusy = true;
+        invoke("export_plan_bundle")
+          .then((r) => {
+            if (!r || r.outcome !== "saved") return; // the operator cancelled the save dialog
+            planNotice(
+              "status",
+              "Exported " + r.items + (r.items === 1 ? " item" : " items") +
+                " to a plan bundle. Presentations and media files are not part of the bundle."
+            );
+          })
+          .catch((e) => {
+            console.error(e);
+            const detail = planBundleErrorDetail(e);
+            planNotice("alert", "Couldn't export the plan" + (detail ? " — " + detail : "") + ".");
+          })
+          .finally(() => { planLifecycleBusy = false; });
+      }
+      // A bounded list of lines under a heading, for the preview dialog.
+      function planBundleList(extra, id, heading, lines) {
+        if (!lines.length) return;
+        const h = document.createElement("p");
+        h.className = "pm-insp-lbl";
+        h.textContent = heading;
+        extra.appendChild(h);
+        const ul = document.createElement("ul");
+        ul.id = id;
+        ul.className = "plan-bundle-list";
+        lines.slice(0, PLAN_BUNDLE_PREVIEW_ROWS).forEach((t) => {
+          const li = document.createElement("li");
+          li.textContent = t;
+          ul.appendChild(li);
+        });
+        if (lines.length > PLAN_BUNDLE_PREVIEW_ROWS) {
+          const li = document.createElement("li");
+          li.textContent = "and " + (lines.length - PLAN_BUNDLE_PREVIEW_ROWS) + " more";
+          ul.appendChild(li);
+        }
+        extra.appendChild(ul);
+      }
+      async function planImportBundle(view) {
+        if (!planLifecycleAvailable(view) || !planCanEdit(view)) return;
+        let r = null;
+        try {
+          r = await invoke("preview_plan_bundle");
+        } catch (e) {
+          console.error(e);
+          const detail = planBundleErrorDetail(e);
+          planNotice("alert", "Couldn't open that plan bundle" + (detail ? " — " + detail : "") + ". Nothing was changed.");
+          return;
+        }
+        if (!r || r.outcome === "cancelled") return;
+        if (r.outcome !== "ready" || !r.preview) {
+          planNotice("alert", "Couldn't import that plan bundle — " + (r.reason || "it could not be read") + ". Nothing was changed.");
+          return;
+        }
+        const p = r.preview;
+        const kinds = (p.kinds || []).map((k) => k[1] + " " + planBundleKindLabel(k[0]).toLowerCase()).join(", ");
+        const current = planLastView || view;
+        const replaces = current && current.items && current.items.length
+          ? " It replaces the plan open now, “" + current.plan_name + "” (" + current.items.length +
+            (current.items.length === 1 ? " item" : " items") + "); Undo brings it back."
+          : "";
+        const decks = p.decks || [];
+        const matched = decks.filter((d) => d.in_library);
+        const missing = decks.filter((d) => !d.in_library);
+        const media = p.media_not_carried || [];
+        pmPrompt({
+          title: "Import a plan bundle",
+          describe:
+            "Creates a service of " + p.item_count + (p.item_count === 1 ? " item" : " items") +
+            (kinds ? " (" + kinds + ")" : "") + "." + replaces +
+            " Presentations are not part of the bundle.",
+          warning: planLiveItemTitle(current)
+            ? "“" + planLiveItemTitle(current) + "” is LIVE. The import replaces the run sheet you are editing; the audience output is unaffected."
+            : "",
+          label: "Service name",
+          value: p.name,
+          confirmLabel: "Import",
+          body: (extra) => {
+            planBundleList(
+              extra,
+              "plan-bundle-decks-missing",
+              missing.length + (missing.length === 1 ? " presentation is" : " presentations are") +
+                " not in this library (they import as “Presentation missing”):",
+              missing.map((d) => "Item " + d.item + ", “" + d.title + "”: " + (d.label ? "“" + d.label + "”" : "an unnamed presentation"))
+            );
+            planBundleList(
+              extra,
+              "plan-bundle-decks-linked",
+              matched.length + (matched.length === 1 ? " presentation links" : " presentations link") + " to this library:",
+              matched.map((d) => "Item " + d.item + ", “" + d.title + "” → “" + (d.label || "presentation") + "”")
+            );
+            planBundleList(
+              extra,
+              "plan-bundle-media",
+              media.length + (media.length === 1 ? " media file is" : " media files are") +
+                " not carried by the bundle (the items import unlinked; relink them here):",
+              media.map((m) => "Item " + m.item + ", “" + m.title + "”" + (m.name ? ": " + m.name : ""))
+            );
+            if (p.themed_items) {
+              const t = document.createElement("p");
+              t.className = "plan-import-kinds";
+              t.id = "plan-bundle-themes";
+              // The host DROPS an override naming a theme it does not hold (86ak0qn15 review):
+              // the item uses the default and the setting is gone, so "falls back" (which
+              // suggests it comes back once the theme is installed) would be untrue.
+              t.textContent = p.themed_items + (p.themed_items === 1 ? " item names" : " items name") +
+                " its own theme. A theme that isn't in this library is not kept: those items use the default theme.";
+              extra.appendChild(t);
+            }
+          },
+          validate: planNameProblem,
+          onConfirm: (name) => {
+            planLifecycleRun("import that plan bundle", true, () =>
+              invoke("confirm_plan_bundle", { token: r.token, name: name.trim() })
+            ).then((ok) => {
+              if (ok)
+                planNotice(
+                  "status",
+                  "Imported " + p.item_count + (p.item_count === 1 ? " item" : " items") +
+                    (missing.length ? ". " + missing.length + " presentation link" + (missing.length === 1 ? " needs" : "s need") + " relinking" : "") +
+                    (media.length ? ". " + media.length + " media item" + (media.length === 1 ? " needs" : "s need") + " relinking" : "") +
+                    "."
+                );
+            });
+          },
+        });
+      }
+
       // A control that cannot work yet: present, disabled, and pointing at the REASON. Never
       // hidden (an operator looking for Publish must be able to find it and learn when it
       // arrives) and never wired to a no-op (a control that looks live and silently does nothing
@@ -10717,9 +11124,26 @@
             dup.textContent = "⧉ Duplicate this service";
             dup.onclick = () => planDuplicatePlan(planLastView);
             box.appendChild(dup);
+            // The plan bundle (FR-139): move this service to another SelahCue, or bring one in.
+            const exp = document.createElement("button");
+            exp.type = "button";
+            exp.className = "pm-btn-ghost plan-sum-btn";
+            exp.id = "plan-sum-export";
+            exp.textContent = "⇪ Export plan…";
+            exp.onclick = () => planExportBundle(planLastView);
+            box.appendChild(exp);
+            const imp = document.createElement("button");
+            imp.type = "button";
+            imp.className = "pm-btn-ghost plan-sum-btn";
+            imp.id = "plan-sum-import-bundle";
+            imp.textContent = "⇩ Import plan bundle…";
+            imp.onclick = () => planImportBundle(planLastView);
+            box.appendChild(imp);
           } else {
             box.appendChild(planDisabledAction("plan-sum-publish", "↑ Publish to team", "plan-sum-later"));
             box.appendChild(planDisabledAction("plan-sum-duplicate", "⧉ Duplicate this service", "plan-sum-later"));
+            box.appendChild(planDisabledAction("plan-sum-export", "⇪ Export plan…", "plan-sum-later"));
+            box.appendChild(planDisabledAction("plan-sum-import-bundle", "⇩ Import plan bundle…", "plan-sum-later"));
             box.appendChild(planReasonNote("plan-sum-later", PLAN_NO_LIFECYCLE_REASON));
           }
         }
@@ -10805,9 +11229,18 @@
           w.textContent = link.label ? "⚠ “" + link.label + "” is missing" : "⚠ presentation missing";
           const m = document.createElement("div");
           m.className = "plan-deck-card-meta";
-          m.textContent = link.label
-            ? "“" + link.label + "” was deleted from the library. Relink a deck or remove this item."
-            : "The linked deck was deleted from the library — relink it.";
+          // Deck number 0 is a link imported from a plan bundle (FR-139) whose presentation
+          // this machine does not hold. It was never in this library, so "deleted" would be
+          // false (86ak196cr review).
+          if (link.id === 0) {
+            m.textContent = link.label
+              ? "“" + link.label + "” is not in this library. Presentations are not part of a plan bundle: import or create it here, then relink it."
+              : "This presentation is not in this library. Relink a deck or remove this item.";
+          } else {
+            m.textContent = link.label
+              ? "“" + link.label + "” was deleted from the library. Relink a deck or remove this item."
+              : "The linked deck was deleted from the library — relink it.";
+          }
           card.appendChild(w);
           card.appendChild(m);
           return card;

@@ -34,7 +34,8 @@ fn schema_version_is_pinned() {
     // v25 = deck_id_counter (the deck-number high-water mark; 17tnw2b9arx).
     // v26 = scripture_history + scripture_favourite (FR-031; 86ak0qn2u).
     // v27 = transcript_gap (merge a cut-off transcript into the one before it; 17tnw2bm3y3).
-    assert_eq!(migrations::target_version(), 27);
+    // v28 = session_state.timers + autosave_slot.timers (the bounded timer collection; W3).
+    assert_eq!(migrations::target_version(), 28);
 }
 
 #[test]
@@ -49,7 +50,7 @@ fn a_v24_database_gains_the_deck_number_mark_and_keeps_its_decks() {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
             "INSERT INTO deck (name, deck_json) VALUES ('Kept', '{\"id\":7}');
-             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap;
+             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers; ALTER TABLE autosave_slot DROP COLUMN timers;
              PRAGMA user_version = 24;",
         )
         .unwrap();
@@ -100,7 +101,7 @@ fn a_database_on_the_first_unreleased_v25_definition_is_rebuilt_by_dropping_the_
         assert!(!sql.contains("BETWEEN"), "premise: the first definition");
         conn.execute_batch(
             "DROP TABLE deck_id_counter; DROP TABLE scripture_history;
-             DROP TABLE scripture_favourite; DROP TABLE transcript_gap; PRAGMA user_version = 24;",
+             DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers; ALTER TABLE autosave_slot DROP COLUMN timers; PRAGMA user_version = 24;",
         )
         .unwrap();
     }
@@ -136,7 +137,7 @@ fn a_v23_database_upgrades_media_asset_with_a_name_column_and_keeps_its_rows() {
             "INSERT INTO media_asset (id, path, kind, size_bytes, imported_at) \
                  VALUES (1, 'kept.jpg', 'image', 5, 0);
              ALTER TABLE media_asset DROP COLUMN name;
-             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap;
+             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers; ALTER TABLE autosave_slot DROP COLUMN timers;
              PRAGMA user_version = 23;",
         )
         .unwrap();
@@ -182,7 +183,7 @@ fn a_pre_saved_theme_database_upgrades_and_gains_the_saved_theme_table() {
              DROP TABLE sermon_note;
              DROP TABLE autosave_slot;
              ALTER TABLE plan_item DROP COLUMN content_ref;
-             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap;
+             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers;
              PRAGMA user_version = 10;",
         )
         .unwrap();
@@ -230,7 +231,7 @@ fn a_pre_screen_theme_database_upgrades_and_gains_the_screen_theme_table() {
              DROP TABLE sermon_note;
              DROP TABLE autosave_slot;
              ALTER TABLE plan_item DROP COLUMN content_ref;
-             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap;
+             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers;
              PRAGMA user_version = 11;",
         )
         .unwrap();
@@ -278,7 +279,7 @@ fn a_pre_registry_database_upgrades_and_gains_the_screen_table() {
              DROP TABLE sermon_note;
              DROP TABLE autosave_slot;
              ALTER TABLE plan_item DROP COLUMN content_ref;
-             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap;
+             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers;
              PRAGMA user_version = 12;",
         )
         .unwrap();
@@ -332,7 +333,7 @@ fn a_pre_per_item_theme_database_upgrades_and_gains_the_plan_item_theme_column()
              DROP TABLE sermon_note;
              DROP TABLE autosave_slot;
              ALTER TABLE plan_item DROP COLUMN content_ref;
-             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap;
+             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers;
              PRAGMA user_version = 9;",
         )
         .unwrap();
@@ -383,7 +384,7 @@ fn a_pre_theme_database_upgrades_and_gains_the_theme_columns() {
              DROP TABLE sermon_note;
              DROP TABLE autosave_slot;
              ALTER TABLE plan_item DROP COLUMN content_ref;
-             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap;
+             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers;
              PRAGMA user_version = 7;",
         )
         .unwrap();
@@ -443,7 +444,7 @@ fn a_pre_pending_regeneration_database_upgrades_and_gains_the_pending_columns() 
              ALTER TABLE sermon_note DROP COLUMN pending_generated_at;
              DROP TABLE autosave_slot;
              ALTER TABLE media_asset DROP COLUMN name;
-             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap;
+             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers;
              PRAGMA user_version = 21;",
         )
         .unwrap();
@@ -508,7 +509,7 @@ fn a_pre_autosave_slot_database_upgrades_and_gains_the_autosave_slot_table() {
         conn.execute_batch(
             "DROP TABLE autosave_slot;
              ALTER TABLE media_asset DROP COLUMN name;
-             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap;
+             DROP TABLE deck_id_counter; DROP TABLE scripture_history; DROP TABLE scripture_favourite; DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers;
              PRAGMA user_version = 22;",
         )
         .unwrap();
@@ -725,7 +726,7 @@ fn a_v26_database_gains_the_transcript_gap_table_and_keeps_its_transcripts() {
         let conn = rusqlite::Connection::open(&path).unwrap();
         conn.execute_batch(
             "INSERT INTO transcript (id, label, provider, started_at) VALUES (1, 'Kept', 'local', 0);
-             DROP TABLE transcript_gap;
+             DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers; ALTER TABLE autosave_slot DROP COLUMN timers;
              PRAGMA user_version = 26;",
         )
         .unwrap();

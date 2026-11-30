@@ -147,7 +147,14 @@ pub fn required_permission(cmd: &Command) -> Permission {
         | Command::StopTimer
         | Command::AdjustTimer { .. }
         | Command::PauseTimer
-        | Command::ResumeTimer => Timer,
+        | Command::ResumeTimer
+        // Managing the timer collection (W3) is the same authority as driving a timer: a timer
+        // is stage-only, so none of these can change what the audience sees.
+        | Command::CreateTimer { .. }
+        | Command::RemoveTimer { .. }
+        | Command::SelectTimer { .. }
+        | Command::RenameTimer { .. }
+        | Command::ConfigureTimer { .. } => Timer,
         Command::ScriptureSearch { .. }
         | Command::StageScripture { .. }
         | Command::GetChapter { .. } => SearchScripture,
@@ -221,6 +228,13 @@ pub fn required_permission(cmd: &Command) -> Permission {
         | Command::TemplatePlan { .. }
         | Command::DuplicatePlan { .. }
         | Command::ImportPlan { .. }
+        // The plan bundle (FR-139). Importing replaces the plan, exactly like ImportPlan. EXPORT
+        // edits nothing but hands out the whole document (lyrics included) as a portable file,
+        // which is a plan-lifecycle action and not a monitoring read, so it is the same tier.
+        | Command::ExportPlan { .. }
+        | Command::BeginPlanBundleImport { .. }
+        | Command::AppendPlanBundleItems { .. }
+        | Command::CommitPlanBundleImport { .. }
         // Item Undo/Redo (86ajy0hxg) reverse/replay a plan edit — the same EditPlan privilege
         // as the edits themselves; no role may undo a change it could not have made.
         | Command::UndoPlan
