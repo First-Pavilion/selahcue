@@ -3,10 +3,10 @@
 //! so the user sees NDI's own licence and the operating system's administrator prompt.
 
 use crate::download::{
-    allowed_url, check_declared_length, copy_capped, private_download_dir, DownloadError,
-    MAX_INSTALLER_BYTES, MAX_REDIRECTS,
+    allowed_url, check_declared_length, copy_capped, host_of, private_download_dir,
+    sweep_stale_download_dirs, DownloadError, MAX_INSTALLER_BYTES, MAX_REDIRECTS,
 };
-use crate::launch::{launch_installer, LaunchError};
+use crate::launch::{launch_installer, verify_then_launch, LaunchError, Outcome};
 use crate::verify::{verify_installer, VerifyError};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -87,9 +87,12 @@ pub fn download_installer(parent: &Path) -> Result<PathBuf, InstallError> {
     let agent = agent();
     for _ in 0..=MAX_REDIRECTS {
         if !allowed_url(&url) {
-            return Err(http(format!("refused to contact {url}")));
+            return Err(http(format!("refused to contact {}", host_of(&url))));
         }
-        let resp = agent.get(&url).call().map_err(|e| http(e.to_string()))?;
+        let resp = agent
+            .get(&url)
+            .call()
+            .map_err(|e| http(format!("{} ({e})", host_of(&url))))?;
         let status = resp.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308) {
             url = resp
@@ -112,11 +115,17 @@ pub fn download_installer(parent: &Path) -> Result<PathBuf, InstallError> {
         let dir = private_download_dir(parent)
             .map_err(|e| InstallError::Download(DownloadError::Io(e)))?;
         let path = dir.join(name);
-        let file = std::fs::OpenOptions::new()
+        let file = match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
-            .map_err(|e| InstallError::Download(DownloadError::Io(e)))?;
+        {
+            Ok(f) => f,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(InstallError::Download(DownloadError::Io(e)));
+            }
+        };
         let reader = resp.into_body().into_reader();
         if let Err(e) = copy_capped(reader, std::io::BufWriter::new(file), MAX_INSTALLER_BYTES) {
             let _ = std::fs::remove_dir_all(&dir);
@@ -131,13 +140,41 @@ pub fn download_installer(parent: &Path) -> Result<PathBuf, InstallError> {
 /// then open the installer visibly. An untrusted download is deleted and never opened. Returns
 /// the installer's path (it is left in place so the user's installer can finish reading it).
 pub fn download_verify_launch(parent: &Path) -> Result<PathBuf, InstallError> {
+    // Earlier installers (older than an hour, so none still running) are removed first, so
+    // repeated installs keep at most about one installer in the temp directory.
+    sweep_stale_download_dirs(parent, Duration::from_secs(3600));
     let path = download_installer(parent)?;
-    if let Err(e) = verify_installer(&path) {
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-        return Err(InstallError::Untrusted(e));
+    // Windows: hold the file open with read-only sharing from before the signature check until
+    // the installer has been started, so no other process can rewrite, rename or delete it in
+    // between (review of PR #475). The download directory is this user's own, so on macOS the
+    // same swap needs a process already running as this user (documented in verify.rs).
+    #[cfg(windows)]
+    let _lock = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&path)
+            .map_err(|e| InstallError::Download(DownloadError::Io(e)))?
+    };
+    let outcome = verify_then_launch(
+        &path,
+        |p| {
+            let verdict = verify_installer(p);
+            // Windows cannot delete a file this process still holds open: release the lock
+            // before a refused download is removed.
+            #[cfg(windows)]
+            if verdict.is_err() {
+                drop(_lock);
+            }
+            verdict
+        },
+        launch_installer,
+    );
+    match outcome {
+        Outcome::Launched => Ok(path),
+        Outcome::Refused(e) => Err(InstallError::Untrusted(e)),
+        Outcome::LaunchFailed(e) => Err(InstallError::Launch(e)),
     }
-    launch_installer(&path).map_err(InstallError::Launch)?;
-    Ok(path)
 }

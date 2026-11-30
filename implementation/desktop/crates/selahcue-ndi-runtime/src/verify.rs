@@ -19,8 +19,11 @@
 //!   Files (admin-only). On macOS `/usr/local/lib` can be user-writable (Homebrew on Intel), so a
 //!   process running as the same user could swap the file between the check and `dlopen`. Such
 //!   a process can already run code as that user, so this crate does not defend against it.
-//! * Windows revocation is not checked (`WTD_REVOKE_NONE`): church booth PCs are often offline,
-//!   and an online-only revocation check would refuse NDI there.
+//! * Windows revocation is not checked for the installed runtime (`WTD_REVOKE_NONE`, with
+//!   `WTD_CACHE_ONLY_URL_RETRIEVAL` so the check never waits on the network): church booth PCs
+//!   are often offline, and an online-only revocation check would refuse NDI there. The
+//!   installer the user just downloaded is checked with whole-chain revocation, since the
+//!   machine is online at that moment.
 
 use std::fmt;
 use std::path::Path;
@@ -53,7 +56,11 @@ pub fn verify_runtime(path: &Path) -> Result<(), VerifyError> {
     }
     #[cfg(windows)]
     {
-        win::verify_authenticode(path, crate::WINDOWS_SIGNER_ORGANIZATIONS)
+        win::verify_authenticode(
+            path,
+            crate::WINDOWS_SIGNER_ORGANIZATIONS,
+            win::Revocation::Offline,
+        )
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -72,7 +79,11 @@ pub fn verify_installer(path: &Path) -> Result<(), VerifyError> {
     }
     #[cfg(windows)]
     {
-        win::verify_authenticode(path, crate::WINDOWS_SIGNER_ORGANIZATIONS)
+        win::verify_authenticode(
+            path,
+            crate::WINDOWS_SIGNER_ORGANIZATIONS,
+            win::Revocation::Online,
+        )
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -91,7 +102,9 @@ pub fn expected_pkg_leaf_suffix() -> String {
 /// Decide from `pkgutil --check-signature` output. Pure, so the parser is tested on every OS.
 ///
 /// Requires, in this order of the output: the `Status:` line saying Apple issued the
-/// certificate for distribution, and a certificate chain whose first entry is a
+/// certificate for distribution, the `Notarization:` line saying Apple's notary service trusts
+/// it (a file this app downloads carries no quarantine flag, so Gatekeeper would not assess it),
+/// and a certificate chain whose first entry is a
 /// `Developer ID Installer:` certificate ending in NDI's Team ID, whose last entry is
 /// `Apple Root CA`.
 pub fn judge_pkgutil_output(exit_ok: bool, stdout: &str) -> Result<(), VerifyError> {
@@ -107,6 +120,14 @@ pub fn judge_pkgutil_output(exit_ok: bool, stdout: &str) -> Result<(), VerifyErr
         return Err(VerifyError::Rejected(
             "the installer package is not signed with an Apple-issued distribution certificate"
                 .into(),
+        ));
+    }
+    let notarized = stdout
+        .lines()
+        .any(|l| l.trim() == "Notarization: trusted by the Apple notary service");
+    if !notarized {
+        return Err(VerifyError::Rejected(
+            "the installer package is not notarized by Apple".into(),
         ));
     }
     // Chain entries look like "    1. Developer ID Installer: NewTek, Inc. (W8U66ET244)".
@@ -212,11 +233,25 @@ mod win {
     use windows_sys::Win32::Security::WinTrust::{
         WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain,
         WTHelperProvDataFromStateData, WinVerifyTrust, WINTRUST_ACTION_GENERIC_VERIFY_V2,
-        WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CHOICE_FILE, WTD_REVOKE_NONE,
-        WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY, WTD_UI_NONE,
+        WINTRUST_DATA, WINTRUST_DATA_0, WINTRUST_FILE_INFO, WTD_CACHE_ONLY_URL_RETRIEVAL,
+        WTD_CHOICE_FILE, WTD_REVOKE_NONE, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE,
+        WTD_STATEACTION_VERIFY, WTD_UI_NONE,
     };
 
-    pub fn verify_authenticode(path: &Path, allowed: &[&str]) -> Result<(), VerifyError> {
+    /// How much of the network the check may use.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Revocation {
+        /// The installed runtime: no revocation, cached URLs only, never waits on the network.
+        Offline,
+        /// A just-downloaded installer: whole-chain revocation (the machine is online now).
+        Online,
+    }
+
+    pub fn verify_authenticode(
+        path: &Path,
+        allowed: &[&str],
+        revocation: Revocation,
+    ) -> Result<(), VerifyError> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
         let mut file = WINTRUST_FILE_INFO {
             cbStruct: std::mem::size_of::<WINTRUST_FILE_INFO>() as u32,
@@ -226,7 +261,14 @@ mod win {
         let mut data = WINTRUST_DATA {
             cbStruct: std::mem::size_of::<WINTRUST_DATA>() as u32,
             dwUIChoice: WTD_UI_NONE,
-            fdwRevocationChecks: WTD_REVOKE_NONE,
+            fdwRevocationChecks: match revocation {
+                Revocation::Offline => WTD_REVOKE_NONE,
+                Revocation::Online => WTD_REVOKE_WHOLECHAIN,
+            },
+            dwProvFlags: match revocation {
+                Revocation::Offline => WTD_CACHE_ONLY_URL_RETRIEVAL,
+                Revocation::Online => 0,
+            },
             dwUnionChoice: WTD_CHOICE_FILE,
             Anonymous: WINTRUST_DATA_0 { pFile: &mut file },
             dwStateAction: WTD_STATEACTION_VERIFY,
@@ -354,6 +396,14 @@ mod tests {
                 "Apple Root CA",
             ),
             (true, String::new(), "Apple-issued"),
+            (
+                true,
+                GOOD_PKGUTIL.replace(
+                    "Notarization: trusted by the Apple notary service",
+                    "Notarization: none",
+                ),
+                "not notarized",
+            ),
         ];
         for (ok, text, want) in cases {
             let got = judge_pkgutil_output(ok, &text);
@@ -408,6 +458,97 @@ mod tests {
         let plain = dir.join("plain");
         std::fs::write(&plain, b"not code").expect("write");
         assert!(mac::check_requirement(&plain, crate::MACOS_DYLIB_REQUIREMENT).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Runs on the Windows CI legs: the unsigned test binary itself must be refused by the real
+    /// WinVerifyTrust path (in both revocation modes), never accepted.
+    #[cfg(windows)]
+    #[test]
+    fn an_unsigned_windows_binary_is_refused() {
+        let me = std::env::current_exe().expect("current exe");
+        for mode in [win::Revocation::Offline, win::Revocation::Online] {
+            assert!(
+                matches!(
+                    win::verify_authenticode(&me, &["Vizrt AG"], mode),
+                    Err(VerifyError::Rejected(_))
+                ),
+                "an unsigned test binary must be refused"
+            );
+        }
+        assert!(verify_runtime(&me).is_err());
+    }
+
+    /// `verify_dylib`'s requirement is wired in: /bin/bash passes the owner/mode rule (root,
+    /// 0555) and is validly Apple-signed, so only the NDI requirement can refuse it.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn verify_dylib_refuses_a_root_owned_file_signed_by_someone_else() {
+        let got = mac::verify_dylib(Path::new("/bin/bash"));
+        assert!(
+            matches!(&got, Err(VerifyError::Rejected(m)) if m.contains("NDI")),
+            "{got:?}"
+        );
+    }
+
+    /// `verify_dylib`'s owner rule is wired in: a user-owned copy of NDI's real, validly signed
+    /// dylib must be refused (only the owner check can refuse it). Needs NDI's runtime installed.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn verify_dylib_refuses_ndis_own_dylib_when_it_is_not_root_owned() {
+        let real = Path::new(crate::locate::MACOS_RUNTIME);
+        if !real.is_file() {
+            eprintln!("SKIP: NDI runtime not installed at {}", real.display());
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("selahcue-ndi-owner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let copy = dir.join("libndi.dylib");
+        std::fs::copy(real, &copy).expect("copy");
+        assert!(
+            mac::check_requirement(&copy, crate::MACOS_DYLIB_REQUIREMENT).is_ok(),
+            "premise: the copy keeps NDI's valid signature"
+        );
+        let got = mac::verify_dylib(&copy);
+        assert!(
+            matches!(&got, Err(VerifyError::Rejected(m)) if m.contains("not root")),
+            "{got:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `verify_pkg` is wired to the real pkgutil verdict: an unsigned package is refused.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn verify_pkg_refuses_an_unsigned_package() {
+        let dir = std::env::temp_dir().join(format!("selahcue-ndi-pkg-{}", std::process::id()));
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).expect("root");
+        std::fs::write(root.join("file.txt"), b"payload").expect("payload");
+        let pkg = dir.join("unsigned.pkg");
+        let built = std::process::Command::new("/usr/bin/pkgbuild")
+            .args(["--root"])
+            .arg(&root)
+            .args([
+                "--identifier",
+                "app.selahcue.test.unsigned",
+                "--version",
+                "1",
+                "--install-location",
+                "/tmp/selahcue-never",
+            ])
+            .arg(&pkg)
+            .output()
+            .expect("pkgbuild");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        assert!(matches!(
+            verify_installer(&pkg),
+            Err(VerifyError::Rejected(_))
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

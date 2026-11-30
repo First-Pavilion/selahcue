@@ -16,6 +16,38 @@ impl fmt::Display for LaunchError {
 
 impl std::error::Error for LaunchError {}
 
+/// What [`verify_then_launch`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome<E> {
+    /// The signature verified and the installer was opened.
+    Launched,
+    /// The signature was refused: the download directory was deleted and nothing was opened.
+    Refused(E),
+    /// The signature verified but the installer could not be opened.
+    LaunchFailed(LaunchError),
+}
+
+/// Verify `path` with `verify`, and only on success open it with `launch`. On a refusal the
+/// file's directory (the private download directory) is deleted and `launch` is never called.
+/// The verifier and launcher are parameters so this exact step is tested with fakes: deleting
+/// the verify call, or launching before it, fails `a_refused_installer_is_deleted_and_never_launched`.
+pub fn verify_then_launch<E>(
+    path: &Path,
+    verify: impl FnOnce(&Path) -> Result<(), E>,
+    launch: impl FnOnce(&Path) -> Result<(), LaunchError>,
+) -> Outcome<E> {
+    if let Err(e) = verify(path) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        return Outcome::Refused(e);
+    }
+    match launch(path) {
+        Ok(()) => Outcome::Launched,
+        Err(e) => Outcome::LaunchFailed(e),
+    }
+}
+
 /// Open the verified installer so the user sees it. Windows: `ShellExecuteW("open")`, so the
 /// installer's own manifest raises the UAC prompt. macOS: `/usr/bin/open`, which hands the
 /// package to Installer.app (licence, then the administrator prompt).
@@ -63,5 +95,64 @@ pub fn launch_installer(path: &Path) -> Result<(), LaunchError> {
         Err(LaunchError(
             "NDI publishes no runtime installer for this operating system".into(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn download(tag: &str) -> std::path::PathBuf {
+        let dir = crate::download::private_download_dir(&std::env::temp_dir()).expect("dir");
+        let path = dir.join(format!("installer-{tag}"));
+        std::fs::write(&path, b"installer bytes").expect("file");
+        path
+    }
+
+    #[test]
+    fn a_refused_installer_is_deleted_and_never_launched() {
+        let path = download("refused");
+        let launched = Cell::new(false);
+        let got = verify_then_launch(
+            &path,
+            |_| Err("not signed by NDI"),
+            |_| {
+                launched.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(got, Outcome::Refused("not signed by NDI"));
+        assert!(!launched.get(), "a refused installer must never be opened");
+        assert!(
+            !path.exists() && !path.parent().expect("dir").exists(),
+            "and its download dir is deleted"
+        );
+    }
+
+    #[test]
+    fn a_verified_installer_is_launched_after_the_check() {
+        let path = download("ok");
+        let order = Cell::new(0u8);
+        let got = verify_then_launch::<()>(
+            &path,
+            |_| {
+                assert_eq!(order.get(), 0, "verify must run first");
+                order.set(1);
+                Ok(())
+            },
+            |_| {
+                assert_eq!(order.get(), 1, "launch only after a passing verify");
+                order.set(2);
+                Ok(())
+            },
+        );
+        assert_eq!(got, Outcome::Launched);
+        assert_eq!(order.get(), 2);
+        assert!(
+            path.exists(),
+            "a launched installer stays for the installer to read"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().expect("dir"));
     }
 }

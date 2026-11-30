@@ -80,35 +80,32 @@ enum LoadPlan {
     /// Load exactly this file (NDI's official runtime, signature already verified). No search.
     Exact(std::path::PathBuf),
     /// Debug builds only: grafton-ndi's own search, which is how `make run`/`make output` find
-    /// the vendored dev SDK through the Makefile's `NDI_RUNTIME_DIR_V6`. Never in release.
+    /// the vendored dev SDK through the Makefile's `NDI_RUNTIME_DIR_V6`. The variant does not
+    /// exist in a release build, so no release binary can contain a search (review of PR #475:
+    /// a run-time `cfg!` check was only pinned by a `--release` test no per-PR gate runs).
+    #[cfg(debug_assertions)]
     DevSearch,
     /// NDI stays off; the string is the one log line saying why.
     Off(String),
 }
 
-/// Decide the [`LoadPlan`] from what `selahcue_ndi_runtime::status` found. Pure: `dev_search`
-/// is passed in so both arms are tested in one binary, and the only caller passes
-/// [`dev_search_allowed`].
+/// Decide the [`LoadPlan`] from what `selahcue_ndi_runtime::status` found.
 ///
 /// A release build loads NDI only from the official location after its signature verified as
 /// NDI's; a missing runtime or a bad signature is `Off`, never a fallback to a search path
-/// (17tnw2bmc7j). A debug build tries the verified runtime first and otherwise falls back to
-/// the search, so a developer's vendored SDK still works.
+/// (17tnw2bmc7j). A debug build falls back to the search only when no official runtime is
+/// installed (`NotInstalled`/`Unsupported`): a runtime that is present but fails NDI's signature
+/// check is `Off` in every profile, so a debug run never goes looking for the file it just
+/// refused (review of PR #475).
 #[cfg_attr(not(feature = "ndi"), allow(dead_code))]
-fn load_plan(status: selahcue_ndi_runtime::RuntimeStatus, dev_search: bool) -> LoadPlan {
+fn load_plan(status: selahcue_ndi_runtime::RuntimeStatus) -> LoadPlan {
     use selahcue_ndi_runtime::RuntimeStatus;
     match status {
         RuntimeStatus::Ready(path) => LoadPlan::Exact(path),
-        _ if dev_search => LoadPlan::DevSearch,
+        #[cfg(debug_assertions)]
+        RuntimeStatus::NotInstalled { .. } | RuntimeStatus::Unsupported => LoadPlan::DevSearch,
         other => LoadPlan::Off(format!("[ndi] NDI output is off: {}", other.describe())),
     }
-}
-
-/// Whether this build may fall back to grafton-ndi's library search: debug builds only. The one
-/// place the build profile enters the decision, so the `--release` test run pins it.
-#[cfg_attr(not(feature = "ndi"), allow(dead_code))]
-fn dev_search_allowed() -> bool {
-    cfg!(debug_assertions)
 }
 
 /// The real NDI backend (grafton-ndi 3.x → NDI SDK 6). Compiled ONLY under `--features ndi`,
@@ -141,7 +138,7 @@ mod ndi_backend {
     /// Start the NDI runtime per [`super::load_plan`]: an exact, verified path (no search, no
     /// fallback), a debug-only search, or a refusal.
     fn start_runtime() -> Result<Ndi, String> {
-        let plan = super::load_plan(selahcue_ndi_runtime::status(), super::dev_search_allowed());
+        let plan = super::load_plan(selahcue_ndi_runtime::status());
         match plan {
             super::LoadPlan::Exact(path) => {
                 Runtime::select(&RuntimeOptions::new().library_path(&path))
@@ -153,6 +150,7 @@ mod ndi_backend {
                         )
                     })
             }
+            #[cfg(debug_assertions)]
             super::LoadPlan::DevSearch => Ndi::new()
                 .map_err(|e| format!("[ndi] NDI output is off (debug build, search path): {e}")),
             super::LoadPlan::Off(line) => Err(line),
@@ -255,69 +253,62 @@ mod ndi_backend {
 
 #[cfg(test)]
 mod load_plan_tests {
-    use super::{dev_search_allowed, load_plan, LoadPlan};
+    use super::{load_plan, LoadPlan};
     use selahcue_ndi_runtime::RuntimeStatus;
     use std::path::PathBuf;
 
-    fn refusals() -> Vec<RuntimeStatus> {
-        vec![
-            RuntimeStatus::NotInstalled {
-                expected: PathBuf::from("/usr/local/lib/libndi.dylib"),
-            },
-            RuntimeStatus::Untrusted {
-                path: PathBuf::from("/usr/local/lib/libndi.dylib"),
-                reason: "not signed by NDI's Developer ID".into(),
-            },
-            RuntimeStatus::Unsupported,
-        ]
-    }
-
-    #[test]
-    fn a_verified_runtime_is_loaded_by_exact_path_in_every_profile() {
-        let path = PathBuf::from("/usr/local/lib/libndi.dylib");
-        for dev in [false, true] {
-            assert_eq!(
-                load_plan(RuntimeStatus::Ready(path.clone()), dev),
-                LoadPlan::Exact(path.clone())
-            );
+    fn not_installed() -> RuntimeStatus {
+        RuntimeStatus::NotInstalled {
+            expected: PathBuf::from("/usr/local/lib/libndi.dylib"),
         }
     }
 
-    #[test]
-    fn without_dev_search_a_missing_or_untrusted_runtime_turns_ndi_off_with_one_line() {
-        for status in refusals() {
-            let why = status.describe();
-            match load_plan(status, false) {
-                LoadPlan::Off(line) => {
-                    assert!(line.starts_with("[ndi] NDI output is off: "), "{line}");
-                    assert!(line.contains(&why), "{line}");
-                    assert!(!line.contains('\n'), "one line: {line:?}");
-                }
-                other => panic!("release policy must refuse, got {other:?}"),
+    fn untrusted() -> RuntimeStatus {
+        RuntimeStatus::Untrusted {
+            path: PathBuf::from("/usr/local/lib/libndi.dylib"),
+            reason: "not signed by NDI's Developer ID".into(),
+        }
+    }
+
+    fn assert_off(status: RuntimeStatus) {
+        let why = status.describe();
+        match load_plan(status) {
+            LoadPlan::Off(line) => {
+                assert!(line.starts_with("[ndi] NDI output is off: "), "{line}");
+                assert!(line.contains(&why), "{line}");
+                assert!(!line.contains('\n'), "one line: {line:?}");
             }
+            other => panic!("NDI must stay off, got {other:?}"),
         }
     }
 
     #[test]
-    fn dev_search_is_the_only_way_to_reach_the_search_path() {
-        for status in refusals() {
-            assert_eq!(load_plan(status, true), LoadPlan::DevSearch);
-        }
+    fn a_verified_runtime_is_loaded_by_exact_path() {
+        let path = PathBuf::from("/usr/local/lib/libndi.dylib");
+        assert_eq!(
+            load_plan(RuntimeStatus::Ready(path.clone())),
+            LoadPlan::Exact(path)
+        );
     }
 
-    /// Pins the wiring, not just the rule: this runs in debug (`make test`) and in the
-    /// `--release` run, and fails in whichever profile the call site's answer is wrong for.
     #[test]
-    fn this_build_allows_the_search_path_iff_it_is_a_debug_build() {
-        assert_eq!(dev_search_allowed(), cfg!(debug_assertions));
-        let plan = load_plan(RuntimeStatus::Unsupported, dev_search_allowed());
-        if cfg!(debug_assertions) {
-            assert_eq!(plan, LoadPlan::DevSearch);
-        } else {
-            assert!(
-                matches!(plan, LoadPlan::Off(_)),
-                "a release build must never search: {plan:?}"
-            );
-        }
+    fn an_untrusted_runtime_turns_ndi_off_in_every_profile() {
+        assert_off(untrusted());
+    }
+
+    /// Release builds: a missing runtime is `Off`, with one line (there is no other variant).
+    #[cfg(not(debug_assertions))]
+    #[test]
+    fn a_release_build_turns_ndi_off_when_the_runtime_is_missing() {
+        assert_off(not_installed());
+        assert_off(RuntimeStatus::Unsupported);
+    }
+
+    /// Debug builds: only a missing runtime reaches the dev search.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_debug_build_searches_only_when_no_official_runtime_is_installed() {
+        assert_eq!(load_plan(not_installed()), LoadPlan::DevSearch);
+        assert_eq!(load_plan(RuntimeStatus::Unsupported), LoadPlan::DevSearch);
     }
 }

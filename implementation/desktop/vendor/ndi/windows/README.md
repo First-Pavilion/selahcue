@@ -4,7 +4,7 @@ Since grafton-ndi 3 the build reads no NDI SDK file: the crate carries its own d
 loads the runtime at run time. **The Windows installer ships no NDI runtime** (17tnw2bmc7j): the
 packaged output host loads only NDI's official runtime from
 `%ProgramFiles%\NDI\NDI 6 Runtime\v6\Processing.NDI.Lib.x64.dll`, after `WinVerifyTrust` accepts
-its signature from an allowlisted NDI publisher. The user installs that runtime from the Screens
+its signature from NDI's verified publisher (`Vizrt AG`). The user installs that runtime from the Screens
 page (Install NDI Runtime, which opens NDI's own installer visibly) or from
 https://ndi.video/tools/. `.github/workflows/windows-installer.yml` therefore downloads nothing
 from NDI, and `scripts/check_windows_bundle.py` fails the build if the installer contains any NDI

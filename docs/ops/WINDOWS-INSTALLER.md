@@ -87,9 +87,10 @@ confirm:
 1. The **Build output window (--features ndi)** step links successfully, and **Installer ships
    no NDI runtime** passes.
 2. On a scratch VM without NDI, the Screens page shows "NDI Runtime not installed"; **Install NDI
-   Runtime** opens NDI's installer visibly. Record the signer organisation the log shows if the
-   check refuses it (the allowlist's `Vizrt NDI AB`/`NewTek, Inc.` entries are unconfirmed for the
-   DLL; the installer is signed `Vizrt AG`).
+   Runtime** opens NDI's installer visibly. If, after NDI's installer finishes, the log shows
+   `[ndi] NDI output is off: ... signed by "<organisation>"`, the DLL is signed under a name other
+   than `Vizrt AG` (the only verified one, read from the installer): confirm it is NDI's and add
+   it to `WINDOWS_SIGNER_ORGANIZATIONS` in `crates/selahcue-ndi-runtime/src/lib.rs`.
 3. After NDI's installer finishes, NDI broadcast appears on an NDI receiver on the LAN without
    restarting SelahCue.
 4. The **Audience** and **Stage** windows open by themselves and the Screens page names a real

@@ -108,15 +108,78 @@ pub fn allowed_url(url: &str) -> bool {
         .any(|h| h.eq_ignore_ascii_case(authority))
 }
 
+/// The scheme and host of `url`, for error text: never the path or query (review of PR #475).
+pub fn host_of(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or_default();
+    let shown: String = host.chars().take(100).collect();
+    if scheme.is_empty() {
+        shown
+    } else {
+        format!("{scheme}://{shown}")
+    }
+}
+
+/// The prefix of every directory [`private_download_dir`] creates.
+pub const DOWNLOAD_DIR_PREFIX: &str = "selahcue-ndi-installer-";
+
+/// Remove earlier download directories under `parent` that are older than `min_age`: only
+/// directories (never symlinks) named with [`DOWNLOAD_DIR_PREFIX`] and, on Unix, owned by this
+/// user. Returns how many were removed. Best effort: a directory that cannot be read or removed
+/// is left alone. Bounds the temp space installs can use to roughly one installer.
+pub fn sweep_stale_download_dirs(parent: &Path, min_age: std::time::Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(DOWNLOAD_DIR_PREFIX)
+        {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !meta.file_type().is_dir() {
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            // SAFETY: geteuid has no preconditions and cannot fail.
+            if meta.uid() != unsafe { libc::geteuid() } {
+                continue;
+            }
+        }
+        let old_enough = meta
+            .modified()
+            .ok()
+            .and_then(|m| now.duration_since(m).ok())
+            .is_some_and(|age| age >= min_age);
+        if old_enough && std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// Create a new, empty directory only this user can read, under `parent`, for one download.
-/// Fails rather than reuse an existing path.
+/// Fails rather than reuse an existing path. The name carries the process id, a per-process
+/// sequence number and the time, so two calls in the same clock tick never collide.
 pub fn private_download_dir(parent: &Path) -> io::Result<PathBuf> {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let dir = parent.join(format!(
-        "selahcue-ndi-installer-{}-{nonce}",
+        "{DOWNLOAD_DIR_PREFIX}{}-{seq}-{nonce}",
         std::process::id()
     ));
     #[cfg(unix)]
@@ -257,6 +320,49 @@ mod tests {
                 "the shipped link {url} must pass its own policy"
             );
         }
+    }
+
+    #[test]
+    fn errors_show_only_the_scheme_and_host() {
+        assert_eq!(
+            host_of("https://downloads.ndi.tv/SDK/x.exe?token=secret"),
+            "https://downloads.ndi.tv"
+        );
+        assert_eq!(
+            host_of("https://user:pw@evil.example/path"),
+            "https://evil.example"
+        );
+        assert_eq!(host_of("relative/path?x=1"), "relative");
+    }
+
+    #[test]
+    fn the_sweep_removes_only_old_download_dirs() {
+        let parent =
+            std::env::temp_dir().join(format!("selahcue-ndi-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&parent);
+        std::fs::create_dir_all(&parent).expect("parent");
+        let ours = private_download_dir(&parent).expect("ours");
+        std::fs::write(ours.join("NDI 6 Runtime.exe"), b"installer").expect("file");
+        let other = parent.join("someone-elses-dir");
+        std::fs::create_dir(&other).expect("other");
+        let prefixed_file = parent.join(format!("{DOWNLOAD_DIR_PREFIX}not-a-dir"));
+        std::fs::write(&prefixed_file, b"x").expect("file");
+        // Positive control first: a fresh directory survives a one-hour threshold.
+        assert_eq!(
+            sweep_stale_download_dirs(&parent, std::time::Duration::from_secs(3600)),
+            0
+        );
+        assert!(
+            ours.is_dir(),
+            "a fresh download (maybe still being installed) must be kept"
+        );
+        // With no age threshold, only our directory goes; other names and files stay.
+        assert_eq!(
+            sweep_stale_download_dirs(&parent, std::time::Duration::ZERO),
+            1
+        );
+        assert!(!ours.exists() && other.is_dir() && prefixed_file.is_file());
+        let _ = std::fs::remove_dir_all(&parent);
     }
 
     #[test]

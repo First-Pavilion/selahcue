@@ -19,7 +19,7 @@ after the file's code signature is verified as NDI's (`crates/selahcue-ndi-runti
 
 | OS | Runtime file | Installed by | Signature check |
 |---|---|---|---|
-| Windows | `%ProgramFiles%\NDI\NDI 6 Runtime\v6\Processing.NDI.Lib.x64.dll` (`NDI_RUNTIME_DIR_V6` is a hint only, accepted only under Program Files) | `NDI 6 Runtime.exe` from `ndi.link/NDIRedistV6` | `WinVerifyTrust` + signer organisation allowlist (`Vizrt AG` verified on the installer; `Vizrt NDI AB`, `NewTek, Inc.` carried over unconfirmed) |
+| Windows | `%ProgramFiles%\NDI\NDI 6 Runtime\v6\Processing.NDI.Lib.x64.dll` (`NDI_RUNTIME_DIR_V6` is a hint only, accepted only inside `Program Files\NDI\`) | `NDI 6 Runtime.exe` from `ndi.link/NDIRedistV6` | `WinVerifyTrust` + signer organisation `Vizrt AG` (verified on the installer; the DLL's own signer is still to be confirmed on a real Windows install) |
 | macOS | `/usr/local/lib/libndi.dylib`, root-owned, not group/world-writable | `libNDI_for_Mac.pkg` (`com.newtek.libndi`) from `ndi.link/NDIRedistV6Apple` | `SecStaticCodeCheckValidity`: Developer ID Application, Team ID `W8U66ET244` (NewTek, Inc.), identifier `libndi` |
 | Linux | none: NDI publishes no runtime installer | — | NDI stays off in release builds |
 
@@ -30,7 +30,9 @@ path is used**. A missing runtime or a bad signature leaves NDI off with one log
 **The in-app install.** When the runtime is missing, NDI OUTPUT shows "NDI Runtime not installed"
 and an **Install NDI Runtime** button. The button downloads NDI's installer (HTTPS to `ndi.link`
 and `downloads.ndi.tv` only, capped at 64 MiB, streamed through a fixed buffer), verifies NDI's
-signature the same way (`pkgutil --check-signature` for the macOS package), and opens it
+signature the same way (`pkgutil --check-signature` for the macOS package, which must also be
+notarized; whole-chain revocation for the Windows installer, since the machine is online then),
+and opens it
 **visibly**, so the user sees NDI's licence and the OS administrator prompt. The output host
 retries NDI every few seconds and grafton-ndi lets a failed selection be retried, so NDI comes on
 when the installer finishes, with no restart. For an offline machine the page shows

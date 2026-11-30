@@ -2728,6 +2728,24 @@
         overflow-wrap: anywhere;
       }
 
+      .scr-ndi-runtime-detail {
+        margin: 0;
+        font-size: 11px;
+        line-height: 1.4;
+        color: var(--sc-text-secondary);
+        overflow-wrap: anywhere;
+      }
+
+      .scr-ndi-install[aria-disabled="true"] {
+        opacity: 0.6;
+        cursor: default;
+      }
+
+      .scr-ndi-copy {
+        padding: 4px 10px;
+        font-size: 12px;
+      }
+
       .scr-ndi-link {
         font-size: 12px;
         font-weight: 600;

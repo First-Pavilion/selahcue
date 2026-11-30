@@ -82,14 +82,17 @@ pub const MACOS_DYLIB_REQUIREMENT: &str = concat!(
 /// runtime DLL and its installer, compared exactly.
 ///
 /// * `Vizrt AG` — **verified**: the leaf of `NDI 6 Runtime.exe` served by `ndi.link/NDIRedistV6`
-///   on 2026-11-30 (`C=CH, L=Zürich, O=Vizrt AG, CN=Vizrt AG`, valid 2026-05-20..2027-05-26).
-/// * `Vizrt NDI AB`, `NewTek, Inc.` — NDI's other corporate names (copyright holder and the
-///   Apple Developer ID holder). Carried over from PR #463's allowlist because the DLL inside the
-///   installer was not readable here; neither is confirmed as a Windows signer.
+///   on 2026-11-30 (`C=CH, L=Zürich, O=Vizrt AG, CN=Vizrt AG`, DigiCert Trusted G4 Code Signing
+///   RSA4096 SHA384 2021 CA1, valid 2026-05-20..2027-05-26).
 ///
-/// WinVerifyTrust must also accept the chain, so a name alone, on a certificate no public CA
+/// Only the verified name is listed (review of PR #475): NDI's other corporate names (`Vizrt NDI
+/// AB`, `NewTek, Inc.`) were never seen on a Windows signature. The DLL inside the installer could
+/// not be read here; if NDI signs it under another name, the check refuses it, NDI stays off, and
+/// the log line names the organisation found, which is then added here in review.
+///
+/// WinVerifyTrust must also accept the chain, so a name alone, on a certificate no trusted CA
 /// issued, never passes.
-pub const WINDOWS_SIGNER_ORGANIZATIONS: &[&str] = &["Vizrt AG", "Vizrt NDI AB", "NewTek, Inc."];
+pub const WINDOWS_SIGNER_ORGANIZATIONS: &[&str] = &["Vizrt AG"];
 
 /// What [`status`] found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,16 +130,27 @@ impl RuntimeStatus {
 }
 
 /// Find NDI's official runtime for this OS and verify its signature. Never searches: the only
-/// candidate is [`locate::official_runtime_path`].
+/// candidate is [`locate::official_runtime_path`]. A verdict is reused while the file's path,
+/// size and modification time are unchanged ([`VERDICT_CACHE`]), so the host's retry loop and
+/// the operator's poll do not re-hash a 30 MB library each time.
 pub fn status() -> RuntimeStatus {
-    let Some(path) = locate::official_runtime_path() else {
-        return RuntimeStatus::Unsupported;
-    };
-    classify(path, verify::verify_runtime)
+    status_at(locate::official_runtime_path())
 }
 
-/// The pure half of [`status`]: decide from a candidate path and a verifier. Split out so the
-/// three outcomes are tested on every OS with a fake verifier.
+/// [`status`] for an already-located candidate, with the real verifier and cache. Split out so
+/// the wiring (not just the parts) is tested: a file that is not NDI-signed must come back
+/// `Untrusted` through this exact function.
+pub fn status_at(located: locate::Located) -> RuntimeStatus {
+    match located {
+        locate::Located::Path(path) => {
+            classify_cached(path, &VERDICT_CACHE, verify::verify_runtime)
+        }
+        locate::Located::Unknown(expected) => RuntimeStatus::NotInstalled { expected },
+        locate::Located::Unsupported => RuntimeStatus::Unsupported,
+    }
+}
+
+/// The pure half of [`status`] without the cache: decide from a candidate path and a verifier.
 pub fn classify(
     path: PathBuf,
     verifier: impl FnOnce(&std::path::Path) -> Result<(), verify::VerifyError>,
@@ -150,6 +164,57 @@ pub fn classify(
             path,
             reason: e.to_string(),
         },
+    }
+}
+
+/// The last signature verdict: one entry, so it is bounded by construction.
+#[derive(Debug, Clone)]
+pub struct CachedVerdict {
+    path: PathBuf,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    verdict: Result<(), String>,
+}
+
+/// The process-wide verdict cache [`status`] uses.
+pub static VERDICT_CACHE: std::sync::Mutex<Option<CachedVerdict>> = std::sync::Mutex::new(None);
+
+/// [`classify`], reusing `cache`'s verdict when the file at `path` has the same size and
+/// modification time as when it was verified. Any change (a new install, a replaced file)
+/// verifies again. A file that cannot be stat'ed is verified uncached.
+pub fn classify_cached(
+    path: PathBuf,
+    cache: &std::sync::Mutex<Option<CachedVerdict>>,
+    verifier: impl FnOnce(&std::path::Path) -> Result<(), verify::VerifyError>,
+) -> RuntimeStatus {
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return classify(path, verifier);
+    };
+    if !meta.is_file() {
+        return RuntimeStatus::NotInstalled { expected: path };
+    }
+    let (len, modified) = (meta.len(), meta.modified().ok());
+    let mut slot = cache.lock().unwrap_or_else(|p| p.into_inner());
+    let hit = slot
+        .as_ref()
+        .filter(|c| c.path == path && c.len == len && c.modified == modified && modified.is_some())
+        .map(|c| c.verdict.clone());
+    let verdict = match hit {
+        Some(v) => v,
+        None => {
+            let v = verifier(&path).map_err(|e| e.to_string());
+            *slot = Some(CachedVerdict {
+                path: path.clone(),
+                len,
+                modified,
+                verdict: v.clone(),
+            });
+            v
+        }
+    };
+    match verdict {
+        Ok(()) => RuntimeStatus::Ready(path),
+        Err(reason) => RuntimeStatus::Untrusted { path, reason },
     }
 }
 
@@ -195,6 +260,74 @@ mod tests {
             "{refused:?}"
         );
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn an_unchanged_file_is_verified_once_and_a_changed_one_again() {
+        let path = temp_file("cache");
+        let cache = std::sync::Mutex::new(None);
+        let calls = std::cell::Cell::new(0);
+        let count = |_: &std::path::Path| {
+            calls.set(calls.get() + 1);
+            Ok(())
+        };
+        assert_eq!(
+            classify_cached(path.clone(), &cache, count),
+            RuntimeStatus::Ready(path.clone())
+        );
+        assert_eq!(
+            classify_cached(path.clone(), &cache, count),
+            RuntimeStatus::Ready(path.clone())
+        );
+        assert_eq!(
+            calls.get(),
+            1,
+            "an unchanged file must reuse the cached verdict"
+        );
+        // A refusal is cached too, and a different file (new size) is verified afresh.
+        std::fs::write(&path, b"a different, longer file at the same path").expect("rewrite");
+        let refuse = |_: &std::path::Path| {
+            calls.set(calls.get() + 1);
+            Err(verify::VerifyError::Rejected("wrong team".into()))
+        };
+        assert!(matches!(
+            classify_cached(path.clone(), &cache, refuse),
+            RuntimeStatus::Untrusted { .. }
+        ));
+        assert_eq!(calls.get(), 2, "a changed file must be verified again");
+        assert!(matches!(
+            classify_cached(path.clone(), &cache, count),
+            RuntimeStatus::Untrusted { .. }
+        ));
+        assert_eq!(
+            calls.get(),
+            2,
+            "the cached refusal must be reused, not re-verified"
+        );
+        // A missing file never consults the verifier or the cache.
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+        assert!(matches!(
+            classify_cached(path.clone(), &cache, |_: &std::path::Path| panic!(
+                "must not verify"
+            )),
+            RuntimeStatus::NotInstalled { .. }
+        ));
+    }
+
+    /// The wiring, with the real verifier: this test binary is not signed by NDI on any OS, so
+    /// it must come back `Untrusted` through `status_at` (fails if `status_at` stops verifying).
+    #[test]
+    fn a_file_not_signed_by_ndi_is_untrusted_through_the_real_status_path() {
+        let me = std::env::current_exe().expect("current exe");
+        let got = status_at(locate::Located::Path(me.clone()));
+        assert!(
+            matches!(&got, RuntimeStatus::Untrusted { path, .. } if path == &me),
+            "an unsigned file must never be Ready: {got:?}"
+        );
+        assert_eq!(
+            status_at(locate::Located::Unsupported),
+            RuntimeStatus::Unsupported
+        );
     }
 
     #[test]

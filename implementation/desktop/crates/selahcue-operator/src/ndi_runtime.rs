@@ -104,7 +104,32 @@ pub async fn install_ndi_runtime() -> Result<String, String> {
         ),
         Err(e) => {
             eprintln!("[ndi] install NDI Runtime: {e}");
-            Err(e.to_string())
+            Err(user_message(&e).to_string())
+        }
+    }
+}
+
+/// The sentence the page shows for a failed install: plain language, no URLs or OS error text
+/// (those go to the log). Review of PR #475.
+pub fn user_message(e: &selahcue_ndi_runtime::install::InstallError) -> &'static str {
+    use selahcue_ndi_runtime::download::DownloadError;
+    use selahcue_ndi_runtime::install::InstallError;
+    match e {
+        InstallError::Unsupported => "NDI publishes no runtime installer for this computer.",
+        InstallError::Download(DownloadError::Http(_)) => {
+            "Couldn't reach NDI to download the installer. Check the internet connection, or use NDI's download page below."
+        }
+        InstallError::Download(DownloadError::TooLarge { .. }) | InstallError::Download(DownloadError::Empty) => {
+            "The download from NDI wasn't what SelahCue expected, so it was discarded. Try again later, or use NDI's download page below."
+        }
+        InstallError::Download(DownloadError::Io(_)) => {
+            "The installer couldn't be saved on this computer. Check there is free disk space, then try again."
+        }
+        InstallError::Untrusted(_) => {
+            "The downloaded file isn't signed by NDI, so SelahCue deleted it and didn't open it. Use NDI's download page below."
+        }
+        InstallError::Launch(_) => {
+            "NDI's installer downloaded but couldn't be opened. Try again, or use NDI's download page below."
         }
     }
 }
@@ -162,6 +187,33 @@ mod tests {
         );
         for r in [ready, missing, bad, unsupported] {
             assert_eq!(r.download_page, "https://ndi.video/tools/");
+        }
+    }
+
+    #[test]
+    fn install_failures_read_as_plain_sentences_without_technical_text() {
+        use selahcue_ndi_runtime::download::DownloadError;
+        use selahcue_ndi_runtime::install::InstallError;
+        use selahcue_ndi_runtime::verify::VerifyError;
+        let cases = [
+            InstallError::Download(DownloadError::Http(
+                "https://downloads.ndi.tv (dns error)".into(),
+            )),
+            InstallError::Download(DownloadError::TooLarge { cap: 1 }),
+            InstallError::Download(DownloadError::Empty),
+            InstallError::Download(DownloadError::Io(std::io::Error::other("os error 28"))),
+            InstallError::Untrusted(VerifyError::Rejected("signed by \"Evil\"".into())),
+            InstallError::Launch(selahcue_ndi_runtime::launch::LaunchError(
+                "ShellExecute returned 2".into(),
+            )),
+            InstallError::Unsupported,
+        ];
+        for e in cases {
+            let m = user_message(&e);
+            assert!(m.ends_with('.'), "{m}");
+            for leak in ["http", "os error", "Evil", "ShellExecute", "dns"] {
+                assert!(!m.contains(leak), "{m:?} leaks {leak:?}");
+            }
         }
     }
 
