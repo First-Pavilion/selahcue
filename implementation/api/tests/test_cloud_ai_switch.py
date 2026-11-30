@@ -261,6 +261,24 @@ def test_management_command_flips_global_and_org_and_audits_each(capsys):
     assert "global: on" in capsys.readouterr().out
 
 
+def test_show_is_the_release_evidence_global_state_and_every_org_override(capsys):
+    """`--show` is what DEPLOYMENT.md tells the release operator to keep for the publisher's
+    `cloud-ai-server-disabled` gate: it must say the global state and list each org off."""
+    call_command("set_cloud_ai", "--show")
+    assert capsys.readouterr().out.splitlines() == ["global: off (never set)", "orgs switched off: 0"]
+    off, back_on = church(), church()
+    set_global(False)
+    set_org(off, False)
+    set_org(back_on, False)
+    set_org(back_on, True)
+    call_command("set_cloud_ai", "--show")
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("global: off (changed ") and lines[0].endswith(f"by staff-ops-1: {REASON})")
+    assert lines[1] == "orgs switched off: 1"
+    assert lines[2].startswith(f"  {off.slug} ({off.pk}) changed ") and len(lines) == 3
+    assert not AuditEvent.objects.filter(action=AUDIT_ACTION).exclude(actor_id="staff-ops-1").exists()
+
+
 @pytest.mark.parametrize("argv", [
     ["--global", "on", "--reason", REASON],                       # no actor
     ["--global", "on", "--actor", "ops-1"],                       # no reason

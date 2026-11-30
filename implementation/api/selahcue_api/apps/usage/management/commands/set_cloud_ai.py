@@ -28,7 +28,7 @@ from selahcue_api.apps.usage.cloud_ai import (
     cloud_ai_state,
     set_cloud_ai_switch,
 )
-from selahcue_api.apps.usage.models import CloudAiGlobalSwitch
+from selahcue_api.apps.usage.models import CloudAiGlobalSwitch, CloudAiOrgSwitch
 from selahcue_api.graphql.context import StaffPermission
 from selahcue_api.graphql.errors import SafeAPIError
 
@@ -81,9 +81,22 @@ class Command(BaseCommand):
         ))
 
     def _show(self, org_value):
+        """Read-only. The `--show` output is the release evidence for the publisher's
+        `cloud-ai-server-disabled` gate (DEPLOYMENT.md, Cloud AI switch)."""
         row = CloudAiGlobalSwitch.objects.filter(pk=1).first()
-        self.stdout.write(f"global: {'on' if row and row.enabled else 'off'}"
-                          + ("" if row else " (never set)"))
-        if org_value is not None:
+        if row is None:
+            self.stdout.write("global: off (never set)")
+        else:
+            self.stdout.write(
+                f"global: {'on' if row.enabled else 'off'} (changed {row.changed_at.isoformat()} "
+                f"by {row.changed_by_actor_id}: {row.reason})"
+            )
+        if org_value is None:
+            off = CloudAiOrgSwitch.objects.filter(disabled=True).select_related("org").order_by("org_id")
+            self.stdout.write(f"orgs switched off: {off.count()}")
+            for item in off.iterator():
+                self.stdout.write(f"  {item.org.slug} ({item.org_id}) changed {item.changed_at.isoformat()} "
+                                  f"by {item.changed_by_actor_id}: {item.reason}")
+        else:
             org = _org(org_value)
             self.stdout.write(f"org {org.slug} ({org.pk}): {cloud_ai_state(org.pk).value}")
