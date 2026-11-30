@@ -79,7 +79,7 @@ dev = [
   # Exact version from successful CI40945205792: psycopg + psycopg-binary 3.3.6,
   # cp314 wheel, 1976 tests passed. It satisfies the existing CI/Docker >=3.2,<4 bound.
   # Compatibility evidence is not an advisory-free claim; independent security review applies.
-  "psycopg[binary]==3.3.8",
+  "psycopg[binary]==3.3.9",
 ]
 
 [tool.pytest.ini_options]
