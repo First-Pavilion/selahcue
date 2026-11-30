@@ -3009,6 +3009,18 @@ impl App {
         };
         let crash_loop = match launch_verdict {
             Some(guard::LaunchVerdict::CrashLoop { rapid_launches }) => {
+                // The journal is the only trace of a crash the panic hook could not see (an
+                // abort, a driver fault, a kill): file a fixed-text report for the operator to
+                // send, only if the user opted in (17tnw2bme8h; ADR-0011).
+                if let Some(dir) = data_dir() {
+                    let report = selahcue_crash::CrashReport::crash_loop(
+                        selahcue_crash::Process::Output,
+                        env!("CARGO_PKG_VERSION"),
+                        u32::try_from(rapid_launches).unwrap_or(u32::MAX),
+                    );
+                    let _ =
+                        selahcue_crash::CrashSpool::in_data_dir(&dir).write_if_consented(&report);
+                }
                 eprintln!(
                     "SelahCue: CRASH LOOP DETECTED ({rapid_launches} rapid restarts) — \
                      starting CLEAN with checkpointing DISABLED for this run, so the \
@@ -5464,6 +5476,17 @@ fn main() {
     if help_requested(std::env::args()) {
         print!("{USAGE}");
         return;
+    }
+    // Crash reporting (17tnw2bme8h): if the user opted in (ADR-0011: off by default), a panic writes
+    // one scrubbed report to the local spool; the default hook runs as before either way. Nothing
+    // is sent from this process; the operator decides.
+    if let Some(dir) = data_dir() {
+        selahcue_crash::install_panic_hook(
+            selahcue_crash::CrashSpool::in_data_dir(&dir),
+            selahcue_crash::Process::Output,
+            env!("CARGO_PKG_VERSION"),
+            selahcue_crash::ScrubContext::from_env(),
+        );
     }
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Wait);

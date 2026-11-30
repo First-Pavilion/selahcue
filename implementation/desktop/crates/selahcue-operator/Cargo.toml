@@ -26,7 +26,7 @@ tauri-build = { version = "2", features = [] }
 # same SQLCipher-encrypted store `selahcue-desktop` now writes by default, or its already-shipped
 # Transcripts viewer (86akcffvt) silently and permanently regresses to "unavailable" for every
 # fresh install with a working OS keychain.
-default = ["read-encrypted-transcripts", "native-account", "auto-update"]
+default = ["read-encrypted-transcripts", "native-account", "auto-update", "crash-reports"]
 # Native Platform API activation and entitlement status. Uses only the system
 # credential store and fixed HTTPS API, with no cloud-provider or developer keys.
 # LAUNCH_REACHABILITY: REQUIRED
@@ -44,6 +44,21 @@ native-account = ["dep:selahcue-licensing", "dep:time", "dep:tauri-plugin-opener
 # (`trusted_keys` is `cfg(debug_assertions)`-gated, a const assertion keeps the dev key out of the
 # release list, and `scripts/dev_key_not_in_release.sh --operator` byte-scans the release binary).
 auto-update = ["selahcue-cloud/http"]
+# Sentry crash reporting (17tnw2bme8h; src/crash_reporting.rs, rules in the selahcue-crash crate).
+# Adds only the SENDER: the HTTPS transport `native-account` and `auto-update` already use. The
+# panic hook, the local bounded spool, the scrubbing and the Settings -> Security opt-in compile
+# in every build. OPT-IN, OFF BY DEFAULT (ADR-0011): nothing is collected or sent until the user
+# turns crash reports on. A build sends ONLY when this feature is on AND a DSN was baked in at
+# compile time from `SELAHCUE_SENTRY_DSN` (option_env!) AND it is a release build
+# (`cfg!(debug_assertions)` off) AND the user has opted in; otherwise start-up deletes the spool.
+# What a report contains: docs/ops/DEPLOYMENT.md section 6e.
+# LAUNCH_REACHABILITY: REQUIRED - a default feature, so every `make launch`/`make operator` build
+# compiles the real wiring and shows the real Settings switch (the bug class this tag exists for is
+# a shipped path nobody can reach from the dev commands). It sends nothing there: a debug build
+# never passes the gate, whatever DSN it has.
+# RELEASE: SAFE - reads no developer credential. The DSN is a public client key that only the
+# release pipeline supplies at build time; nothing on the user's machine can set or redirect it.
+crash-reports = ["selahcue-cloud/http"]
 # Read-only access, via the SAME OS-keychain/Argon2id key `selahcue-desktop` acquires, to the
 # at-rest-encrypted store selahcue-desktop now writes by default (86akgrz3b; FR-154). This shell
 # never creates, writes, or migrates that store (`open_transcript_db_at` in main.rs) — it only
@@ -199,6 +214,9 @@ selahcue-present = { path = "../selahcue-present" }
 # The portable plan-bundle format (FR-139): pure, no filesystem or network (scripts/import_guards.sh),
 # read here through the FR-138 safe-extraction choke point it contains.
 selahcue-import = { path = "../selahcue-import" }
+# Crash reporting (17tnw2bme8h): report format, scrubbing, bounded spool, opt-out, send gate. Pure
+# std + serde; the sender is injected from src/crash_reporting.rs.
+selahcue-crash = { path = "../selahcue-crash" }
 # Persisted deck library (schema v16 `deck` table via `deck_repo`). The operator-local deck DB
 # (`open_deck_db`, its own separate path — see that function's doc comment) stays unencrypted;
 # only the shared transcript store this shell reads (never writes) gets the `encryption` feature.

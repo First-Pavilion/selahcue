@@ -86,6 +86,14 @@ after verifying both HTTPS routes. Retain the approved policy on existing resour
    [Free journey](../../DEPLOYMENT.md#free-account-and-activation-acceptance), including actual
    delivered email and native activation.
 
+## Error reporting
+
+Sentry is off until `SENTRY_DSN` is set (runtime-only scope, like the other secrets above).
+Compose passes `SENTRY_DSN`, `SENTRY_ENVIRONMENT` and `SENTRY_RELEASE` to every API process,
+each defaulting to empty. Events are scrubbed of personal data before they leave the container.
+What a report contains, the Sentry project settings to turn on, and the staging check are in
+[docs/ops/DEPLOYMENT.md section 6e](../../docs/ops/DEPLOYMENT.md#6e-error-reporting-sentry--platform-api-and-desktop-app).
+
 ## Every later deploy
 
 Each deploy runs `migrate` before the new `api`, `worker` and `beat` start. The previous release
@@ -185,4 +193,3 @@ with `http`/`https` entrypoints and a `letsencrypt` resolver, the way Coolify do
   [the public cloud boundary](../../DEPLOYMENT.md#public-cloud-boundary) for the open requirements.
 - **Network isolation.** Coolify attaches every service to the resource network, which has
   outbound access. The web process only needs the database and Redis.
-- **Error reporting.** `SENTRY_DSN` is read, but no SDK is wired.
