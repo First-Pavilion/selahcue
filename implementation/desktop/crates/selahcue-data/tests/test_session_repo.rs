@@ -41,6 +41,7 @@ fn snapshot_round_trips_all_fields() {
         cursor_slide: Some(1),
         theme: Some("high-contrast".into()),
         custom_theme: None,
+        timers: Some(r#"{"v":1,"next_id":3,"selected":2,"timers":[]}"#.into()),
     };
     session_repo::save(&db, &s).unwrap();
     assert_eq!(session_repo::load(&db).unwrap(), Some(s));

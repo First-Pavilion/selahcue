@@ -378,6 +378,7 @@ fn timer_view(remaining: u32, total: u32, time_up: bool, warn: bool) -> TimerVie
         } else {
             remaining as f64 / total as f64
         },
+        ..TimerView::default()
     }
 }
 

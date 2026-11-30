@@ -580,6 +580,16 @@
                 <span id="timer-state" class="status-pill" hidden><span class="status-dot" aria-hidden="true"></span><span
                     id="timer-state-label">RUNNING</span></span>
               </div>
+          <!-- W3 timers: up to 8 named timers. The selected one is what the controls below and
+               the stage output act on; each row selects, renames, configures its TIME UP, or
+               removes (pmPrompt / pmConfirm, the console's one dialog pattern). -->
+          <div class="timer-list-head">
+            <span class="timer-custom-label" id="timer-list-label">TIMERS</span>
+            <span class="timer-count" id="timer-count" aria-live="polite"></span>
+            <button id="timer-add" class="timer-add" type="button" aria-describedby="timer-add-reason">+ Add timer</button>
+          </div>
+          <p id="timer-add-reason" class="timer-add-reason" hidden></p>
+          <ul id="timer-list" class="timer-list" aria-labelledby="timer-list-label"></ul>
           <!-- Big countdown readout in an inset (Figma 323:130). #timer-big keeps its id
                (written by syncChrome); the subtext explains what it counts down. -->
           <div class="timer-display">
