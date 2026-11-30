@@ -15,6 +15,26 @@
 
 use std::io::Write;
 
+// --- the shared hostile-name corpus (FR-138 · FR-139) ------------------------------------
+
+/// Entry names that must never reach a destination path. ONE list, consumed by
+/// `test_safe_extract.rs` (the FR-138 choke point itself) and by `test_plan_bundle.rs` (the plan
+/// bundle that imports through it), so the two cannot drift into testing different corpora.
+pub const HOSTILE_ENTRY_NAMES: &[&str] = &[
+    "../../evil",
+    "../etc/passwd",
+    "a/b/../../../escape",
+    "/etc/passwd",
+    "..\\..\\evil",
+    "C:\\Windows\\evil.dll",
+    "C:evil",
+    "\\\\server\\share\\evil",
+    "media\\x.png",
+    "media/x\0.png",
+    "..",
+    "media/",
+];
+
 // --- a hand-written ZIP writer ---------------------------------------------------------
 
 pub const STORE: u16 = 0;

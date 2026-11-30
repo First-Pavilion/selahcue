@@ -149,3 +149,26 @@ fn a_backward_wall_clock_jump_does_not_freeze_the_ring() {
         "the oldest pre-jump slot must have been pruned, not the just-inserted one"
     );
 }
+
+/// A slot carries the whole timer collection (W3; migration v28) and a pre-v28 slot reads it
+/// as absent. Without the `timers` column in BOTH the insert and the select, a restored slot
+/// would silently drop every timer but the selected one.
+#[test]
+fn a_slot_round_trips_the_timer_collection() {
+    let db = db();
+    let json = r#"{"v":1,"next_id":4,"selected":2,"timers":[]}"#;
+    let with = SessionState {
+        timers: Some(json.into()),
+        ..state(Some(1))
+    };
+    autosave_repo::push(&db, &with, 1000, None, None).unwrap();
+    push(&db, Some(2), 1001);
+    let slots = autosave_repo::list(&db).unwrap();
+    assert_eq!(
+        slots[0].state.timers, None,
+        "a slot without timers reads None"
+    );
+    assert_eq!(slots[1].state.timers.as_deref(), Some(json));
+    let loaded = autosave_repo::load(&db, slots[1].id).unwrap().unwrap();
+    assert_eq!(loaded.state, with);
+}

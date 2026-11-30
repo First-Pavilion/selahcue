@@ -410,18 +410,18 @@ fn operator_webview_has_the_app_menu_and_screens_surface() {
     );
 }
 
-/// The saved-theme library (86ajq4xmy): the Theme Designer's Save-changes form + the
+/// The saved-theme library (86ajq4xmy): the Theme Designer's Save-changes flow + the
 /// built-in/saved template list wired to the host `save_theme`/`delete_theme` commands.
 /// Pinned so a future edit cannot strip the library half while leaving Apply green.
+///
+/// Since the one-modal-pattern change (17tnw2bj580, PR #440) "Save theme" names the theme in the
+/// console's modal prompt (`pmPrompt`, never window.prompt, which WKWebView blocks) and Delete
+/// asks in the modal confirm (`pmConfirm`); the old inline form folded into the Templates panel is
+/// gone and must not come back as a second dialog pattern.
 #[test]
 fn operator_webview_has_the_saved_theme_library() {
     let html = operator_console_sources();
     for needle in [
-        // The inline (WKWebView-safe) Save form — name input + Save/Cancel.
-        "id=\"td-save-row\"",
-        "id=\"td-save-name\"",
-        "id=\"td-save-confirm\"",
-        "id=\"td-save-cancel\"",
         // The template list carries built-ins (read-only tag) + deletable saved themes.
         "td-theme-name",
         "td-theme-del",
@@ -432,11 +432,30 @@ fn operator_webview_has_the_saved_theme_library() {
     ] {
         assert!(html.contains(needle), "webview missing {needle:?}");
     }
-    // The Save flow uses the inline name form (never window.prompt, which WKWebView
-    // blocks): the form's keydown handler commits on Enter — pin that wiring.
+    let js = operator_dist("app.js");
+    // Save opens the modal name prompt with the same validation the inline form had (empty,
+    // too long, a built-in name), and Delete asks in the modal confirm.
+    let save = js
+        .find("const tdOpenSaveRow = () => {")
+        .expect("the Save-theme opener");
+    let save_body = &js[save..save + 1400.min(js.len() - save)];
     assert!(
-        operator_dist("app.js").contains("tdSaveName.addEventListener(\"keydown\""),
-        "the Save name field must commit via its own inline keydown handler"
+        save_body.contains("pmPrompt({") && save_body.contains("validate: tdValidateName"),
+        "Save theme must name the theme in the modal prompt, validated by tdValidateName"
+    );
+    assert!(
+        js.contains("const tdValidateName = (raw) => {"),
+        "the theme-name validation (empty / too long / built-in name) must exist"
+    );
+    assert!(
+        js.contains("title: \"Delete “\" + name + \"”?\""),
+        "deleting a saved theme must ask in the modal confirm"
+    );
+    // The inline form is gone: no second dialog pattern.
+    let index = operator_dist("index.html");
+    assert!(
+        !index.contains("id=\"td-save-row\""),
+        "the inline save-name form must not return (one modal pattern)"
     );
 }
 
