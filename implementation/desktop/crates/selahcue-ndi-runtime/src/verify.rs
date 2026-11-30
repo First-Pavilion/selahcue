@@ -94,6 +94,27 @@ pub fn verify_installer(path: &Path) -> Result<(), VerifyError> {
     }
 }
 
+/// The cheap part of [`verify_runtime`], re-run on every cached "trusted" verdict: on macOS a
+/// regular file (not a symlink) owned by root and not group/world-writable; elsewhere nothing
+/// beyond the cache's own file stamp.
+pub fn recheck_cheap(path: &Path) -> Result<(), VerifyError> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| VerifyError::Unavailable(format!("cannot read the file: {e}")))?;
+        if !meta.file_type().is_file() {
+            return Err(VerifyError::Rejected("not a regular file".into()));
+        }
+        judge_owner_and_mode(meta.uid(), meta.mode())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 /// The leaf certificate line `pkgutil --check-signature` must print for NDI's installer.
 pub fn expected_pkg_leaf_suffix() -> String {
     format!("({})", crate::MACOS_TEAM_ID)

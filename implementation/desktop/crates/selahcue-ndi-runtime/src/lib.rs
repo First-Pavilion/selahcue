@@ -142,9 +142,12 @@ pub fn status() -> RuntimeStatus {
 /// `Untrusted` through this exact function.
 pub fn status_at(located: locate::Located) -> RuntimeStatus {
     match located {
-        locate::Located::Path(path) => {
-            classify_cached(path, &VERDICT_CACHE, verify::verify_runtime)
-        }
+        locate::Located::Path(path) => classify_cached(
+            path,
+            &VERDICT_CACHE,
+            verify::verify_runtime,
+            verify::recheck_cheap,
+        ),
         locate::Located::Unknown(expected) => RuntimeStatus::NotInstalled { expected },
         locate::Located::Unsupported => RuntimeStatus::Unsupported,
     }
@@ -171,42 +174,96 @@ pub fn classify(
 #[derive(Debug, Clone)]
 pub struct CachedVerdict {
     path: PathBuf,
-    len: u64,
-    modified: Option<std::time::SystemTime>,
+    stamp: FileStamp,
     verdict: Result<(), String>,
+}
+
+/// What identifies "the same file, unchanged" for the cache. Read with `lstat` (a symlink is
+/// never followed). On Unix: device, inode, size and the change time, which a file's owner
+/// cannot set (unlike the modification time). On Windows: size, creation and last-write time
+/// (Program Files is admin-only there). Review round 2.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileStamp {
+    len: u64,
+    a: i64,
+    b: i64,
+    c: i64,
+    d: i64,
+}
+
+impl FileStamp {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            FileStamp {
+                len: meta.len(),
+                a: meta.dev() as i64,
+                b: meta.ino() as i64,
+                c: meta.ctime(),
+                d: meta.ctime_nsec(),
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            FileStamp {
+                len: meta.len(),
+                a: meta.creation_time() as i64,
+                b: meta.last_write_time() as i64,
+                c: 0,
+                d: 0,
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            FileStamp {
+                len: meta.len(),
+                a: 0,
+                b: 0,
+                c: 0,
+                d: 0,
+            }
+        }
+    }
 }
 
 /// The process-wide verdict cache [`status`] uses.
 pub static VERDICT_CACHE: std::sync::Mutex<Option<CachedVerdict>> = std::sync::Mutex::new(None);
 
-/// [`classify`], reusing `cache`'s verdict when the file at `path` has the same size and
-/// modification time as when it was verified. Any change (a new install, a replaced file)
-/// verifies again. A file that cannot be stat'ed is verified uncached.
+/// [`classify`], reusing `cache`'s verdict while the file at `path` has the same [`FileStamp`]
+/// as when it was verified. Any change (a new install, a replaced or re-permissioned file)
+/// verifies again. A cached "trusted" verdict is still re-checked cheaply on every use
+/// ([`verify::recheck_cheap`]: regular file, owner and mode), so it never outlives those rules.
+/// A file that cannot be stat'ed is verified uncached.
 pub fn classify_cached(
     path: PathBuf,
     cache: &std::sync::Mutex<Option<CachedVerdict>>,
     verifier: impl FnOnce(&std::path::Path) -> Result<(), verify::VerifyError>,
+    recheck: impl FnOnce(&std::path::Path) -> Result<(), verify::VerifyError>,
 ) -> RuntimeStatus {
-    let Ok(meta) = std::fs::metadata(&path) else {
+    let Ok(meta) = std::fs::symlink_metadata(&path) else {
         return classify(path, verifier);
     };
-    if !meta.is_file() {
+    if !meta.is_file() && !meta.file_type().is_symlink() {
         return RuntimeStatus::NotInstalled { expected: path };
     }
-    let (len, modified) = (meta.len(), meta.modified().ok());
+    let stamp = FileStamp::of(&meta);
     let mut slot = cache.lock().unwrap_or_else(|p| p.into_inner());
     let hit = slot
         .as_ref()
-        .filter(|c| c.path == path && c.len == len && c.modified == modified && modified.is_some())
-        .map(|c| c.verdict.clone());
+        .filter(|c| c.path == path && c.stamp == stamp)
+        .map(|c| match &c.verdict {
+            Ok(()) => recheck(&path).map_err(|e| e.to_string()),
+            Err(e) => Err(e.clone()),
+        });
     let verdict = match hit {
         Some(v) => v,
         None => {
             let v = verifier(&path).map_err(|e| e.to_string());
             *slot = Some(CachedVerdict {
                 path: path.clone(),
-                len,
-                modified,
+                stamp,
                 verdict: v.clone(),
             });
             v
@@ -271,18 +328,29 @@ mod tests {
             calls.set(calls.get() + 1);
             Ok(())
         };
+        // Every cache hit on a trusted verdict must re-run the cheap owner/mode check.
+        let rechecks = std::cell::Cell::new(0);
+        let recheck = |_: &std::path::Path| {
+            rechecks.set(rechecks.get() + 1);
+            Ok(())
+        };
         assert_eq!(
-            classify_cached(path.clone(), &cache, count),
+            classify_cached(path.clone(), &cache, count, recheck),
             RuntimeStatus::Ready(path.clone())
         );
         assert_eq!(
-            classify_cached(path.clone(), &cache, count),
+            classify_cached(path.clone(), &cache, count, recheck),
             RuntimeStatus::Ready(path.clone())
         );
         assert_eq!(
             calls.get(),
             1,
             "an unchanged file must reuse the cached verdict"
+        );
+        assert_eq!(
+            rechecks.get(),
+            1,
+            "a cached trusted verdict must still re-run the cheap owner/mode check"
         );
         // A refusal is cached too, and a different file (new size) is verified afresh.
         std::fs::write(&path, b"a different, longer file at the same path").expect("rewrite");
@@ -291,12 +359,12 @@ mod tests {
             Err(verify::VerifyError::Rejected("wrong team".into()))
         };
         assert!(matches!(
-            classify_cached(path.clone(), &cache, refuse),
+            classify_cached(path.clone(), &cache, refuse, recheck),
             RuntimeStatus::Untrusted { .. }
         ));
         assert_eq!(calls.get(), 2, "a changed file must be verified again");
         assert!(matches!(
-            classify_cached(path.clone(), &cache, count),
+            classify_cached(path.clone(), &cache, count, recheck),
             RuntimeStatus::Untrusted { .. }
         ));
         assert_eq!(
@@ -304,12 +372,27 @@ mod tests {
             2,
             "the cached refusal must be reused, not re-verified"
         );
+        // A permission change alone (same size and content) changes the stamp on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+            assert!(matches!(
+                classify_cached(path.clone(), &cache, refuse, recheck),
+                RuntimeStatus::Untrusted { .. }
+            ));
+            assert_eq!(calls.get(), 3, "a chmod must invalidate the cached verdict");
+        }
         // A missing file never consults the verifier or the cache.
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
         assert!(matches!(
-            classify_cached(path.clone(), &cache, |_: &std::path::Path| panic!(
-                "must not verify"
-            )),
+            classify_cached(
+                path.clone(),
+                &cache,
+                |_: &std::path::Path| panic!("must not verify"),
+                |_: &std::path::Path| panic!("must not re-check"),
+            ),
             RuntimeStatus::NotInstalled { .. }
         ));
     }

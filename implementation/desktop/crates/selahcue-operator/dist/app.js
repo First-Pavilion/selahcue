@@ -674,22 +674,33 @@
       // next rebuild, so a keyboard user is not dropped to the top of the page.
       const NDI_WAIT_MS = 120000;
       const NDI_CONFIRM_MS = 10000;
-      const ndiInstall = { phase: "idle", message: "", variant: "neutral", since: 0, focus: null };
+      const ndiInstall = { phase: "idle", message: "", variant: "neutral", since: 0, focus: null, background: false };
       function ndiInstallBusy() {
         if (ndiInstall.phase === "downloading") return true;
         if (ndiInstall.phase === "waiting" && Date.now() - ndiInstall.since < NDI_WAIT_MS) return true;
         return !!(ndiRuntime && ndiRuntime.installing);
       }
-      function setNdiInstall(phase, variant, message, focus) {
+      // `background`: the change came from the poll, not from something the operator just did,
+      // so it may move focus only if focus was not elsewhere on the page.
+      function setNdiInstall(phase, variant, message, focus, background) {
         ndiInstall.phase = phase; ndiInstall.variant = variant; ndiInstall.message = message;
-        ndiInstall.since = Date.now(); ndiInstall.focus = focus || null;
+        ndiInstall.since = Date.now(); ndiInstall.focus = focus || null; ndiInstall.background = !!background;
       }
       function rerenderNdi() {
         if (!lastOutputsView) return;
+        // A change the operator caused (pressing Install, its result) restores focus to the
+        // block. A change from the background poll moves focus only if the operator was not
+        // working elsewhere: focus on nothing, or inside the NDI install block (whose nodes this
+        // rebuild replaces). It must never pull focus out of a field being edited (review round 1).
+        const before = document.activeElement;
+        const mayMove = !ndiInstall.background || !before || before === document.body ||
+          !!(before.closest && before.closest(".scr-ndi-runtime, .scr-ndi-install-msg"));
         renderOutputs(lastOutputsView);
+        // A deferred rebuild (a picker has focus) has not drawn the targets yet: keep the request.
+        if (outputsPending) return;
         const want = ndiInstall.focus;
         ndiInstall.focus = null;
-        if (!want) return;
+        if (!want || !mayMove) return;
         const insp = document.getElementById("screens-inspector");
         if (!insp) return;
         const target = want === "toggle"
@@ -707,7 +718,8 @@
         // A wait that ran out says so (once), and frees the button.
         if (ndiInstall.phase === "waiting" && Date.now() - ndiInstall.since >= NDI_WAIT_MS) {
           setNdiInstall("stale", "neutral",
-            "If NDI's installer closed without installing, press Install NDI Runtime again, or use NDI's download page below.");
+            "If NDI's installer closed without installing, press Install NDI Runtime again, or use NDI's download page below.",
+            null, true);
           rerenderNdi();
         }
         if (ndiInstall.phase === "installed" && Date.now() - ndiInstall.since >= NDI_CONFIRM_MS) {
@@ -726,7 +738,7 @@
             const nowReady = !!(ndiRuntime && ndiRuntime.state === "ready");
             if (nowReady && !wasReady && ndiInstall.phase !== "idle") {
               // The runtime arrived after an install from this page: say so, briefly.
-              setNdiInstall("installed", "ok", "NDI Runtime installed. You can now turn on Broadcast as NDI.", "toggle");
+              setNdiInstall("installed", "ok", "NDI Runtime installed. You can now turn on Broadcast as NDI.", "toggle", true);
             }
             if (JSON.stringify(ndiRuntime) !== was) rerenderNdi();
           })
@@ -877,6 +889,7 @@
         url.textContent = rt.download_page;
         const copy = document.createElement("button");
         copy.type = "button"; copy.className = "scr-ndi-copy"; copy.textContent = "Copy address";
+        copy.setAttribute("aria-live", "polite"); // "Copied" / "Selected…" is announced
         copy.onclick = () => {
           const done = () => { copy.textContent = "Copied"; };
           const select = () => {
@@ -895,8 +908,8 @@
         open.onclick = (e) => {
           e.preventDefault();
           Promise.resolve().then(() => invoke("open_ndi_download_page")).catch((err) => {
-            setNdiInstall(ndiInstall.phase === "idle" ? "idle" : ndiInstall.phase, "warn",
-              String((err && err.message) || err || "Couldn't open the browser") + ". Copy the address instead.", "msg");
+            setNdiInstall(ndiInstall.phase, "warn",
+              "Couldn't open the browser on this computer. Copy the address above instead.", "msg");
             rerenderNdi();
           });
         };

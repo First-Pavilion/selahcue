@@ -6,8 +6,8 @@ use crate::download::{
     allowed_url, check_declared_length, copy_capped, host_of, private_download_dir,
     sweep_stale_download_dirs, DownloadError, MAX_INSTALLER_BYTES, MAX_REDIRECTS,
 };
-use crate::launch::{launch_installer, verify_then_launch, LaunchError, Outcome};
-use crate::verify::{verify_installer, VerifyError};
+use crate::launch::{launch_installer, verify_installer_then_launch, LaunchError, Outcome};
+use crate::verify::VerifyError;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -144,34 +144,7 @@ pub fn download_verify_launch(parent: &Path) -> Result<PathBuf, InstallError> {
     // repeated installs keep at most about one installer in the temp directory.
     sweep_stale_download_dirs(parent, Duration::from_secs(3600));
     let path = download_installer(parent)?;
-    // Windows: hold the file open with read-only sharing from before the signature check until
-    // the installer has been started, so no other process can rewrite, rename or delete it in
-    // between (review of PR #475). The download directory is this user's own, so on macOS the
-    // same swap needs a process already running as this user (documented in verify.rs).
-    #[cfg(windows)]
-    let _lock = {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_SHARE_READ: u32 = 0x1;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ)
-            .open(&path)
-            .map_err(|e| InstallError::Download(DownloadError::Io(e)))?
-    };
-    let outcome = verify_then_launch(
-        &path,
-        |p| {
-            let verdict = verify_installer(p);
-            // Windows cannot delete a file this process still holds open: release the lock
-            // before a refused download is removed.
-            #[cfg(windows)]
-            if verdict.is_err() {
-                drop(_lock);
-            }
-            verdict
-        },
-        launch_installer,
-    );
+    let outcome = verify_installer_then_launch(&path, launch_installer);
     match outcome {
         Outcome::Launched => Ok(path),
         Outcome::Refused(e) => Err(InstallError::Untrusted(e)),
