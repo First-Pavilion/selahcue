@@ -2,20 +2,31 @@
 //! how it is turned into a Sentry event. **No network code lives here**: the operator injects
 //! the sender, so every privacy rule below is tested offline.
 //!
+//! # Opt-in only (ADR-0011)
+//!
+//! ADR-0011 (Observability, Accepted) rejects crash reporting that is on by default and requires
+//! off-device diagnostics to be opt-in, default-off and disclosed (threat model T19: "opt-in
+//! diagnostics only"). So **nothing is collected and nothing is sent until the user turns crash
+//! reports on** in Settings → Security. The choice is the consent file
+//! ([`CONSENT_FILE_NAME`]) in the app data directory: only its exact "enabled" content counts as
+//! consent ([`reports_enabled`]); no file (no choice yet), a stored "off", or anything unreadable
+//! means off. Turning reports off stores "off" and deletes every waiting report.
+//!
 //! # The flow
 //!
 //! 1. Both desktop processes (the operator console and the `selahcue-output` window) install
-//!    [`install_panic_hook`] at start-up. On a panic it writes ONE scrubbed [`CrashReport`] to the
-//!    [`CrashSpool`] (`<data dir>/crash-reports/`), then runs the previous hook unchanged. The hook
-//!    never touches the network: a panicking process is the worst place to open a socket, and the
-//!    output window cannot know the user's choice.
+//!    [`install_panic_hook`] at start-up. On a panic it checks consent AT THAT MOMENT and, only if
+//!    the user opted in, writes ONE scrubbed [`CrashReport`] to the [`CrashSpool`]
+//!    (`<data dir>/crash-reports/`); then it runs the previous hook unchanged. The hook never
+//!    touches the network: a panicking process is the worst place to open a socket.
 //! 2. The output window's crash-loop breaker (FR-169, `selahcue-desktop/src/guard.rs`) also files
-//!    a report ([`CrashReport::crash_loop`]) when it trips, which is the only signal of a crash the
-//!    hook could not see (an abort, a driver fault, a kill).
+//!    a report ([`CrashReport::crash_loop`], through [`CrashSpool::write_if_consented`]) when it
+//!    trips, which is the only signal of a crash the hook could not see (an abort, a driver fault,
+//!    a kill).
 //! 3. The operator, at start-up, decides with [`send_gate`] whether this build may send at all
-//!    (a DSN compiled in, a release build, the user has not opted out). If not, it deletes the
-//!    spool. If so, [`deliver_pending`] re-reads the opt-out, takes the reports off disk and hands
-//!    each Sentry envelope to the injected sender.
+//!    (a DSN compiled in, a release build, the user has opted in). If not, it deletes the spool.
+//!    If so, [`deliver_pending`] re-reads consent, takes the reports off disk and hands each
+//!    Sentry envelope to the injected sender, re-checking consent before every send.
 //!
 //! # What is sent (allowlist, by construction)
 //!
@@ -57,8 +68,14 @@ use serde_json::{json, Value};
 
 /// The spool directory's name inside the app data directory (shared by both processes).
 pub const SPOOL_DIR_NAME: &str = "crash-reports";
-/// The opt-out marker's name inside the app data directory. Present = the user turned reports off.
-pub const OPT_OUT_FILE_NAME: &str = "crash-reports-disabled";
+/// The consent file's name inside the app data directory (shared by both processes). Its exact
+/// content is [`CONSENT_ON`] when the user opted in and [`CONSENT_OFF`] when they turned reports
+/// off again; absent means no choice yet. Only [`CONSENT_ON`] means on.
+pub const CONSENT_FILE_NAME: &str = "crash-reports-consent";
+/// The consent file's content when the user opted in.
+pub const CONSENT_ON: &str = "enabled\n";
+/// The consent file's content when the user turned reports off.
+pub const CONSENT_OFF: &str = "disabled\n";
 /// Reports that may wait on disk. A write when this many exist is refused, never queued.
 pub const MAX_PENDING_REPORTS: usize = 8;
 /// The largest report file written or read.
@@ -568,6 +585,16 @@ impl CrashSpool {
         out
     }
 
+    /// [`CrashSpool::write`], but only when the user has opted in (checked now, from disk), so a
+    /// process that cannot see the Settings page still collects nothing without consent.
+    /// `Ok(false)` when not consented or full.
+    pub fn write_if_consented(&self, report: &CrashReport) -> std::io::Result<bool> {
+        match self.dir.parent() {
+            Some(data_dir) if reports_enabled(data_dir) => self.write(report),
+            _ => Ok(false),
+        }
+    }
+
     /// Delete every waiting report and any half-written temporary file.
     pub fn clear(&self) {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
@@ -584,32 +611,38 @@ impl CrashSpool {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The user's opt-out
+// The user's consent (opt-in, ADR-0011)
 // ---------------------------------------------------------------------------------------------
 
-/// Whether the user allows crash reports. No marker file = allowed (the default). A marker, or
-/// any error other than "not found" while checking for one, = NOT allowed: fail closed.
+/// Whether the user has opted in. ONLY a regular consent file whose whole content is
+/// [`CONSENT_ON`] counts: no file (no choice yet), [`CONSENT_OFF`], a symlink, a directory, other
+/// content or any read error all mean NOT allowed. Fail closed.
 pub fn reports_enabled(data_dir: &Path) -> bool {
-    match std::fs::symlink_metadata(data_dir.join(OPT_OUT_FILE_NAME)) {
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        Ok(_) => false,
+    let path = data_dir.join(CONSENT_FILE_NAME);
+    match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() == CONSENT_ON.len() as u64 => {
+            let mut text = String::new();
+            std::fs::File::open(&path)
+                .and_then(|f| f.take(CONSENT_ON.len() as u64).read_to_string(&mut text))
+                .is_ok()
+                && text == CONSENT_ON
+        }
+        _ => false,
     }
 }
 
-/// Record the user's choice. Turning reports off also deletes every report waiting to be sent.
+/// Record the user's choice; it persists across launches. Turning reports off stores
+/// [`CONSENT_OFF`] and deletes every report waiting to be sent.
 pub fn set_reports_enabled(data_dir: &Path, enabled: bool) -> std::io::Result<()> {
-    let marker = data_dir.join(OPT_OUT_FILE_NAME);
-    if enabled {
-        match std::fs::remove_file(&marker) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
-    } else {
-        std::fs::create_dir_all(data_dir)?;
-        std::fs::write(&marker, b"crash reports turned off in Settings\n")?;
+    std::fs::create_dir_all(data_dir)?;
+    let path = data_dir.join(CONSENT_FILE_NAME);
+    let tmp = data_dir.join(format!("{CONSENT_FILE_NAME}.tmp"));
+    std::fs::write(&tmp, if enabled { CONSENT_ON } else { CONSENT_OFF })?;
+    std::fs::rename(&tmp, &path)?;
+    if !enabled {
         CrashSpool::in_data_dir(data_dir).clear();
-        Ok(())
     }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -681,8 +714,8 @@ pub enum Off {
     BadDsn,
     /// A debug build: never sends, whatever DSN it has.
     DebugBuild,
-    /// The user turned crash reports off.
-    OptedOut,
+    /// The user has not opted in (no choice yet, or turned off).
+    NotOptedIn,
 }
 
 /// The one send decision. Every input must allow sending; the first that does not wins.
@@ -699,7 +732,7 @@ pub fn send_gate(
         return Err(Off::DebugBuild);
     }
     if !user_enabled {
-        return Err(Off::OptedOut);
+        return Err(Off::NotOptedIn);
     }
     Dsn::parse(raw).ok_or(Off::BadDsn)
 }
@@ -777,21 +810,20 @@ pub fn envelope(report: &CrashReport, environment: &str) -> String {
     )
 }
 
-/// Send what is waiting. Re-reads the opt-out FIRST and again before every send, so a choice
-/// made after start-up is honoured before anything leaves; when opted out it deletes the spool
-/// and sends nothing. `send(url, body)` returns whether the server accepted it. One attempt per
+/// Send what is waiting. Re-reads consent from disk before every send (the first included), so a choice made
+/// after start-up is honoured before anything leaves; without consent it deletes the spool and
+/// sends nothing. `send(url, body)` returns whether the server accepted it. One attempt per
 /// report: a report is gone from disk once taken, whether or not the send succeeded.
 pub fn deliver_pending<F>(data_dir: &Path, dsn: &Dsn, environment: &str, mut send: F) -> usize
 where
     F: FnMut(&str, &str) -> bool,
 {
     let spool = CrashSpool::in_data_dir(data_dir);
-    if !reports_enabled(data_dir) {
-        spool.clear();
-        return 0;
-    }
     let url = dsn.envelope_url();
     let mut delivered = 0;
+    // ONE consent check, immediately before each send (the first included), so there is a single
+    // control to mutate: no consent at the first report means nothing is sent and the spool is
+    // emptied; consent withdrawn mid-way stops the next send.
     for report in spool.take_all() {
         if !reports_enabled(data_dir) {
             spool.clear();
@@ -824,8 +856,9 @@ pub fn payload_text(payload: &(dyn std::any::Any + Send)) -> &str {
 }
 
 /// Install the reporting panic hook in front of the current one. On a panic it writes one
-/// scrubbed report to `spool` (never the network), then runs the previous hook, so the usual
-/// stderr message and any abort behaviour are unchanged.
+/// scrubbed report to `spool` (never the network) ONLY if the user has opted in at that moment,
+/// then runs the previous hook, so the usual stderr message and any abort behaviour are
+/// unchanged.
 pub fn install_panic_hook(
     spool: CrashSpool,
     process: Process,
@@ -846,7 +879,7 @@ pub fn install_panic_hook(
                 &backtrace,
                 &scrub,
             );
-            let _ = spool.write(&report);
+            let _ = spool.write_if_consented(&report);
             IN_HOOK.with(|f| f.set(false));
         }
         previous(info);

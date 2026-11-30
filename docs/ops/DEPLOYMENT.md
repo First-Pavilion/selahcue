@@ -829,6 +829,13 @@ crash-loop journal, sent by the operator console). **Both are off unless a DSN i
 and both scrub personal data before anything leaves the machine. Performance tracing is off in
 both: errors and crashes only.
 
+**Desktop crash reporting is opt-in and off by default** (ADR-0011, Observability: off-device
+diagnostics are "opt-in only, default-off, disclosed"; threat model T19). Nothing is collected or
+sent from a church's computer until someone turns **Settings → Security → Send crash reports**
+on, and that choice is saved. The API side is server-side operational monitoring of our own
+service, gated only by the DSN; ADR-0011 is scoped to the desktop app's Rust core and does not
+address server-side error monitoring.
+
 ### Settings
 
 | Where | Setting | Default | Effect |
@@ -837,7 +844,7 @@ both: errors and crashes only.
 | API runtime env | `SENTRY_ENVIRONMENT` | the `ENVIRONMENT` value | Environment tag on every API event. |
 | API runtime env | `SENTRY_RELEASE` | `selahcue-api@<package version>` | Release tag on every API event. |
 | Desktop **build** env | `SELAHCUE_SENTRY_DSN` | unset | Baked into the operator at compile time (`option_env!`). Unset = the build can never send. Debug builds never send even when it is set. |
-| Desktop operator settings | Settings → Security → Crash reports | **On** in a release build that has a DSN | The user's opt-out. Read before every send; turning it off also deletes reports waiting to be sent. |
+| Desktop operator settings | Settings → Security → Send crash reports | **Off** (opt-in, ADR-0011) | The user's opt-in; the choice is saved. Until it is on, nothing is collected or sent. Read again before every send; turning it off also deletes reports waiting to be sent. |
 
 Production Compose (`implementation/docker-compose.prod.yml`) passes the three API variables
 through `x-api-env`, each defaulting to empty. The DSN is a project key, not a password, but
@@ -885,12 +892,14 @@ app has is the licensing fingerprint, which is linked to the church account, so 
 not sent. Panic messages are scrubbed by rule (quoted text is removed wholesale), because a
 panic message is free text the program wrote and cannot be checked field by field.
 
-**When desktop reports are sent:** a crash is written to a small local folder (`crash-reports` in
-the app data directory; at most 8 reports of at most 32 KiB each, extra ones are dropped) and sent
-the next time the operator console starts, and only then if the build has a DSN, is a release
-build, and the user has not turned crash reports off. A report is deleted from disk as it is
-picked up for sending; if sending fails it is not retried. Turning crash reports off deletes any
-waiting reports.
+**When desktop reports are collected and sent: only after the user opts in.** Crash reports are
+off by default. With no choice made, or after turning them off, a crash writes nothing and nothing
+is sent. After the user turns **Settings → Security → Send crash reports** on (the choice is
+saved), a crash is written to a small local folder (`crash-reports` in the app data directory; at
+most 8 reports of at most 32 KiB each, extra ones are dropped) and sent the next time the operator
+console starts, and only if the build has a DSN, is a release build, and the user is still opted
+in at that moment. A report is deleted from disk as it is picked up for sending; if sending fails
+it is not retried. Turning crash reports off deletes any waiting reports.
 
 ### Verify on staging
 
@@ -907,7 +916,9 @@ waiting reports.
 4. Unset `SENTRY_DSN`, redeploy, and confirm step 1 prints `False`.
 
 Desktop: build the operator in release mode with `SELAHCUE_SENTRY_DSN` set to a staging project,
-launch it once, force a panic in a scratch build or plant a report, relaunch, and check the event
+launch it once and confirm Settings → Security shows crash reports **off**; force a panic in a
+scratch build and confirm nothing arrives. Turn crash reports on, force a panic, relaunch, and
+check the event
 arrives with no path, user name or quoted text in it; then turn **Settings → Security → Crash
 reports** off, repeat, and confirm nothing arrives.
 

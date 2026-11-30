@@ -46,11 +46,12 @@ native-account = ["dep:selahcue-licensing", "dep:time", "dep:tauri-plugin-opener
 auto-update = ["selahcue-cloud/http"]
 # Sentry crash reporting (17tnw2bme8h; src/crash_reporting.rs, rules in the selahcue-crash crate).
 # Adds only the SENDER: the HTTPS transport `native-account` and `auto-update` already use. The
-# panic hook, the local bounded spool, the scrubbing and the Settings -> Security opt-out compile
-# in every build. A build sends ONLY when this feature is on AND a DSN was baked in at compile time
-# from `SELAHCUE_SENTRY_DSN` (option_env!) AND it is a release build (`cfg!(debug_assertions)` off)
-# AND the user has not opted out; otherwise start-up deletes the spool. Default ON for a release
-# build with a DSN. What a report contains: docs/ops/DEPLOYMENT.md section 6e.
+# panic hook, the local bounded spool, the scrubbing and the Settings -> Security opt-in compile
+# in every build. OPT-IN, OFF BY DEFAULT (ADR-0011): nothing is collected or sent until the user
+# turns crash reports on. A build sends ONLY when this feature is on AND a DSN was baked in at
+# compile time from `SELAHCUE_SENTRY_DSN` (option_env!) AND it is a release build
+# (`cfg!(debug_assertions)` off) AND the user has opted in; otherwise start-up deletes the spool.
+# What a report contains: docs/ops/DEPLOYMENT.md section 6e.
 # LAUNCH_REACHABILITY: REQUIRED - a default feature, so every `make launch`/`make operator` build
 # compiles the real wiring and shows the real Settings switch (the bug class this tag exists for is
 # a shipped path nobody can reach from the dev commands). It sends nothing there: a debug build

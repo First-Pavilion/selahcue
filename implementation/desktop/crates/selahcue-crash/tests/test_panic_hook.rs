@@ -8,7 +8,7 @@ use std::sync::Arc;
 use selahcue_crash::*;
 
 #[test]
-fn a_panic_writes_one_scrubbed_report_and_still_runs_the_previous_hook() {
+fn a_panic_writes_one_scrubbed_report_only_after_opt_in_and_still_runs_the_previous_hook() {
     let dir = std::env::temp_dir().join(format!("selahcue-crash-hook-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -26,17 +26,37 @@ fn a_panic_writes_one_scrubbed_report_and_still_runs_the_previous_hook() {
     );
 
     let lyric = String::from("Great is thy faithfulness");
-    let result = std::panic::catch_unwind(|| {
-        let parsed: Result<u32, String> = Err(lyric.clone());
-        parsed.unwrap()
-    });
-    assert!(result.is_err());
+    let panic_once = || {
+        std::panic::catch_unwind(|| {
+            let parsed: Result<u32, String> = Err(lyric.clone());
+            parsed.unwrap()
+        })
+    };
+    let spool = CrashSpool::in_data_dir(&dir);
+
+    // ADR-0011: with no choice yet, and then with a stored opt-out, a panic collects NOTHING.
+    assert!(panic_once().is_err());
+    assert!(
+        previous_ran.load(Ordering::SeqCst),
+        "the previous hook must still run"
+    );
+    set_reports_enabled(&dir, false).unwrap();
+    assert!(panic_once().is_err());
+    assert_eq!(
+        spool.pending_count(),
+        0,
+        "without opt-in the hook must write nothing"
+    );
+
+    // After an explicit opt-in, one panic writes one report.
+    set_reports_enabled(&dir, true).unwrap();
+    previous_ran.store(false, Ordering::SeqCst);
+    assert!(panic_once().is_err());
     assert!(
         previous_ran.load(Ordering::SeqCst),
         "the previous hook must still run"
     );
 
-    let spool = CrashSpool::in_data_dir(&dir);
     let reports = spool.take_all();
     assert_eq!(reports.len(), 1, "the hook must write exactly one report");
     let r = &reports[0];

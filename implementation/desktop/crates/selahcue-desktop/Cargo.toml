@@ -75,8 +75,9 @@ grafton-ndi = { version = "3", optional = true }
 # Default features only: no HTTP client in the output host (the `install` feature is the operator's).
 selahcue-ndi-runtime = { path = "../selahcue-ndi-runtime" }
 selahcue-core = { path = "../selahcue-core" }
-# Crash reporting (17tnw2bme8h): the panic hook and the crash-loop report write a scrubbed report to
-# a bounded local spool. No network: only the operator ever sends, after checking the user's opt-out.
+# Crash reporting (17tnw2bme8h): ONLY after the user opted in (ADR-0011), the panic hook and the
+# crash-loop report write a scrubbed report to a bounded local spool. No network: only the operator
+# ever sends, after checking consent again.
 selahcue-crash = { path = "../selahcue-crash" }
 selahcue-data = { path = "../selahcue-data" }
 selahcue-engine = { path = "../selahcue-engine" }

@@ -1,16 +1,20 @@
 //! Crash reporting in the operator (17tnw2bme8h): the panic hook, the start-up upload, and the
-//! Settings → Security opt-out. The rules (what a report holds, how it is scrubbed, the bounds)
-//! live in `selahcue-crash`; this module only wires them to the operator.
+//! Settings → Security opt-in. The rules (what a report holds, how it is scrubbed, the bounds,
+//! consent) live in `selahcue-crash`; this module only wires them to the operator.
+//!
+//! **OPT-IN, OFF BY DEFAULT (ADR-0011).** Nothing is collected or sent until the user turns
+//! "Send crash reports" on in Settings → Security; the choice persists in the consent file in the
+//! app data directory. No choice yet, or a stored "off", means off.
 //!
 //! **When anything is sent.** Only when ALL of these hold, decided by `selahcue_crash::send_gate`:
 //! the `crash-reports` feature is compiled in (a default feature), a DSN was baked in at build time
 //! from `SELAHCUE_SENTRY_DSN` (`option_env!`; unset means this build can never send), this is a
-//! release build (`cfg!(debug_assertions)` is off: a dev build never sends), and the user has not
-//! turned crash reports off. **The default is ON for a release build with a DSN**; the user's
-//! switch is in Settings → Security, and turning it off deletes waiting reports at once.
+//! release build (`cfg!(debug_assertions)` is off: a dev build never sends), and the user has
+//! opted in. Until then no HTTP client is even built. Turning reports off deletes waiting reports
+//! at once.
 //!
-//! When sending is not allowed, start-up deletes the spool instead, so reports written by either
-//! process (the output window writes them too) never pile up for a later send.
+//! When sending is not allowed, start-up deletes the spool instead, so nothing written by either
+//! process (the output window writes too, but only after opt-in) piles up for a later send.
 
 use serde::Serialize;
 
@@ -26,7 +30,7 @@ const ENVIRONMENT: &str = "production";
 
 fn data_dir() -> Option<std::path::PathBuf> {
     // The same per-OS directory the output window (`selahcue-desktop`'s `data_dir()`) uses, so
-    // both processes share one spool and one opt-out marker.
+    // both processes share one spool and one consent file.
     super::transcript_data_dir()
 }
 
@@ -88,11 +92,11 @@ fn send(_url: &str, _body: &str) -> bool {
 /// What Settings → Security shows.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct CrashReportsStatus {
-    /// The user's choice (true unless they turned reports off).
+    /// The user's choice: true only after an explicit opt-in (default false, ADR-0011).
     enabled: bool,
     /// Whether this build can send at all (DSN compiled in and a release build).
     in_build: bool,
-    /// `on` (will send), `off` (the user turned it off) or `not_in_build`.
+    /// `on` (opted in; will send), `off` (no choice yet, or turned off) or `not_in_build`.
     state: &'static str,
 }
 
@@ -157,8 +161,15 @@ mod tests {
     }
 
     #[test]
-    fn a_release_build_with_a_dsn_is_on_by_default_and_honours_the_opt_out() {
+    fn a_release_build_with_a_dsn_is_off_until_the_user_opts_in() {
         let dir = tempfile::tempdir().expect("temp dir");
+        let default = status_for(Some(dir.path()), DSN, false);
+        assert_eq!(
+            (default.enabled, default.in_build, default.state),
+            (false, true, "off"),
+            "ADR-0011: no choice yet must read OFF"
+        );
+        selahcue_crash::set_reports_enabled(dir.path(), true).expect("opt in");
         let on = status_for(Some(dir.path()), DSN, false);
         assert_eq!((on.enabled, on.in_build, on.state), (true, true, "on"));
         selahcue_crash::set_reports_enabled(dir.path(), false).expect("opt out");

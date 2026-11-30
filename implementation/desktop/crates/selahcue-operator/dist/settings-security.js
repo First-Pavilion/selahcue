@@ -98,14 +98,15 @@
       });
   }
 
-  // CRASH REPORTS (17tnw2bme8h): the user's opt-out, read and written through the real
-  // crash_reports_status / set_crash_reports_enabled commands. The host re-reads the choice before
-  // anything is sent, and turning it off deletes waiting reports. "not_in_build" (a development
-  // build, or a build with no reporting address) is said plainly: the switch still saves the
-  // choice, but nothing is sent either way.
+  // CRASH REPORTS (17tnw2bme8h): OPT-IN, OFF BY DEFAULT (ADR-0011). The user's choice is read
+  // and written through the real crash_reports_status / set_crash_reports_enabled commands and
+  // persists; nothing is collected or sent until it is turned on. The host re-reads the choice
+  // before anything is sent, and turning it off deletes waiting reports. "not_in_build" (a
+  // development build, or a build with no reporting address) is said plainly: the switch still
+  // saves the choice, but nothing is sent either way.
   var CRASH_NOTES = {
-    on: "On: a crash report is sent the next time SelahCue starts.",
-    off: "Off: nothing is sent, and reports waiting to be sent were deleted.",
+    on: "On: if SelahCue crashes, a report is sent the next time it starts.",
+    off: "Off (the default): nothing is collected or sent. Turn on to help us fix crashes.",
     not_in_build: "This build does not send crash reports (development build, or no reporting address). Your choice is still saved.",
   };
 

@@ -257,21 +257,54 @@ fn a_huge_report_is_shrunk_to_fit() {
     assert!(len <= MAX_REPORT_BYTES, "{len}");
 }
 
-// --- the opt-out and delivery ------------------------------------------------------------------
+// --- consent (opt-in, ADR-0011) and delivery ------------------------------------------------------
 
 #[test]
-fn reports_are_on_by_default_and_the_opt_out_persists() {
-    let dir = temp_dir("optout");
-    assert!(reports_enabled(&dir));
-    set_reports_enabled(&dir, false).unwrap();
-    assert!(!reports_enabled(&dir));
+fn reports_are_off_by_default_and_the_opt_in_persists() {
+    let dir = temp_dir("consent");
+    assert!(
+        !reports_enabled(&dir),
+        "no choice yet must mean OFF (ADR-0011: opt-in only)"
+    );
     set_reports_enabled(&dir, true).unwrap();
-    assert!(reports_enabled(&dir));
+    assert!(reports_enabled(&dir), "an explicit opt-in turns reports on");
+    assert!(
+        reports_enabled(&dir),
+        "and it persists: a second read (a later launch) still sees it"
+    );
+    set_reports_enabled(&dir, false).unwrap();
+    assert!(!reports_enabled(&dir), "a stored opt-out is off");
+    assert!(
+        dir.join(CONSENT_FILE_NAME).exists(),
+        "the opt-out is stored, not just forgotten"
+    );
+}
+
+#[test]
+fn only_the_exact_consent_content_counts_as_consent() {
+    let dir = temp_dir("consent-junk");
+    for junk in [
+        "",
+        "enabled",
+        "ENABLED\n",
+        "enabled\nextra",
+        "1\n",
+        "true\n",
+    ] {
+        std::fs::write(dir.join(CONSENT_FILE_NAME), junk).unwrap();
+        assert!(!reports_enabled(&dir), "{junk:?} must not count as consent");
+    }
+    std::fs::write(dir.join(CONSENT_FILE_NAME), CONSENT_ON).unwrap();
+    assert!(
+        reports_enabled(&dir),
+        "positive control: the exact content does"
+    );
 }
 
 #[test]
 fn opting_out_deletes_waiting_reports() {
     let dir = temp_dir("optout-clear");
+    set_reports_enabled(&dir, true).unwrap();
     let spool = CrashSpool::in_data_dir(&dir);
     spool.write(&report(1)).unwrap();
     assert_eq!(spool.pending_count(), 1);
@@ -279,33 +312,75 @@ fn opting_out_deletes_waiting_reports() {
     assert_eq!(spool.pending_count(), 0);
 }
 
+#[test]
+fn nothing_is_collected_without_consent() {
+    let dir = temp_dir("collect");
+    let spool = CrashSpool::in_data_dir(&dir);
+    assert!(
+        !spool.write_if_consented(&report(1)).unwrap(),
+        "no choice: nothing written"
+    );
+    set_reports_enabled(&dir, false).unwrap();
+    assert!(
+        !spool.write_if_consented(&report(2)).unwrap(),
+        "stored opt-out: nothing written"
+    );
+    assert_eq!(spool.pending_count(), 0);
+    set_reports_enabled(&dir, true).unwrap();
+    assert!(
+        spool.write_if_consented(&report(3)).unwrap(),
+        "positive control: opted in, written"
+    );
+    assert_eq!(spool.pending_count(), 1);
+}
+
 fn dsn() -> Dsn {
     Dsn::parse("https://abc123@o1.ingest.example.invalid/42").unwrap()
 }
 
-#[test]
-fn an_opted_out_user_sends_nothing() {
-    let dir = temp_dir("deliver-off");
-    let spool = CrashSpool::in_data_dir(&dir);
+/// Plant reports directly (as a stale spool from an older build, or a race, would) and try to
+/// deliver: returns how many sends happened and how many reports are left.
+fn deliver_with_planted_reports(dir: &std::path::Path) -> (usize, usize) {
+    let spool = CrashSpool::in_data_dir(dir);
     spool.write(&report(1)).unwrap();
-    set_reports_enabled(&dir, false).unwrap();
-    spool.write(&report(2)).unwrap(); // the output window keeps writing; nobody sends it
+    spool.write(&report(2)).unwrap();
     let sends = Cell::new(0);
-    let n = deliver_pending(&dir, &dsn(), "production", |_, _| {
+    deliver_pending(dir, &dsn(), "production", |_, _| {
         sends.set(sends.get() + 1);
         true
     });
-    assert_eq!((n, sends.get()), (0, 0));
+    (sends.get(), spool.pending_count())
+}
+
+#[test]
+fn no_choice_at_all_sends_nothing_and_deletes_the_spool() {
+    let dir = temp_dir("deliver-none");
+    assert_eq!(deliver_with_planted_reports(&dir), (0, 0));
+}
+
+#[test]
+fn a_stored_opt_out_sends_nothing_and_deletes_the_spool() {
+    let dir = temp_dir("deliver-off");
+    set_reports_enabled(&dir, true).unwrap();
+    set_reports_enabled(&dir, false).unwrap();
+    assert_eq!(deliver_with_planted_reports(&dir), (0, 0));
+}
+
+#[test]
+fn reports_are_sent_only_after_opt_in() {
+    let dir = temp_dir("deliver-on");
+    set_reports_enabled(&dir, true).unwrap();
     assert_eq!(
-        spool.pending_count(),
-        0,
-        "opted-out reports are deleted, not kept for later"
+        deliver_with_planted_reports(&dir),
+        (2, 0),
+        "opted in: both reports sent once"
     );
 }
 
 #[test]
-fn an_opt_in_user_sends_each_report_once() {
-    let dir = temp_dir("deliver-on");
+fn an_opted_in_user_sends_each_report_once_to_the_envelope_endpoint() {
+    let dir = temp_dir("deliver-url");
+    set_reports_enabled(&dir, true).unwrap();
     let spool = CrashSpool::in_data_dir(&dir);
     spool.write(&report(1)).unwrap();
     spool
@@ -332,6 +407,7 @@ fn an_opt_in_user_sends_each_report_once() {
 #[test]
 fn an_opt_out_during_delivery_stops_the_next_send() {
     let dir = temp_dir("deliver-mid");
+    set_reports_enabled(&dir, true).unwrap();
     let spool = CrashSpool::in_data_dir(&dir);
     for i in 0..3 {
         spool.write(&report(i)).unwrap();
@@ -352,7 +428,7 @@ fn the_send_gate_needs_a_dsn_a_release_build_and_consent() {
     assert_eq!(send_gate(None, false, true), Err(Off::NotInBuild));
     assert_eq!(send_gate(Some("  "), false, true), Err(Off::NotInBuild));
     assert_eq!(send_gate(good, true, true), Err(Off::DebugBuild));
-    assert_eq!(send_gate(good, false, false), Err(Off::OptedOut));
+    assert_eq!(send_gate(good, false, false), Err(Off::NotOptedIn));
     assert_eq!(
         send_gate(Some("http://abc@h/1"), false, true),
         Err(Off::BadDsn)
