@@ -11,9 +11,6 @@
     ],
     "macOS": {
       "minimumSystemVersion": "13.0",
-      "frameworks": [
-        "../../vendor/ndi/macos/lib/libndi.dylib"
-      ],
       "signingIdentity": "-",
       "hardenedRuntime": false
     }

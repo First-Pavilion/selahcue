@@ -1,6 +1,6 @@
 # ADR-0013: NDI output inclusion
 
-- **Status:** Accepted
+- **Status:** Accepted — **amended 2026-11-30** (17tnw2bmc7j): SelahCue no longer bundles the NDI runtime; see "Amendment" below
 - **Date:** 2026-07-23
 - **Confidence:** Medium — the licensing *terms* are OBSERVED/High from primary sources, but integration effort is INFERRED/Med and legal acceptance of the NDI 6.x EULA is an **external, still-open gate** (OD-06/08; §17). We do not overstate this to High.
 - **Validating spike:** None mandated. NDI is an **R2** capability, so no spike blocks MVP. An optional thin integration spike is described in Fallback/validation; the make-or-break unknown here is legal acceptance, not technical feasibility.
@@ -102,6 +102,25 @@ The evidence base is unusually strong for a licensing decision: the NDI terms ar
 - **No technical spike is mandated.** NDI output as a sink is DOCUMENTED-feasible (FEASIBILITY §4 [N1]); the residual technical unknown is integration effort (INFERRED/Med), and NDI's R2 timing means it never sits on the MVP critical path. An **optional thin integration spike** — publish one composited output as an NDI source, confirm discovery/keying in OBS and vMix, and verify the attribution placement satisfies the licence — would convert the INFERRED/Med effort estimate to OBSERVED before R2 build; it is a nice-to-have, not a gate.
 - **The make-or-break unknown is legal, not technical.** Confidence is Medium because the NDI 6.x EULA acceptance (§17, §27; OD-06/08) is still open and the codec-liability clause must be reconciled with CON-4.
 - **Fallback if the legal gate closes against NDI** (EULA declined, License-ID terms unacceptable, or codec liability judged unacceptable): fall back to **Option C** — ship the transparent-HTML/browser-source output (FR-141, and the HTML branch of FR-048) plus, if needed, a virtual-camera / HTTP/WebRTC surface (FEASIBILITY §4), and **scope FR-140 (NDI) out of R2** pending resolution. This still serves OBS/vMix ingestion via the HTML path, so external-compositor interop degrades but does not disappear. Because both NDI and browser-source are R2, this fallback does not touch MVP.
+
+## Amendment (2026-11-30): use NDI's official runtime, installed by the user on first use
+
+- **Decision (owner, "option 3"):** no SelahCue installer ships an NDI runtime. The app loads
+  NDI's **official** runtime from the location NDI's own runtime installer uses, only after
+  verifying the file's code signature is NDI's, and never searches in a release build. When it is
+  missing, the Screens page offers **Install NDI Runtime**, which downloads NDI's installer,
+  verifies it and opens it visibly (NDI's licence, the OS administrator prompt). An offline
+  machine gets NDI's download page as selectable text and a link.
+- **Why:** the security review of PR #463 (17tnw2bm4c4) found the Windows workflow's fallback
+  could silently run NDI's installer on the build machine, the accepted version floor was only
+  6.0.0.0, and the vendored macOS dylib was signed by a third party, not NDI. Using NDI's own
+  runtime also moves redistribution, and keeping the runtime current (FR-140), to NDI's installer.
+- **Rejected alternative:** auto-install during app setup. Church booth PCs are often offline or
+  locked down, and silent elevation is a risk.
+- **What changes in this ADR:** Option A's "bundle the redistributable" is replaced by the above.
+  NDI output, attribution and the R2 scope are unchanged. Linux has no NDI-published runtime
+  installer, so release builds keep NDI off there.
+- **Detail:** `implementation/desktop/vendor/ndi/README.md`, `crates/selahcue-ndi-runtime`.
 
 ## Requirement / PRD references
 

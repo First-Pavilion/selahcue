@@ -251,10 +251,11 @@ describe('rendered headings equal the typed content (nothing dropped between dat
 })
 
 describe("the document's own banner text is rendered while it is a draft", () => {
-  test('real Privacy draft renders the draft status, Free-release scope and separate Controller-policy pointer', async () => {
+  test('real Privacy draft renders the draft status, Free-release and beta scope and separate Controller-policy pointer', async () => {
     const html = await render(privacyPolicy)
     assert.ok(html.includes('Status: Draft'))
-    assert.ok(html.includes('describes the planned Free desktop release'))
+    assert.ok(html.includes('pending owner sign-off'))
+    assert.ok(html.includes('describes the Free desktop release and its public beta'))
     assert.ok(html.includes('has a separate privacy policy'))
     assert.equal(count(html, 'data-placeholder'), legalPageStateCount(privacyPolicy), 'the banner mention is code, not a highlighted chip')
   })

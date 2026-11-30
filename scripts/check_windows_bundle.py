@@ -1,28 +1,28 @@
 #!/usr/bin/env python3
-"""Check that the Windows NSIS installer ships the verified NDI runtime beside the output host.
+"""Check that the Windows NSIS installer ships NO NDI runtime (17tnw2bmc7j).
 
-grafton-ndi 3 loads the NDI runtime at run time, and the packaged output host pins the
-runtime it loads to `Processing.NDI.Lib.x64.dll` in its own directory
-(selahcue-desktop/src/video_sink.rs, `bundled_runtime`). A build that leaves the DLL out, or
-puts it anywhere else, still installs and still launches: NDI output is simply off. So this
-check reads the built installer, not the configuration that is supposed to produce it:
+SelahCue no longer bundles NDI. The packaged output host loads NDI only from NDI's official
+runtime install under Program Files, after WinVerifyTrust accepts its signature
+(selahcue-ndi-runtime; selahcue-desktop video_sink.rs `load_plan`). A DLL that slipped back into
+the bundle would not be loaded, but it would be a redistribution of NDI's runtime the owner has
+decided against, so the build fails. This check reads the built installer, not the configuration
+that is supposed to produce it:
 
-* the installer has exactly one `selahcue-output.exe` and one `Processing.NDI.Lib.x64.dll`;
-* both are in the same directory;
-* the DLL in the installer has the SHA-256 the workflow recorded when it verified the runtime.
+* the installer lists exactly one `selahcue-output.exe`, proving the listing really read the
+  payload (an unreadable or empty listing can never pass as "no NDI");
+* no file in it is an NDI runtime: `Processing.NDI*.dll` (any edition or architecture),
+  `libndi*` (macOS/Linux names), or NDI's own redistributable installer.
 
 7-Zip reads NSIS installers. It is preinstalled on the GitHub Windows runner.
 
 Usage:
-    check_windows_bundle.py --installer <setup.exe> --expected-sha256 <hex> [--sevenzip 7z.exe]
-    check_windows_bundle.py --installer <setup.exe> --runtime <verified dll> [--sevenzip 7z.exe]
-    check_windows_bundle.py --self-test
+    check_windows_bundle.py --installer <setup.exe> [--sevenzip 7z.exe]
+    check_windows_bundle.py --self-test [--require-7zip] [--sevenzip 7z.exe]
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 from pathlib import Path, PurePosixPath
 import re
 import shutil
@@ -32,7 +32,14 @@ import tempfile
 import unittest
 
 SIDECAR = "selahcue-output.exe"
-RUNTIME = "processing.ndi.lib.x64.dll"
+
+# File names that are an NDI runtime or NDI's runtime installer, matched on the base name,
+# case-insensitively. Broad on purpose: a false positive is a reviewable build failure; a false
+# negative is a silent redistribution.
+NDI_RUNTIME_NAMES = re.compile(
+    r"^(processing\.ndi\..*\.dll|libndi.*|ndi[ _]?\d*[ _]?runtime.*\.exe|ndiredist.*)$",
+    re.IGNORECASE,
+)
 
 
 class BundleError(RuntimeError):
@@ -70,30 +77,11 @@ def parse_listing(listing: str) -> list[str]:
     return files
 
 
-def locate(files: list[str], name: str) -> str:
-    matches = [f for f in files if PurePosixPath(f).name.lower() == name]
-    if len(matches) != 1:
-        raise BundleError(f"expected exactly one {name} in the installer, found {len(matches)}: {matches}")
-    return matches[0]
+def ndi_files(files: list[str]) -> list[str]:
+    return [f for f in files if NDI_RUNTIME_NAMES.match(PurePosixPath(f).name)]
 
 
-def expected_digest(runtime: Path | None, expected_sha256: str | None) -> str:
-    """The SHA-256 the shipped DLL must have: the recorded value if given, else the file's."""
-    if expected_sha256 is not None:
-        expected = expected_sha256.strip().lower()
-        if not re.fullmatch(r"[0-9a-f]{64}", expected):
-            raise BundleError(f"--expected-sha256 is not a SHA-256 hex digest: {expected_sha256!r}")
-        return expected
-    if runtime is None:
-        raise BundleError("give the verified runtime's SHA-256 or the runtime file")
-    if not runtime.is_file() or runtime.stat().st_size == 0:
-        raise BundleError(f"verified runtime not found or empty: {runtime}")
-    return hashlib.sha256(runtime.read_bytes()).hexdigest()
-
-
-def check(installer: Path, runtime: Path | None, sevenzip: str, runner=subprocess.run,
-          expected_sha256: str | None = None) -> str:
-    verified = expected_digest(runtime, expected_sha256)
+def check(installer: Path, sevenzip: str, runner=subprocess.run) -> str:
     if not installer.is_file() or installer.stat().st_size == 0:
         raise BundleError(f"installer not found or empty: {installer}")
     listed = runner([sevenzip, "l", "-slt", "--", str(installer)],
@@ -103,24 +91,14 @@ def check(installer: Path, runtime: Path | None, sevenzip: str, runner=subproces
     files = parse_listing(listed.stdout)
     if not files:
         raise BundleError("7-Zip listed no files in the installer; refusing to pass an empty read")
-    sidecar = locate(files, SIDECAR)
-    dll = locate(files, RUNTIME)
-    if PurePosixPath(sidecar).parent != PurePosixPath(dll).parent:
-        raise BundleError(f"the NDI runtime is not beside the output host: {dll} vs {sidecar}")
-    with tempfile.TemporaryDirectory(prefix="selahcue-ndi-bundle-") as scratch:
-        # Extract by name, recursively: the listing above proved exactly one file has it.
-        extracted = runner([sevenzip, "e", f"-o{scratch}", "-y", "-r", "--", str(installer),
-                            PurePosixPath(dll).name],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False)
-        if extracted.returncode != 0:
-            raise BundleError(f"7-Zip could not extract {dll} (exit {extracted.returncode}): {extracted.stderr}")
-        found = [p for p in Path(scratch).iterdir() if p.name.lower() == RUNTIME]
-        if len(found) != 1:
-            raise BundleError(f"extracting {dll} produced {len(found)} matching files")
-        shipped = hashlib.sha256(found[0].read_bytes()).hexdigest()
-    if shipped != verified:
-        raise BundleError(f"the shipped NDI runtime ({shipped}) is not the verified one ({verified})")
-    return f"{dll} sits beside {sidecar}; SHA-256 {shipped} matches the verified runtime"
+    sidecars = [f for f in files if PurePosixPath(f).name.lower() == SIDECAR]
+    if len(sidecars) != 1:
+        raise BundleError(f"expected exactly one {SIDECAR} in the installer, found {len(sidecars)}: "
+                          "the listing did not read the real payload, so 'no NDI' proves nothing")
+    found = ndi_files(files)
+    if found:
+        raise BundleError(f"the installer ships an NDI runtime, which SelahCue no longer bundles: {found}")
+    return f"{len(files)} files read (including {sidecars[0]}); no NDI runtime in the installer"
 
 
 SAMPLE = """7-Zip 24.08
@@ -133,11 +111,11 @@ Type = Nsis
 Method = LZMA:24 Solid
 
 ----------
-Path = {sidecar}
+Path = {first}
 Folder = -
 Size = 10
 
-Path = {dll}
+Path = {second}
 Folder = -
 Size = 5
 
@@ -157,80 +135,53 @@ class Controls(unittest.TestCase):
         self.dir = Path(temp.name)
         self.installer = self.dir / "setup.exe"
         self.installer.write_bytes(b"MZ installer")
-        self.runtime = self.dir / "verified.dll"
-        self.runtime.write_bytes(b"verified runtime bytes")
 
-    def fake(self, listing, shipped=b"verified runtime bytes", list_code=0, extract_code=0):
+    @staticmethod
+    def fake(listing, list_code=0):
         def runner(argv, **_kwargs):
-            if argv[1] == "l":
-                return subprocess.CompletedProcess(argv, list_code, listing, "list error")
-            out = Path(argv[2][2:])
-            if extract_code == 0:
-                (out / "Processing.NDI.Lib.x64.dll").write_bytes(shipped)
-            return subprocess.CompletedProcess(argv, extract_code, "", "extract error")
+            return subprocess.CompletedProcess(argv, list_code, listing, "list error")
         return runner
 
-    def run_check(self, runner):
-        return check(self.installer, self.runtime, "7z", runner=runner)
+    def run_check(self, listing, **kw):
+        return check(self.installer, "7z", runner=self.fake(listing, **kw))
 
-    def test_side_by_side_and_matching_runtime_passes(self):
-        listing = SAMPLE.format(sidecar="$INSTDIR\\selahcue-output.exe", dll="$INSTDIR\\Processing.NDI.Lib.x64.dll")
-        self.assertIn("matches the verified runtime", self.run_check(self.fake(listing)))
+    def test_an_installer_without_ndi_passes(self):
+        listing = SAMPLE.format(first="$INSTDIR\\selahcue-output.exe", second="$INSTDIR\\selahcue-operator.exe")
+        self.assertIn("no NDI runtime", self.run_check(listing))
 
     def test_archive_header_path_is_not_an_entry(self):
-        self.assertEqual(parse_listing(SAMPLE.format(sidecar="a.exe", dll="b.dll")), ["a.exe", "b.dll"])
+        self.assertEqual(parse_listing(SAMPLE.format(first="a.exe", second="b.dll")), ["a.exe", "b.dll"])
 
-    def test_missing_runtime_fails(self):
-        listing = SAMPLE.format(sidecar="selahcue-output.exe", dll="other.dll")
-        with self.assertRaisesRegex(BundleError, "processing.ndi.lib.x64.dll"):
-            self.run_check(self.fake(listing))
+    def test_every_ndi_runtime_name_fails_wherever_it_sits(self):
+        for name in ("Processing.NDI.Lib.x64.dll", "processing.ndi.lib.advanced.x64.dll",
+                     "Processing.NDI.Lib.x86.dll", "PROCESSING.NDI.LIB.FILE.X64.DLL",
+                     "libndi.dylib", "libndi.so.6", "libndi_advanced.dylib",
+                     "NDI 6 Runtime.exe", "NDI_Runtime.exe", "NDIRedistV6.exe"):
+            for where in ("$INSTDIR\\", "$INSTDIR\\resources\\", "nested/deeper/"):
+                with self.subTest(name=name, where=where):
+                    listing = SAMPLE.format(first="$INSTDIR\\selahcue-output.exe", second=where + name)
+                    with self.assertRaisesRegex(BundleError, "ships an NDI runtime"):
+                        self.run_check(listing)
 
-    def test_runtime_in_another_directory_fails(self):
-        listing = SAMPLE.format(sidecar="selahcue-output.exe", dll="resources/Processing.NDI.Lib.x64.dll")
-        with self.assertRaisesRegex(BundleError, "not beside"):
-            self.run_check(self.fake(listing))
+    def test_ordinary_names_containing_ndi_letters_pass(self):
+        # Negative control on the pattern: it matches NDI runtimes, not every word with "ndi".
+        for name in ("windialog.dll", "binding.dll", "licenses/ndi-attribution.txt", "Indigo.png"):
+            with self.subTest(name=name):
+                listing = SAMPLE.format(first="selahcue-output.exe", second=name)
+                self.assertIn("no NDI runtime", self.run_check(listing))
 
-    def test_duplicate_runtime_fails(self):
-        listing = SAMPLE.format(sidecar="selahcue-output.exe", dll="Processing.NDI.Lib.x64.dll") + (
-            "\nPath = Processing.NDI.Lib.x64.dll\nFolder = -\n")
-        with self.assertRaisesRegex(BundleError, "found 2"):
-            self.run_check(self.fake(listing))
-
-    def test_different_runtime_bytes_fail(self):
-        listing = SAMPLE.format(sidecar="selahcue-output.exe", dll="Processing.NDI.Lib.x64.dll")
-        with self.assertRaisesRegex(BundleError, "not the verified one"):
-            self.run_check(self.fake(listing, shipped=b"substituted runtime"))
-
-    def test_unreadable_or_empty_installer_fails(self):
+    def test_a_listing_that_did_not_read_the_payload_fails(self):
         with self.assertRaisesRegex(BundleError, "could not list"):
-            self.run_check(self.fake("", list_code=2))
+            self.run_check("", list_code=2)
         with self.assertRaisesRegex(BundleError, "listed no files"):
-            self.run_check(self.fake("----------\n"))
+            self.run_check("----------\n")
+        with self.assertRaisesRegex(BundleError, "found 0"):
+            self.run_check(SAMPLE.format(first="a.exe", second="b.exe"))
+        with self.assertRaisesRegex(BundleError, "found 2"):
+            self.run_check(SAMPLE.format(first="selahcue-output.exe", second="x/selahcue-output.exe"))
         self.installer.write_bytes(b"")
         with self.assertRaisesRegex(BundleError, "empty"):
-            self.run_check(self.fake(SAMPLE))
-
-    def test_recorded_digest_is_what_counts(self):
-        listing = SAMPLE.format(sidecar="selahcue-output.exe", dll="Processing.NDI.Lib.x64.dll")
-        digest = hashlib.sha256(b"verified runtime bytes").hexdigest()
-        self.assertIn("matches", check(self.installer, None, "7z", runner=self.fake(listing),
-                                       expected_sha256=digest.upper()))
-        # The reference file being swapped after verification does not help: the recorded
-        # digest still refuses the substituted DLL.
-        self.runtime.write_bytes(b"substituted runtime")
-        with self.assertRaisesRegex(BundleError, "not the verified one"):
-            check(self.installer, self.runtime, "7z", runner=self.fake(listing, shipped=b"substituted runtime"),
-                  expected_sha256=digest)
-        for bad in ("", "abc", "g" * 64, digest + "0"):
-            with self.subTest(bad=bad), self.assertRaisesRegex(BundleError, "not a SHA-256"):
-                check(self.installer, None, "7z", runner=self.fake(listing), expected_sha256=bad)
-        with self.assertRaisesRegex(BundleError, "give the verified"):
-            check(self.installer, None, "7z", runner=self.fake(listing))
-
-    def test_failed_extraction_fails(self):
-        listing = SAMPLE.format(sidecar="selahcue-output.exe", dll="Processing.NDI.Lib.x64.dll")
-        with self.assertRaisesRegex(BundleError, "could not extract"):
-            self.run_check(self.fake(listing, extract_code=2))
+            self.run_check(SAMPLE.format(first="selahcue-output.exe", second="b.exe"))
 
     def test_real_7zip_archive(self):
         # Positive and negative control against real 7-Zip output (a .7z, not NSIS: the
@@ -241,32 +192,29 @@ class Controls(unittest.TestCase):
             if SELF_TEST_SEVENZIP["required"]:
                 self.fail(f"7-Zip is required for the self-test but was not found at {SELF_TEST_SEVENZIP['path']}")
             self.skipTest("7-Zip not installed; real-archive control skipped")
-        for beside, expected in ((True, None), (False, "not beside")):
-            with self.subTest(beside=beside):
-                root = self.dir / f"tree-{beside}"
+        for with_ndi, expected in ((False, None), (True, "ships an NDI runtime")):
+            with self.subTest(with_ndi=with_ndi):
+                root = self.dir / f"tree-{with_ndi}"
                 app = root / "app"
                 app.mkdir(parents=True)
                 (app / "selahcue-output.exe").write_bytes(b"exe")
-                dll_dir = app if beside else root / "elsewhere"
-                dll_dir.mkdir(exist_ok=True)
-                (dll_dir / "Processing.NDI.Lib.x64.dll").write_bytes(self.runtime.read_bytes())
-                archive = self.dir / f"bundle-{beside}.7z"
-                subprocess.run([sevenzip, "a", str(archive), "app", "elsewhere"] if not beside
-                               else [sevenzip, "a", str(archive), "app"],
-                               cwd=root, check=True, stdout=subprocess.DEVNULL)
+                (app / "selahcue-operator.exe").write_bytes(b"exe")
+                if with_ndi:
+                    (app / "Processing.NDI.Lib.x64.dll").write_bytes(b"dll")
+                archive = self.dir / f"bundle-{with_ndi}.7z"
+                subprocess.run([sevenzip, "a", str(archive), "app"], cwd=root, check=True,
+                               stdout=subprocess.DEVNULL)
                 if expected:
                     with self.assertRaisesRegex(BundleError, expected):
-                        check(archive, self.runtime, sevenzip)
+                        check(archive, sevenzip)
                 else:
-                    self.assertIn("matches", check(archive, self.runtime, sevenzip))
+                    self.assertIn("no NDI runtime", check(archive, sevenzip))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--installer", type=Path)
-    parser.add_argument("--runtime", type=Path)
-    parser.add_argument("--expected-sha256", help="SHA-256 recorded when the runtime was verified (preferred)")
     parser.add_argument("--sevenzip", default="7z")
     parser.add_argument("--require-7zip", action="store_true",
                         help="with --self-test: fail, not skip, the real-archive control without 7-Zip")
@@ -276,10 +224,10 @@ def main() -> int:
         result = unittest.TextTestRunner(verbosity=2).run(
             unittest.defaultTestLoader.loadTestsFromTestCase(Controls))
         return 0 if result.wasSuccessful() else 1
-    if not args.installer or not (args.runtime or args.expected_sha256):
-        parser.error("--installer and one of --expected-sha256 / --runtime are required")
+    if not args.installer:
+        parser.error("--installer is required")
     try:
-        print(check(args.installer, args.runtime, args.sevenzip, expected_sha256=args.expected_sha256))
+        print(check(args.installer, args.sevenzip))
     except (BundleError, OSError) as error:
         print(f"Windows NDI bundle check failed: {error}", file=sys.stderr)
         return 1

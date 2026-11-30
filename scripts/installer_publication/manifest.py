@@ -8,7 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from .contracts import (
-    MAX_MANIFEST_BYTES, ArtifactId, JsonValue, ObjectPlan, PublicationError, VerifiedObject,
+    MANIFEST_CLOUD_AI, MAX_MANIFEST_BYTES, ArtifactId, JsonValue, ObjectPlan, PublicationError, VerifiedObject,
     canonical_bytes, headers_match, parse_prepare_receipt, parse_upload_receipt, parse_verification,
     require,
 )
@@ -60,6 +60,9 @@ def _project(prepared: PreparedRelease, observations: tuple[VerifiedObject, ...]
         "release_id": prepared.input.release_id,
         "version": prepared.input.version,
         "source_commit": prepared.input.source_commit,
+        # Public statement of the accepted cloud AI state: "not_accepted" when the release was
+        # accepted with cloud AI switched off on the server.
+        "cloud_ai": MANIFEST_CLOUD_AI[prepared.acceptance.cloud_ai],
         "artifacts": artifacts,
     }
 
@@ -83,10 +86,12 @@ def _validate_with_website(raw: bytes) -> None:
         raise PublicationError(5, "Website manifest validator failed")
 
 
-def emit_manifest(release_dir: Path, verification_path: Path, out_path: Path) -> Path:
-    out = _absolute(out_path)
-    require(bool(out.name) and tuple(part.casefold() for part in out.parts[-3:])
-            != ("public", "releases", "current.json"), "Expected a separate candidate output file")
+def verified_release(release_dir: Path, verification_path: Path) -> tuple[PreparedRelease, tuple[VerifiedObject, ...]]:
+    """Revalidate the local evidence, upload receipt and independent verification of a release.
+
+    Shared by `emit_manifest` and the signed update feed (`update_feed.emit_update_feed`), so both
+    project from exactly the same checked observations.
+    """
     prepared = load_prepared_release(release_dir)
     prepare_raw = read_regular_file(prepared.root / "prepare-receipt.json")
     require(parse_prepare_receipt(prepare_raw) == prepared.prepare_receipt,
@@ -107,8 +112,15 @@ def emit_manifest(release_dir: Path, verification_path: Path, out_path: Path) ->
     ):
         require(_matches(uploaded, plan) and _matches(independent, plan),
                 "Upload and independent observations must match the prepared objects")
+    return prepared, verification.objects
 
-    raw = canonical_bytes(_project(prepared, verification.objects))
+
+def emit_manifest(release_dir: Path, verification_path: Path, out_path: Path) -> Path:
+    out = _absolute(out_path)
+    require(bool(out.name) and tuple(part.casefold() for part in out.parts[-3:])
+            != ("public", "releases", "current.json"), "Expected a separate candidate output file")
+    prepared, observations = verified_release(release_dir, verification_path)
+    raw = canonical_bytes(_project(prepared, observations))
     require(len(raw) <= MAX_MANIFEST_BYTES, "Website manifest exceeds its byte limit")
     _validate_with_website(raw)
     try:

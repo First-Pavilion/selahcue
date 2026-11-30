@@ -234,7 +234,9 @@ ARTEFACT_FLOOR_MINIMUM = 1_000_000
 # is stripped under `python -O`.
 REQUIRED_SIGNATURE_COUNT = 9
 REQUIRED_ENCODING_COUNT = 2
-REQUIRED_TARGET_COUNT = 4
+# 4 -> 3 deliberately (17tnw2bmc7j): no installer bundles the NDI runtime dll any more, so there is
+# no packaged NDI file left to scan. The packaged-component table below records why.
+REQUIRED_TARGET_COUNT = 3
 # The no_context_leak_around_a_hit self-test case fails if ANY substring of the canary this
 # many bytes long appears in the gate's output -- not just the whole canary -- so a regression
 # that echoes only a fragment of a real credential (truncated, chunked, partially redacted)
@@ -259,7 +261,9 @@ CANARY_LEAK_WINDOW = 8
 # generate cases, then one floor covers all of them, and the last unpinned number is a number
 # whose only effect is to be too low -- which every other case would then have to be deleted to
 # exploit. RAISE THIS when cases are added; it may only ever go up.
-SELF_TEST_CASE_FLOOR = 47
+# 47 -> 46 deliberately (17tnw2bmc7j): the NDI dll target and its one per-target case were removed
+# with REQUIRED_TARGET_COUNT 4 -> 3, the documented edit for removing a packaged component.
+SELF_TEST_CASE_FLOOR = 46
 
 # The ONLY cases permitted to self-skip. Not a count -- a set of names, so it cannot be widened
 # by lowering a number. `unreadable_file` skips wherever mode 000 is unenforced (Windows, root);
@@ -276,8 +280,8 @@ ALLOWED_SKIPS: frozenset[str] = frozenset({"unreadable_file"})
 #
 # `min_bytes` is the "did I actually read a build output" floor. A 0-byte or truncated
 # placeholder matching one of these globs must FAIL, not pass silently. In a fresh worktree
-# the sidecar and the NDI dll are zero-byte placeholders (see ci.yml's create-only `stage()`),
-# so without this floor a glob matching one of them would "scan" nothing and report clean.
+# the sidecar is a zero-byte placeholder (see ci.yml's create-only `stage()`), so without this
+# floor a glob matching it would "scan" nothing and report clean.
 #
 # WHY THIS LIST IS THE PRIMARY CONTROL AND THE INSTALLER IS NOT. Scanning the UNCOMPRESSED
 # inputs is stronger than scanning `*-setup.exe`, because these are the artefacts the installer
@@ -291,7 +295,9 @@ ALLOWED_SKIPS: frozenset[str] = frozenset({"unreadable_file"})
 #                                 |   the operator binary; it is not a separate bundle file
 #   whisper.cpp / STT             | target 1, TRANSITIVELY -- `--features stt` links it in
 #   selahcue-output-<triple>.exe  | target 2, directly
-#   Processing.NDI.Lib.x64.dll    | target 3, directly
+#   NDI runtime                   | NOT BUNDLED -- the user installs NDI's official runtime
+#                                 |   (17tnw2bmc7j); check_windows_bundle.py fails the build
+#                                 |   if any NDI runtime file enters the installer
 #   icons (5x png/ico)            | NOT SCANNED, deliberately -- committed source rather than
 #                                 |   build output, and no accident this control models puts a
 #                                 |   credential in a PNG. A decision to overturn, not an
@@ -311,25 +317,12 @@ TARGETS: tuple[tuple[str, int, str], ...] = (
         MIN_ARTEFACT_BYTES,
         "native output window (bundled sidecar)",
     ),
-    # The NDI runtime, staged into the bundle as a Tauri `resources` entry. Scanning it does
-    # NOT close a credential-leak path and should not be described as one: the dll comes from
-    # the public NDI redistributable, our compiler never touches it, and a `dev-keys` signature
-    # cannot reach it through the feature flag. What it catches is BUILD-PLUMBING ERROR -- the
-    # staging step copies whatever happens to sit at that path, so a substituted or wrong file
-    # would otherwise enter the bundle unexamined. It is here so that "everything packaged is
-    # scanned uncompressed" is true rather than nearly true, because that claim is what makes
-    # the compression limitation above acceptable.
-    (
-        f"{OPERATOR}/binaries/Processing.NDI.Lib.x64.dll",
-        MIN_ARTEFACT_BYTES,
-        "NDI runtime (bundled resource)",
-    ),
     # SECONDARY, and weak on its own: Tauri's NSIS template sets `SetCompressor /SOLID` (lzma)
     # and this repo overrides nothing, so BOTH the packaged binaries AND the install script's
     # own string table are inside the compressed block and invisible here. What this target
     # actually sees in plaintext is the stub, the PE headers/manifest and the version-info
     # resources -- which is where the UTF-16LE leg earns its place. Keep it for that, and do
-    # not mistake a clean result here for a clean bundle; the three uncompressed targets above
+    # not mistake a clean result here for a clean bundle; the two uncompressed targets above
     # are what carry that claim.
     (
         f"{OPERATOR}/target/release/bundle/nsis/*-setup.exe",
@@ -355,7 +348,6 @@ REQUIRED_TARGETS: frozenset[str] = frozenset(
     {
         f"{OPERATOR}/target/release/selahcue-operator.exe",
         f"{OPERATOR}/binaries/selahcue-output-*.exe",
-        f"{OPERATOR}/binaries/Processing.NDI.Lib.x64.dll",
         f"{OPERATOR}/target/release/bundle/nsis/*-setup.exe",
     }
 )

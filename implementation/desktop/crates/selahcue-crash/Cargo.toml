@@ -1,0 +1,21 @@
+[package]
+name = "selahcue-crash"
+publish.workspace = true
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "SelahCue desktop crash reporting (17tnw2bme8h): a panic hook that writes a scrubbed, size-capped crash report to a bounded local spool, the crash-loop journal's report, the user's opt-out, and the Sentry envelope the operator sends. No network code: the sender is injected, so the whole privacy surface is testable offline."
+
+[dependencies]
+# Both already in every desktop graph; this crate adds no new crate to the SBOM or to deny's view.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The computer name on macOS/Linux through uname(2), safely (this crate forbids unsafe). Not a new
+# package: rustix 1.1.6 is already in both lock files (selahcue-lan, the operator).
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", default-features = false, features = ["std", "system"] }
+
+[lints]
+workspace = true

@@ -93,21 +93,26 @@ class PreflightTests(unittest.TestCase):
     def test_ndi_undecided_never_silently_disables_feature(self):
         self.blocked(self.run_report("undecided"), "ndi-decision")
 
-    def test_ndi_enabled_requires_real_sdk_and_runtime(self):
-        self.blocked(self.run_report("enabled"), "ndi-sdk")
-
-    def test_ndi_fixture_has_to_supply_both_header_and_native_library(self):
+    def test_ndi_enabled_is_refused_even_with_a_vendored_sdk(self):
+        # 17tnw2bmc7j: no package bundles NDI, and Linux has no signed official runtime.
+        self.blocked(self.run_report("enabled"), "ndi-linux-runtime")
         sdk = self.root / "implementation/desktop/vendor/ndi/linux"
         header = sdk / "include/Processing.NDI.Lib.h"
         library = sdk / "lib/x86_64-linux-gnu/libndi.so"
         header.parent.mkdir(parents=True)
         library.parent.mkdir(parents=True)
         header.write_text("fixture header")
-        self.blocked(self.run_report("enabled"), "ndi-sdk")
         library.write_bytes(elf())
-        report = self.run_report("enabled")
-        self.assertTrue(report["input_checks_passed"], report)
-        self.assertFalse(report["release_ready"])
+        self.blocked(self.run_report("enabled"), "ndi-linux-runtime")
+
+    def test_a_bundled_ndi_runtime_resource_is_refused(self):
+        for name in ("binaries/libndi.so.6", "vendor/Processing.NDI.Lib.x64.dll"):
+            with self.subTest(name=name):
+                self.cfg["bundle"]["resources"] = {name: Path(name).name}
+                self.blocked(self.run_report(), "ndi-not-bundled")
+        self.cfg["bundle"]["resources"] = {}
+        report = self.run_report()
+        self.assertIn("ndi-not-bundled", [c["id"] for c in report["checks"] if c["status"] == "pass"])
 
     def test_missing_or_malformed_configuration_is_actionable(self):
         for content in ("not JSON", "[]"):
