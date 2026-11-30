@@ -3,6 +3,7 @@
 import argparse
 import http.server
 import json
+import re
 import threading
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -66,6 +67,42 @@ def fixture():
             'artifacts': records}
 
 
+def check_signed_windows_has_no_note(browser, base):
+    """A verified (signed) Windows package must not show the unsigned SmartScreen note."""
+    manifest = fixture()
+    windows = manifest['artifacts'][0]
+    assert windows['target'] == 'windows-x64'
+    windows.update(package_signature='verified', publisher='Synthetic Publisher')
+    context = browser.new_context(viewport={'width': 1440, 'height': 1000}, service_workers='block')
+    errors = []
+
+    def handle(route):
+        request = route.request
+        path = urlsplit(request.url).path
+        if request.url == base + '/releases/current.json':
+            route.fulfill(json=manifest)
+        elif request.url.startswith(base + '/') and (
+                path in ('/download', '/favicon.ico', '/selahcue-logo.png') or
+                path.startswith(('/assets/', '/fonts/', '/icons/'))):
+            route.continue_()
+        else:
+            route.abort()
+
+    context.route('**/*', handle)
+    page = context.new_page()
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.goto(base + '/download#public-downloads')
+    panel = page.locator('#public-downloads')
+    expect(panel.get_by_role('link', name=re.compile(r'^Download for '))).to_have_count(4)
+    expect(panel.get_by_text('Synthetic Publisher', exact=True)).to_have_count(1)
+    expect(panel.locator('.windows-unsigned-note')).to_have_count(0)
+    expect(panel.get_by_text('Windows SmartScreen may warn you', exact=False)).to_have_count(0)
+    # The macOS ad hoc notes are independent of the Windows signature and stay.
+    expect(panel.locator('.macos-adhoc-note')).to_have_count(2)
+    assert not errors, errors
+    context.close()
+
+
 def run(engine, base):
     browser = engine.launch()
     context = browser.new_context(viewport={'width': 1440, 'height': 1000},
@@ -117,7 +154,9 @@ def run(engine, base):
 
     panel = page.locator('#public-downloads')
     retry = panel.get_by_role('button', name='Retry availability check')
-    links = panel.get_by_role('link')
+    # Installer links only: the Windows unsigned note adds a same-site help link (17tnw2bme8j).
+    links = panel.get_by_role('link', name=re.compile(r'^Download for '))
+    every_link = panel.get_by_role('link')
     page.goto(base + '/download#public-downloads')
     expect(panel.get_by_role('status')).to_contain_text('Desktop installers are not available to download yet')
     expect(links).to_have_count(0)
@@ -167,6 +206,23 @@ def run(engine, base):
     assert panel.get_by_text('123,456 bytes', exact=True).count() == 4
     assert panel.get_by_text('Ad hoc', exact=True).count() == 2
     assert panel.get_by_text('Not notarized', exact=True).count() == 2
+    mac_notes = panel.locator('.macos-adhoc-note')
+    expect(mac_notes).to_have_count(2)
+    for index in range(2):
+        note = mac_notes.nth(index)
+        expect(note).to_contain_text('This app has an ad hoc signature. macOS may warn you when you open it.')
+        expect(note.get_by_role('link', name='How to install during the beta', exact=True)).to_have_attribute(
+            'href', '/support/getting-started/install-selahcue')
+    # DEC-022: the unsigned Windows installer carries a SmartScreen note linking to the install help.
+    windows_note = panel.locator('.windows-unsigned-note')
+    expect(windows_note).to_have_count(1)
+    expect(windows_note).to_be_visible()
+    expect(windows_note).to_contain_text(
+        'This installer is unsigned during the beta. Windows SmartScreen may warn you; '
+        'choose More info, then Run anyway.')
+    help_link = windows_note.get_by_role('link', name='How to install during the beta', exact=True)
+    expect(help_link).to_have_attribute('href', '/support/getting-started/install-selahcue')
+    expect(every_link).to_have_count(7)  # 4 installers, the Windows note and two macOS notes
     assert not navigations, 'Installer was opened automatically'
 
     for width in [320, 375, 768, 1440]:
@@ -190,8 +246,9 @@ def run(engine, base):
     assert all('cookie' not in headers for headers in requests), requests
     assert not unexpected, unexpected
     assert not errors, errors
-    version = browser.version
     context.close()
+    check_signed_windows_has_no_note(browser, base)
+    version = browser.version
     browser.close()
     print(f'{engine.name} {version}: PASS archived notice; unpublished/missing/partial/HTTP-error/timeout; '
           'two failed keyboard retries, then successful retry and navigation; '
