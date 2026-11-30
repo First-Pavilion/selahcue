@@ -147,7 +147,14 @@ pub fn required_permission(cmd: &Command) -> Permission {
         | Command::StopTimer
         | Command::AdjustTimer { .. }
         | Command::PauseTimer
-        | Command::ResumeTimer => Timer,
+        | Command::ResumeTimer
+        // Managing the timer collection (W3) is the same authority as driving a timer: a timer
+        // is stage-only, so none of these can change what the audience sees.
+        | Command::CreateTimer { .. }
+        | Command::RemoveTimer { .. }
+        | Command::SelectTimer { .. }
+        | Command::RenameTimer { .. }
+        | Command::ConfigureTimer { .. } => Timer,
         Command::ScriptureSearch { .. }
         | Command::StageScripture { .. }
         | Command::GetChapter { .. } => SearchScripture,

@@ -25,6 +25,7 @@ fn running(progress: f64) -> TimerView {
         warn: false,
         progress,
         overrun_secs: 0,
+        ..TimerView::default()
     }
 }
 
@@ -309,6 +310,7 @@ fn timer_only_shows_service_chrome_wall_clock_and_a_200px_readout() {
         warn: false,
         progress: 0.5,
         overrun_secs: 0,
+        ..TimerView::default()
     };
     let (w, h) = (1000u32, 563u32);
     let frame = compose_stage(
@@ -375,6 +377,7 @@ fn timer_only_omits_clock_chrome_when_no_wall_clock_is_set() {
         warn: false,
         progress: 0.5,
         overrun_secs: 0,
+        ..TimerView::default()
     };
     let with_clock = compose_stage(
         None,
@@ -464,6 +467,7 @@ fn worship_renders_song_header_verse_position_lyrics_and_footer_timer() {
         warn: false,
         progress: 0.5,
         overrun_secs: 0,
+        ..TimerView::default()
     };
     let (w, h) = (1000u32, 563u32);
     let frame = compose_stage(
@@ -567,6 +571,7 @@ fn scripture_renders_gold_reference_left_verse_and_countdown_panel() {
         warn: false,
         progress: 0.5,
         overrun_secs: 0,
+        ..TimerView::default()
     };
     let (w, h) = (1000u32, 563u32);
     let frame = compose_stage(
@@ -703,6 +708,7 @@ fn scripture_next_line_is_truncated_with_an_ellipsis_when_it_overflows() {
         warn: false,
         progress: 0.5,
         overrun_secs: 0,
+        ..TimerView::default()
     };
     let frame = compose_stage(
         Some(&cur),
@@ -797,6 +803,7 @@ fn the_composer_never_panics_on_pathological_input() {
         warn: true,
         progress: 2.0,
         overrun_secs: 0,
+        ..TimerView::default()
     };
     for tmpl in [
         StageTemplate::Worship,
@@ -833,6 +840,7 @@ fn time_up_words_pulse_between_two_inks_while_the_wash_stays_steady() {
         warn: false,
         progress: 0.0,
         overrun_secs: 32,
+        ..TimerView::default()
     };
     let odd = TimerView {
         elapsed_secs: 5,
