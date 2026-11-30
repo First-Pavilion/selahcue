@@ -182,7 +182,7 @@ pilot-credentials = ["stt", "selahcue-cloud/openai", "selahcue-cloud/http", "sel
 [dependencies]
 # Offline PDF serialization and OpenType shaping; no HTML/browser renderer.
 printpdf = { version = "=0.13.0", default-features = false }
-harfrust = "=0.16.1"
+harfrust = "=0.16.2"
 unicode-normalization = "=0.1.26"
 unicode-segmentation = "=1.13.3"
 tauri = { version = "2", features = [] }
