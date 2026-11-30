@@ -190,8 +190,10 @@ class PublisherTests(unittest.TestCase):
                 verify.assert_called_once()
                 self.assertFalse(out.exists())
 
-    def completed_release(self, directory):
+    def completed_release(self, directory, *, cloud_off=False):
         fixture = ReleaseFixture(directory)
+        if cloud_off:
+            fixture.cloud_off()
         prepared = prepare_release(fixture.input_path, fixture.source_tree, fixture.output)
         verification, upload = completed_receipts(json.loads((fixture.output / "public-plan.json").read_bytes()))
         upload["input_sha256"] = prepared.prepare_receipt.input_sha256
@@ -266,6 +268,21 @@ class PublisherTests(unittest.TestCase):
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(validated.returncode, 0, validated.stderr)
+        self.assertEqual(_PRODUCTION.read_bytes(), production_bytes)
+
+    def test_manifest_states_plainly_whether_cloud_ai_was_accepted(self):
+        emit = self.load_module("installer_publication.manifest").emit_manifest
+        production_bytes = _PRODUCTION.read_bytes()
+        for cloud_off, expected in ((True, "not_accepted"), (False, "accepted")):
+            with self.subTest(cloud_off=cloud_off), TemporaryDirectory() as directory:
+                fixture, independent, _ = self.completed_release(Path(directory), cloud_off=cloud_off)
+                candidate = emit(fixture.output, independent, independent.with_name("candidate.json"))
+                self.assertEqual(json.loads(candidate.read_bytes())["cloud_ai"], expected)
+                validated = subprocess.run(
+                    ["node", str(_MARKETING / "scripts/validate_release_manifest.ts"), str(candidate)],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(validated.returncode, 0, validated.stderr)
         self.assertEqual(_PRODUCTION.read_bytes(), production_bytes)
 
     def test_thin_mac_inspection_blocks_preparation(self):
