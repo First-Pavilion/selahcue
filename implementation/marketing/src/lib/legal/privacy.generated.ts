@@ -24,16 +24,16 @@ export const privacyPolicy: LegalDocument = {
       {
         "kind": "paragraph",
         "inline": [
-          { "kind": "text", "text": "Version 0.4 (draft, 2026-11-15). Status: Draft — every " },
+          { "kind": "text", "text": "Version 0.5 (draft, 2026-11-30). Status: Draft — pending owner sign-off. Every " },
           { "kind": "placeholder", "name": "PLACEHOLDER" },
           { "kind": "text", "text": " must be filled and every launch-readiness condition in " },
           { "kind": "code", "text": "docs/legal/LEGAL-DRAFT-NOTES.md" },
-          { "kind": "text", "text": " §4 must be satisfied before publication. This draft describes the planned Free desktop release. The operational checks required before publication are recorded in the launch-readiness notes." }
+          { "kind": "text", "text": " §4 must be satisfied before publication. This draft describes the Free desktop release and its public beta. The operational checks required before publication are recorded in the launch-readiness notes." }
         ]
       }
     ]
   },
-  "version": { "number": "0.4", "status": "draft", "date": "2026-11-15", "line": "Version 0.4 (draft, 2026-11-15)", "source": "banner" },
+  "version": { "number": "0.5", "status": "draft", "date": "2026-11-30", "line": "Version 0.5 (draft, 2026-11-30)", "source": "banner" },
   "facts": [
     {
       "inline": [
@@ -67,7 +67,8 @@ export const privacyPolicy: LegalDocument = {
     {
       "inline": [
         { "kind": "strong", "children": [{ "kind": "text", "text": "Effective date:" }] },
-        { "kind": "text", "text": " October 31, 2026" }
+        { "kind": "text", "text": " " },
+        { "kind": "placeholder", "name": "EFFECTIVE_DATE" }
       ],
       "children": []
     }
@@ -138,6 +139,16 @@ export const privacyPolicy: LegalDocument = {
                 "children": [{ "kind": "text", "text": "Licences, devices and downloads." }]
               },
               { "kind": "text", "text": " Activation registers your device with your account. When installers are published, you can download them without signing in." }
+            ],
+            "children": []
+          },
+          {
+            "inline": [
+              {
+                "kind": "strong",
+                "children": [{ "kind": "text", "text": "Error and crash reports." }]
+              },
+              { "kind": "text", "text": " Our servers send error reports to Sentry, our service provider. The desktop app sends crash reports only if you turn them on in its settings; they are off unless you do. We configure reporting to remove personal data and church content first." }
             ],
             "children": []
           },
@@ -684,7 +695,7 @@ export const privacyPolicy: LegalDocument = {
                 {
                   "kind": "paragraph",
                   "inline": [
-                    { "kind": "text", "text": "We use activation and check-in information to apply device limits and usage allowances, manage devices and prevent misuse of licences. Activation and check-ins do not send us slides, transcripts or audio." }
+                    { "kind": "text", "text": "We use activation and check-in information to apply device limits and usage allowances, manage devices and prevent misuse of licences. During the public beta we also record that your organisation has the Beta plan, when it started and when it ends. After the beta, we use the order in which your devices were activated to decide which device stays connected on Free. Activation and check-ins do not send us slides, transcripts or audio." }
                   ]
                 },
                 {
@@ -759,6 +770,18 @@ export const privacyPolicy: LegalDocument = {
                         { "kind": "text", "text": "." }
                       ],
                       "children": []
+                    },
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "Error reports." }]
+                        },
+                        { "kind": "text", "text": " When our servers hit an error, they send a report to Sentry, as described in section " },
+                        { "kind": "ref", "anchor": "s-3-12", "text": "3.12" },
+                        { "kind": "text", "text": "." }
+                      ],
+                      "children": []
                     }
                   ]
                 }
@@ -791,7 +814,9 @@ export const privacyPolicy: LegalDocument = {
                 {
                   "kind": "paragraph",
                   "inline": [
-                    { "kind": "text", "text": "The desktop app does not include advertising, analytics, telemetry or crash-reporting tools. It uses your microphone or audio input only when an operator starts live transcription." }
+                    { "kind": "text", "text": "The desktop app does not include advertising, analytics or usage-tracking tools. It includes crash reporting that is off unless you turn it on, as described in section " },
+                    { "kind": "ref", "anchor": "s-3-12", "text": "3.12" },
+                    { "kind": "text", "text": ". It uses your microphone or audio input only when an operator starts live transcription." }
                   ]
                 },
                 {
@@ -801,6 +826,18 @@ export const privacyPolicy: LegalDocument = {
                 {
                   "kind": "list",
                   "items": [
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "send crash reports" }]
+                        },
+                        { "kind": "text", "text": ", only if you have turned them on, as described in section " },
+                        { "kind": "ref", "anchor": "s-3-12", "text": "3.12" },
+                        { "kind": "text", "text": ";" }
+                      ],
+                      "children": []
+                    },
                     {
                       "inline": [
                         {
@@ -851,7 +888,7 @@ export const privacyPolicy: LegalDocument = {
                 {
                   "kind": "paragraph",
                   "inline": [
-                    { "kind": "text", "text": "This Free release is designed to provide two optional cloud features:" }
+                    { "kind": "text", "text": "This release is designed to provide two optional cloud features. We may keep them switched off on our servers for a time, including at the start of the public beta, and switch them on later. While a feature is switched off, no audio goes to Deepgram for cloud transcription and we do not process notes requests with OpenAI:" }
                   ]
                 },
                 {
@@ -975,6 +1012,102 @@ export const privacyPolicy: LegalDocument = {
                     { "kind": "text", "text": "The SelahCue Controller has a separate privacy policy in " },
                     { "kind": "code", "text": "docs/legal/PRIVACY.md" },
                     { "kind": "text", "text": ". This policy covers the desktop and website release." }
+                  ]
+                }
+              ],
+              "children": []
+            },
+            {
+              "id": "s-3-12",
+              "number": "3.12",
+              "title": "Error and crash reports",
+              "level": 3,
+              "blocks": [
+                {
+                  "kind": "paragraph",
+                  "inline": [
+                    { "kind": "text", "text": "We use Sentry, a service of Functional Software, Inc., to receive reports of errors in our servers and, if you turn crash reporting on, of crashes in the desktop app. Sentry processes these reports on our behalf, as our service provider, so that we can find and fix faults." }
+                  ]
+                },
+                {
+                  "kind": "list",
+                  "items": [
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [
+                            { "kind": "text", "text": "Desktop crash reports are off unless you turn them on." }
+                          ]
+                        },
+                        { "kind": "text", "text": " The desktop app collects and sends crash reports only if you turn them on in Settings, under Security, " },
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "Send crash reports" }]
+                        },
+                        { "kind": "text", "text": ". They are off unless you do, and you can turn them off again at any time. Turning them off also deletes any reports waiting to be sent. Other features work the same either way." }
+                      ],
+                      "children": []
+                    },
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "What a desktop crash report contains." }]
+                        },
+                        { "kind": "text", "text": " The kind of crash, which part of the app crashed, the crash message with quoted values, file paths, email addresses, user names and computer names replaced by a marker, where in the software it happened, the operating system family and processor type, the app version and the time of the crash. It contains no install or device identifier." }
+                      ],
+                      "children": []
+                    },
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "What a server error report contains." }]
+                        },
+                        { "kind": "text", "text": " The type of error and its message, where in our server code it happened, the kind of web request and the page address without its query string, a few technical request headers, and our server software versions." }
+                      ],
+                      "children": []
+                    },
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "What we configure reporting to remove." }]
+                        },
+                        { "kind": "text", "text": " We configure our reporting to remove personal data before a report is sent, including request bodies, cookies and session tokens, sign-in details, user and account details, email addresses, IP addresses, file paths that contain a user name, and service content such as slides, songs, scripture, service plans, audio, transcripts and sermon notes. Any email address or IP address that still appears in an error message is replaced with a marker." }
+                      ],
+                      "children": []
+                    },
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "Connection addresses." }]
+                        },
+                        { "kind": "text", "text": " Like any internet service, Sentry receives the network address of the computer or server that sends a report. We configure Sentry not to store it." }
+                      ],
+                      "children": []
+                    },
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "Where Sentry stores reports." }]
+                        },
+                        { "kind": "text", "text": " " },
+                        { "kind": "placeholder", "name": "SENTRY_HOSTING_REGION" }
+                      ],
+                      "children": []
+                    }
+                  ]
+                },
+                {
+                  "kind": "paragraph",
+                  "inline": [
+                    { "kind": "text", "text": "See section " },
+                    { "kind": "ref", "anchor": "s-8", "text": "8" },
+                    { "kind": "text", "text": " for how long we keep these reports." }
                   ]
                 }
               ],
@@ -1199,6 +1332,15 @@ export const privacyPolicy: LegalDocument = {
                 },
                 {
                   "inline": [
+                    { "kind": "strong", "children": [{ "kind": "text", "text": "Sentry" }] },
+                    { "kind": "text", "text": " (Functional Software, Inc.), which receives scrubbed error reports from our servers and, if you turn them on, crash reports from the desktop app (section " },
+                    { "kind": "ref", "anchor": "s-3-12", "text": "3.12" },
+                    { "kind": "text", "text": ")." }
+                  ],
+                  "children": []
+                },
+                {
+                  "inline": [
                     { "kind": "strong", "children": [{ "kind": "text", "text": "Google" }] },
                     { "kind": "text", "text": ", when your browser loads the site font (section " },
                     { "kind": "ref", "anchor": "s-4-3", "text": "4.3" },
@@ -1257,7 +1399,9 @@ export const privacyPolicy: LegalDocument = {
               "inline": [
                 { "kind": "text", "text": "We are based in Nigeria. Public desktop installer requests go to DigitalOcean Spaces in SFO3 (San Francisco). The providers and locations for the site, account API, database, notes worker and logs are " },
                 { "kind": "placeholder", "name": "SERVICE_HOSTING_LOCATIONS" },
-                { "kind": "text", "text": ". Deepgram, OpenAI and other service providers may process data outside the country where the church is located." }
+                { "kind": "text", "text": ". Section " },
+                { "kind": "ref", "anchor": "s-3-12", "text": "3.12" },
+                { "kind": "text", "text": " says where Sentry stores error and crash reports. Deepgram, OpenAI and other service providers may process data outside the country where the church is located." }
               ],
               "clause": "7.1",
               "anchor": "s-7-1"
@@ -1315,6 +1459,10 @@ export const privacyPolicy: LegalDocument = {
                 [
                   [{ "kind": "text", "text": "Support messages" }],
                   [{ "kind": "placeholder", "name": "SUPPORT_RETENTION" }]
+                ],
+                [
+                  [{ "kind": "text", "text": "Error and crash reports held by Sentry" }],
+                  [{ "kind": "placeholder", "name": "CRASH_REPORT_RETENTION" }]
                 ],
                 [
                   [{ "kind": "text", "text": "SelahCue's temporary notes source and draft" }],

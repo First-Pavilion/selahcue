@@ -2,16 +2,16 @@
 
 > **DRAFT — NOT LEGAL ADVICE — REQUIRES REVIEW BY A QUALIFIED LAWYER BEFORE PUBLICATION**
 >
-> Version 0.4 (draft, 2026-11-15). Status: Draft — every `{{PLACEHOLDER}}` must be filled and every
-> launch-readiness condition in `docs/legal/LEGAL-DRAFT-NOTES.md` §4 must be satisfied before
-> publication. This draft describes the planned Free desktop release. The operational checks
-> required before publication are recorded in the launch-readiness notes.
+> Version 0.5 (draft, 2026-11-30). Status: Draft — pending owner sign-off. Every `{{PLACEHOLDER}}`
+> must be filled and every launch-readiness condition in `docs/legal/LEGAL-DRAFT-NOTES.md` §4 must be
+> satisfied before publication. This draft describes the Free desktop release and its public beta.
+> The operational checks required before publication are recorded in the launch-readiness notes.
 
 - **Who we are:** First Pavilion Technologies, trading as SelahCue ("SelahCue", "we", "us")
 - **Registered address:** 4, Law Castle, Taiwo Street, Omida, Abeokuta, Ogun State, Nigeria
 - **Registration number:** 1557879
 - **Privacy contact:** `support@selahcueapp.com`
-- **Effective date:** October 31, 2026
+- **Effective date:** `{{EFFECTIVE_DATE}}`
 
 ---
 
@@ -31,6 +31,9 @@ This summary is part of the policy. The full sections below give the detail.
   organisation name, your country and time zone, and your name if you give it.
 - **Licences, devices and downloads.** Activation registers your device with your account. When
   installers are published, you can download them without signing in.
+- **Error and crash reports.** Our servers send error reports to Sentry, our service provider. The
+  desktop app sends crash reports only if you turn them on in its settings; they are off unless you
+  do. We configure reporting to remove personal data and church content first.
 - **Website cookies and storage** support sign-in and security. The website loads a font from Google,
   so Google receives your IP address when your browser requests it.
 - **We do not sell your personal data, and we do not show ads.**
@@ -166,7 +169,9 @@ Francisco). Your browser connects directly to that service, which receives your 
 request information. The public links use no SelahCue account or device credential.
 
 We use activation and check-in information to apply device limits and usage allowances, manage
-devices and prevent misuse of licences. Activation and check-ins do not send us slides, transcripts
+devices and prevent misuse of licences. During the public beta we also record that your
+organisation has the Beta plan, when it started and when it ends. After the beta, we use the order in
+which your devices were activated to decide which device stays connected on Free. Activation and check-ins do not send us slides, transcripts
 or audio.
 
 If your organisation uses an enrolment key to activate, we store the key in hashed form, with a
@@ -188,6 +193,8 @@ and fix problems.
 - **Security and audit records.** We record important account, licence and cloud-feature actions such
   as sign-up, device activation and cloud access decisions. These records can include an internal
   identifier, the action, its outcome and the time. Cloud usage records are described in section 3.8.
+- **Error reports.** When our servers hit an error, they send a report to Sentry, as described in
+  section 3.12.
 
 ### 3.6 Support and contact
 
@@ -197,11 +204,13 @@ or other church content unless we need it to help you.
 
 ### 3.7 The desktop app's internet connections
 
-The desktop app does not include advertising, analytics, telemetry or crash-reporting tools. It uses
-your microphone or audio input only when an operator starts live transcription.
+The desktop app does not include advertising, analytics or usage-tracking tools. It includes crash
+reporting that is off unless you turn it on, as described in section 3.12. It uses your microphone or audio
+input only when an operator starts live transcription.
 
 The desktop app connects to the internet only to:
 
+- **send crash reports**, only if you have turned them on, as described in section 3.12;
 - **activate and check in**, as described in section 3.3;
 - **use cloud features** that an administrator has turned on, as described in section 3.8;
 - **download the speech-recognition model.** The first time you use live transcription, the app
@@ -211,7 +220,10 @@ The desktop app connects to the internet only to:
 
 ### 3.8 Optional cloud features
 
-This Free release is designed to provide two optional cloud features:
+This release is designed to provide two optional cloud features. We may keep them switched off on our
+servers for a time, including at the start of the public beta, and switch them on later. While a
+feature is switched off, no audio goes to Deepgram for cloud transcription and we do not process
+notes requests with OpenAI:
 
 - **Cloud transcription.** After an administrator opts in and an operator starts cloud transcription,
   the desktop app streams live audio directly to Deepgram using a short-lived access credential.
@@ -258,6 +270,35 @@ desktop software.
 The SelahCue Controller has a separate privacy policy in `docs/legal/PRIVACY.md`. This policy covers
 the desktop and website release.
 
+### 3.12 Error and crash reports
+
+We use Sentry, a service of Functional Software, Inc., to receive reports of errors in our servers
+and, if you turn crash reporting on, of crashes in the desktop app. Sentry processes these reports
+on our behalf, as our service provider, so that we can find and fix faults.
+
+- **Desktop crash reports are off unless you turn them on.** The desktop app collects and sends
+  crash reports only if you turn them on in Settings, under Security, **Send crash reports**. They
+  are off unless you do, and you can turn them off again at any time. Turning them off also deletes
+  any reports waiting to be sent. Other features work the same either way.
+- **What a desktop crash report contains.** The kind of crash, which part of the app crashed, the
+  crash message with quoted values, file paths, email addresses, user names and computer names
+  replaced by a marker, where in the software it happened, the operating system family and processor
+  type, the app version and the time of the crash. It contains no install or device identifier.
+- **What a server error report contains.** The type of error and its message, where in our server
+  code it happened, the kind of web request and the page address without its query string, a few
+  technical request headers, and our server software versions.
+- **What we configure reporting to remove.** We configure our reporting to remove personal data
+  before a report is sent, including request bodies, cookies and session tokens, sign-in details,
+  user and account details, email addresses, IP addresses, file paths that contain a user name, and
+  service content such as slides, songs, scripture, service plans, audio, transcripts and sermon
+  notes. Any email address or IP address that still appears in an error message is replaced with a
+  marker.
+- **Connection addresses.** Like any internet service, Sentry receives the network address of the
+  computer or server that sends a report. We configure Sentry not to store it.
+- **Where Sentry stores reports.** `{{SENTRY_HOSTING_REGION}}`
+
+See section 8 for how long we keep these reports.
+
 ## 4. Cookies and similar technologies
 
 4.1 Our website uses only these technologies:
@@ -301,6 +342,8 @@ to Google. Google handles that data under its own privacy policy.
 - **Our email delivery provider**, which sends account emails (section 3.2).
 - **Deepgram**, which receives audio from your device for cloud transcription, and **OpenAI**, which
   processes transcript text for requested sermon notes (section 3.8).
+- **Sentry** (Functional Software, Inc.), which receives scrubbed error reports from our servers and,
+  if you turn them on, crash reports from the desktop app (section 3.12).
 - **Google**, when your browser loads the site font (section 4.3).
 - **Professional advisers**, such as lawyers and accountants, under a duty of confidentiality.
 - **Authorities**, when the law requires it or to protect people's safety or our legal rights.
@@ -314,7 +357,8 @@ information for their organisation.
 
 7.1 We are based in Nigeria. Public desktop installer requests go to DigitalOcean Spaces in SFO3
 (San Francisco). The providers and locations for the site, account API, database, notes worker and
-logs are `{{SERVICE_HOSTING_LOCATIONS}}`. Deepgram, OpenAI and other service providers may process
+logs are `{{SERVICE_HOSTING_LOCATIONS}}`. Section 3.12 says where Sentry stores error and crash
+reports. Deepgram, OpenAI and other service providers may process
 data outside the country where the church is located.
 
 7.2 Data protection rules can differ between countries. `{{TRANSFER_SAFEGUARDS_SUMMARY}}`
@@ -329,6 +373,7 @@ data outside the country where the church is located.
 | Rate-limiting counters and operational logs | `{{OPERATIONAL_LOG_RETENTION}}` |
 | Security, licence, device and content-free usage records | `{{SECURITY_AND_USAGE_RETENTION}}` |
 | Support messages | `{{SUPPORT_RETENTION}}` |
+| Error and crash reports held by Sentry | `{{CRASH_REPORT_RETENTION}}` |
 | SelahCue's temporary notes source and draft | See the intended staging limits in section 3.8 |
 | Audio and transcript text processed by cloud providers | See provider retention in section 3.8 |
 

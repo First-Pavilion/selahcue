@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { describe, test } from 'node:test'
+import { findSupportArticle } from '../src/lib/content/support.ts'
 import { downloadForTarget, loadReleaseManifest, parseReleaseManifest } from '../src/lib/releases/downloads.ts'
+import { whyUnresolvable } from './fixtures/resolveLink.ts'
 
 const origin = 'https://selahcue-installers.sfo3.digitaloceanspaces.com'
 const version = '0.0.0-synthetic'
@@ -235,5 +237,48 @@ describe('same-origin release manifest loader', () => {
     caller.abort()
     await assert.rejects(pending)
     assert.equal(requestSignal?.aborted, true)
+  })
+})
+
+// DEC-022 (17tnw2bme8j): the beta Windows installer is unsigned, so the download card warns about
+// SmartScreen and links to the step-by-step install help. The browser check of the rendered note is
+// in `public_downloads_headless.py`; this pins the source so the condition and link cannot drift.
+describe('the unsigned Windows installer note', () => {
+  const sfc = readFileSync(new URL('../src/components/PublicDownloads.vue', import.meta.url), 'utf8')
+  const note = /<p v-if="([^"]+)" class="platform-sub windows-unsigned-note">([\s\S]*?)<\/p>/.exec(sfc)
+
+  test('shows only for the Windows target when its package is unsigned', () => {
+    assert.ok(note, 'the Windows note exists')
+    assert.equal(note[1], "target === 'windows-x64' && artifact.package_signature === 'unsigned'")
+  })
+
+  test('says what SmartScreen does and what to choose', () => {
+    const text = (note?.[2] ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    assert.match(text, /^This installer is unsigned during the beta\. Windows SmartScreen may warn you; choose More info, then Run anyway\./)
+    assert.match(text, /How to install during the beta$/)
+  })
+
+  test('links to a support article that exists and covers SmartScreen and Gatekeeper', () => {
+    assert.match(note?.[2] ?? '', /<router-link :to="INSTALL_HELP">/)
+    const target = /const INSTALL_HELP = '([^']+)'/.exec(sfc)?.[1] ?? ''
+    assert.equal(target, '/support/getting-started/install-selahcue')
+    assert.equal(whyUnresolvable(target), null)
+    const body = JSON.stringify(findSupportArticle('getting-started', 'install-selahcue')?.body)
+    for (const step of ['Windows protected your PC', 'More info', 'Run anyway', 'Smart App Control', 'Open Anyway', 'administrator name and password', 'SHA-256']) {
+      assert.ok(body.includes(step), `install help mentions ${step}`)
+    }
+  })
+
+  test('the macOS ad hoc note is still there beside it and links to the same help', () => {
+    assert.match(sfc, /<p v-if="artifact\.app_signature === 'ad_hoc'" class="platform-sub macos-adhoc-note">\s*This app has an ad hoc signature\. macOS may warn you when you open it\.\s*<router-link :to="INSTALL_HELP">How to install during the beta<\/router-link>\s*<\/p>/)
+  })
+
+  test('the Windows condition is false for a verified package, so a signed installer gets no note', () => {
+    // Mirrors the template expression; the rendered case is in `public_downloads_headless.py`.
+    const shows = (target: string, artifact: { package_signature: string }) =>
+      target === 'windows-x64' && artifact.package_signature === 'unsigned'
+    assert.equal(shows('windows-x64', { package_signature: 'verified' }), false)
+    assert.equal(shows('windows-x64', { package_signature: 'unsigned' }), true)
+    assert.equal(shows('ubuntu-24.04-x64', { package_signature: 'unsigned' }), false)
   })
 })
