@@ -131,7 +131,8 @@ ships with this inventory:
 ```
 
 For publication, the release operator sets `status` to `published`, supplies the
-`release_id`, `version` and 40-digit lowercase hex `source_commit`, and supplies exactly
+`release_id`, `version`, 40-digit lowercase hex `source_commit` and `cloud_ai`
+(`accepted` or `not_accepted`, whether cloud AI was accepted for this release), and supplies exactly
 one artifact each for `windows-x64`, `macos-arm64`, `macos-x64` and `ubuntu-24.04-x64`.
 Each artifact requires `target`, verified `architectures`, `url`, `filename`, positive
 integer `size_bytes`, lowercase 64-digit `sha256`, `app_signature`, `package_signature`,

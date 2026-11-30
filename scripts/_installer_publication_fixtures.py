@@ -17,6 +17,8 @@ GATES = (
     "package-secret-controls", "entitlement-key-enforcement", "cloud-transcription",
     "cloud-notes", "quota-provider-reconciliation", "presentation-offline-degradation",
 )
+CLOUD_GATES = ("cloud-transcription", "cloud-notes", "quota-provider-reconciliation")
+CLOUD_OFF_GATE = "cloud-ai-server-disabled"
 VERSION = "1.2.3-rc.1+synthetic"
 REPOSITORY = "First-Pavilion/selahcue"
 VERSION_PATH = "implementation/desktop/crates/selahcue-operator/tauri.conf.json"
@@ -106,10 +108,17 @@ class ReleaseFixture:
         self.acceptance = {
             "schema_version": 1, "source_commit": self.commit, "version": VERSION,
             "profile_sha256": self.profile_digest, "reviewer": "Synthetic reviewer",
-            "reviewed_at": "2026-11-15T10:00:00Z", "decision": "accepted_for_publication",
+            "reviewed_at": "2026-11-15T10:00:00Z", "decision": "accepted_for_publication", "cloud_ai": "accepted",
             "artifacts": [{"id": row["id"], "sha256": row["sha256"]} for row in self.data["artifacts"]],
             "gates": [{"id": gate, "evidence": self.leaf(gate)} for gate in GATES],
         }
+        self.save()
+
+    def cloud_off(self) -> None:
+        """Declare cloud AI switched off on the server: drop the cloud gates, add the switch evidence."""
+        self.acceptance["cloud_ai"] = "server_disabled"
+        self.acceptance["gates"] = [gate for gate in self.acceptance["gates"] if gate["id"] not in CLOUD_GATES]
+        self.acceptance["gates"].append({"id": CLOUD_OFF_GATE, "evidence": self.leaf(CLOUD_OFF_GATE)})
         self.save()
 
     def make_profile(self) -> dict:

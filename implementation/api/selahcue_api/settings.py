@@ -71,7 +71,7 @@ def _database_config() -> dict:
 # dev | staging | prod. Anything but exactly `dev` counts as deployed: it switches on the SECRET_KEY
 # requirement below, the real-SMTP mail defaults, the TLS-proxy warning (selahcue_accounts.W002) and
 # the refusal of eager Celery in prod. DEBUG and the actor-header bridge are refused outside dev.
-# It gates no error monitoring: nothing here consumes SENTRY_DSN (see the end of this file).
+# It is also the default Sentry environment tag when SENTRY_ENVIRONMENT is unset (end of this file).
 ENVIRONMENT = os.getenv("ENVIRONMENT", "dev")
 
 # `DEBUG=1` / `DEBUG=0`, the house convention. env_bool also accepts true/yes/on.
@@ -849,10 +849,25 @@ MAILERS = {
     }
 }
 
-# --- Error monitoring ----------------------------------------------------------------------
-# Read and kept here, but NOT consumed: no Sentry SDK is installed or initialised anywhere in this
-# repo, so setting SENTRY_DSN changes nothing today (docs/ops/DEPLOYMENT.md section 6b says the same).
-SENTRY_DSN = os.getenv("SENTRY_DSN", "")
+# --- Error monitoring (17tnw2bme8h) -------------------------------------------------------
+# Sentry crash and error reporting, OFF unless SENTRY_DSN is non-empty: empty means sentry_sdk is
+# never imported, so there is no client and no network. When on, personal data is scrubbed before
+# an event leaves the process (send_default_pii=False plus the before_send hook) and performance
+# tracing is off. selahcue_api/error_reporting.py holds the whole policy; docs/ops/DEPLOYMENT.md
+# section 6e ("What crash reports contain") is the copy the privacy policy cites.
+SENTRY_DSN = os.getenv("SENTRY_DSN", "").strip()
+# Defaults to ENVIRONMENT (dev | staging | prod); set it only to split one ENVIRONMENT further.
+SENTRY_ENVIRONMENT = os.getenv("SENTRY_ENVIRONMENT", "").strip() or ENVIRONMENT
+# Defaults to selahcue-api@<package version>; a deploy can pass the image tag or git sha instead.
+SENTRY_RELEASE = os.getenv("SENTRY_RELEASE", "").strip()
+
+from selahcue_api.error_reporting import default_release, init_sentry  # noqa: E402
+
+SENTRY_ENABLED = init_sentry(
+    SENTRY_DSN,
+    environment=SENTRY_ENVIRONMENT,
+    release=SENTRY_RELEASE or default_release(),
+)
 
 # Ed25519 seed (32 bytes, standard base64) signing offline entitlement manifests (DEC-004).
 # DELIBERATELY has no default, unlike SECRET_KEY above: an absent key must fail loudly

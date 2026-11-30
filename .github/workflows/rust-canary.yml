@@ -96,11 +96,10 @@ jobs:
         run: |
           triple="$(rustc -vV | sed -n 's/^host: //p')"
           mkdir -p binaries
-          # CREATE-ONLY -- see the same note in ci.yml. `: >` truncates, and one of these
-          # names is the owner-supplied NDI dll. 86ak5rjh7.
+          # CREATE-ONLY -- see the same note in ci.yml. `: >` truncates. 86ak5rjh7. (No NDI
+          # dll placeholder since 17tnw2bmc7j: no installer bundles NDI.)
           stage() { [ -e "$1" ] || : > "$1"; }
           stage "binaries/selahcue-output-${triple}"
-          stage "binaries/Processing.NDI.Lib.x64.dll"
 
       # continue-on-error so a red canary still reaches the reporting step below
       # instead of aborting the job and telling nobody.

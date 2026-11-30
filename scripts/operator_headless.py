@@ -2194,6 +2194,29 @@ EXPECTED_MIN_CHECKS = 3257
 # Confirm disabled under focus keeps focus inside the consent dialog, and its control (+2); the
 # download dialog takes focus when it appears (+1).
 EXPECTED_MIN_CHECKS = 3267
+# 3267 -> 3291 (signed auto-update, 86ak0qmza / FR-155, incl. security review round 1; merged
+# after W3 timers and dialogs part 2): measured, 0 new FAIL. +24 net. The two
+# "update check is honestly inert" About checks were retired. Added: no check at startup, idle /
+# unavailable / available / downloading (progress) / verified / installing / rejected / offline
+# states, the dev-key badge, Download and Install disabled while live and sending nothing,
+# re-enabled when cleared, and update state only on the About page. Sleeps are kept at 5 ms so
+# the run stays inside the 90 s virtual-time budget (at 40 ms it overran: NO RESULTS BLOCK).
+# Of these, review round 1 added one: going live between
+# the Install click and the host's re-check cancels the install, and the page follows the host
+# back to VERIFIED with the reason.
+EXPECTED_MIN_CHECKS = 3291
+# 3291 -> 3292 (86ak0qmza security review round 2): measured, 0 new FAIL. +1: a notify-only
+# platform (macOS, Linux) announces the version and the download page with no Download/Install.
+EXPECTED_MIN_CHECKS = 3292
+# 3292 -> 3309 (17tnw2bmc7j, incl. review round 1): +17 — NDI OUTPUT's "NDI Runtime not installed" state, the user-started
+# Install NDI Runtime button (single-flight, success and refusal), the offline link + selectable
+# address, the no-restart pickup once NDI's runtime is installed, and review round 1's focus
+# retention, waiting/confirmation states and untrusted/unsupported copy.
+EXPECTED_MIN_CHECKS = 3309
+# 3309 -> 3314 (17tnw2bme8h): measured, 0 new FAIL. +5: Settings/Security's crash-report switch
+# reads the real status command, is OFF by default (ADR-0011 opt-in), sends the opt-in, reads on
+# after it, and says so plainly in a build that cannot send.
+EXPECTED_MIN_CHECKS = 3314
 
 
 def find_chrome():
@@ -3123,6 +3146,41 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
     // but NOT bundled (loads from an on-disk cache at runtime, feature `download`) and so is the
     // one real `downloadable:true` entry this command ever returns today (Cody's review of PR #68
     // caught the fixture under-counting this at five).
+    // FR-155 signed updater (86ak0qmza; settings-about.js). window.__upd is the fake HOST state;
+    // the real decisions (signature, anti-rollback, live guard) are Rust-tested in src/updater.
+    // The fake mirrors the host's refusals so the page is exercised against them, not around them.
+    if (cmd === "update_status" || cmd === "update_check" || cmd === "update_download" || cmd === "update_install") {
+      var U = window.__upd = window.__upd || {phase:"idle", installed_version:"0.1.0", offered_version:null,
+        size_bytes:null, received_bytes:0, error_code:null, rejected:false,
+        message:"Check for updates when you're ready.", live_blocker:null, development_key:true};
+      var snap = function(extra){ return Promise.resolve(Object.assign({}, U, extra || {})); };
+      if (cmd === "update_check") {
+        Object.assign(U, {error_code:null, rejected:false, received_bytes:0}, window.__updNext ||
+          {phase:"available", offered_version:"0.2.0", size_bytes:1000000, message:"Version 0.2.0 is available (1 MB)."});
+      }
+      if (cmd === "update_download") {
+        if (U.live_blocker) return snap({error_code:"live", message:"Not while live: " + U.live_blocker + "."});
+        U.phase = "downloading"; U.received_bytes = 400000; U.message = "Downloading…";
+        return new Promise(function(res){ setTimeout(function(){
+          Object.assign(U, {phase:"verified", received_bytes:U.size_bytes,
+            message:"Version 0.2.0 is downloaded and verified. Install when nothing is live."});
+          res(Object.assign({}, U));
+        }, 20); });
+      }
+      if (cmd === "update_install") {
+        if (U.live_blocker) return snap({error_code:"live", message:"Not while live: " + U.live_blocker + "."});
+        U.phase = "installing"; U.message = "Preparing to install…";
+        // The host's step 2 re-checks liveness before launching; window.__updFinishLive makes
+        // that re-check find something live, which cancels the install (back to verified).
+        var wentLive = window.__updFinishLive;
+        setTimeout(function(){
+          if (wentLive) Object.assign(U, {phase:"verified", error_code:"live",
+            message:"The update was not installed: " + wentLive + ". It is still ready; install it when nothing is live."});
+          else U.message = "Installing… SelahCue will restart on the new version.";
+        }, 20);
+      }
+      return snap();
+    }
     if (cmd === "list_translations") return Promise.resolve({translations:[
       {code:"KJV", name:"King James Version", downloadable:false, available:true},
       {code:"WEB", name:"World English Bible", downloadable:false, available:true},
@@ -3350,6 +3408,15 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
     // fallback) is what every unset-state test actually exercises. A driver test can set
     // window.__securityStatus to "not_encrypted"/"no_store_yet"/"unavailable" to exercise those.
     if (cmd === "security_status") return Promise.resolve({state: window.__securityStatus || "encrypted"});
+    // Crash reports opt-in (17tnw2bme8h; ADR-0011: off by default). The mock keeps the saved
+    // choice in window.__crashEnabled (default OFF: only an explicit true is on) and reports the
+    // build as able to send unless a test sets window.__crashInBuild = false, mirroring
+    // crash_reporting::status_for.
+    if (cmd === "crash_reports_status" || cmd === "set_crash_reports_enabled") {
+      if (cmd === "set_crash_reports_enabled") window.__crashEnabled = !!(args && args.enabled);
+      var crashOn = window.__crashEnabled === true, crashBuild = window.__crashInBuild !== false;
+      return Promise.resolve({enabled: crashOn, in_build: crashBuild, state: !crashBuild ? "not_in_build" : (crashOn ? "on" : "off")});
+    }
     if (cmd === "render_console") return Promise.resolve(
       window.__renderAvailable
         ? {available:true,
@@ -3393,6 +3460,12 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
       });
       return Promise.resolve(JSON.parse(JSON.stringify(V)));
     }
+    // 17tnw2bmc7j: NDI's official runtime status (default READY, so every older NDI check keeps
+    // its meaning) and the user-started install, held PENDING until a test settles it.
+    if (cmd === "ndi_runtime_status") return Promise.resolve(JSON.parse(JSON.stringify(window.__ndiRuntimeFixture ||
+      {state:"ready", detail:"NDI Runtime installed", download_page:"https://ndi.video/tools/", can_install:false, installing:false})));
+    if (cmd === "install_ndi_runtime") return new Promise(function(res, rej){ window.__ndiInstallCtl = {resolve:res, reject:rej}; });
+    if (cmd === "open_ndi_download_page") return Promise.resolve(null);
     if (cmd === "set_custom_theme") return Promise.resolve({});
     if (cmd === "save_theme") return Promise.resolve({saved_themes:[{name:args.name, theme_json:args.themeJson}]});
     if (cmd === "operator_state" || cmd === "state") return Promise.resolve({});
@@ -7073,6 +7146,109 @@ DRIVER = r"""
       savedNdiState.ndi_enabled = savedNdiEnabledBefore;
       savedNdiState.ndi_name = savedNdiNameBefore;
       V.ndi_available = savedNdiAvailableBefore;
+
+      // === 17tnw2bmc7j: no installer bundles NDI. With NDI's official runtime absent, NDI OUTPUT
+      // says "NDI Runtime not installed", offers Install NDI Runtime (user-started, never on its
+      // own), shows NDI's download page as selectable text + a link, and picks the runtime up
+      // after install without a restart. ===
+      var rtMain = V.screens.find(function(s){ return s.screen === "main"; });
+      var rtSaved = JSON.parse(JSON.stringify(rtMain.config));
+      rtMain.config = Object.assign({}, rtMain.config, {ndi_enabled: true, ndi_name: "Runtime Feed"});
+      var rtNotInstalled = {state:"not_installed", detail:"NDI Runtime not installed", download_page:"https://ndi.video/tools/", can_install:true, installing:false};
+      var rtReady = {state:"ready", detail:"NDI Runtime installed", download_page:"https://ndi.video/tools/", can_install:false, installing:false};
+      var rtInspector = function(){ return document.getElementById("screens-inspector"); };
+      var rtBox = function(){ var i = rtInspector(); return i && i.querySelector(".scr-ndi-runtime"); };
+      var rtInstallCalls = function(){ return window.__calls.filter(function(c){ return c.cmd === "install_ndi_runtime"; }).length; };
+      // Re-opening Screens (already the active page) forces the runtime re-check at once; it
+      // never leaves Screens, so no other surface's first-run behaviour is triggered.
+      var rtRecheck = function(){
+        document.querySelector('.nav-item[data-surface="screens"]').click();
+      };
+      window.__ndiRuntimeFixture = rtNotInstalled;
+      rtRecheck();
+      await waitFor(function(){ return !!rtBox(); });
+      var rtTitle = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title");
+      ok(!!rtTitle && rtTitle.textContent === "NDI Runtime not installed" && rtTitle.getAttribute("role") === "status",
+         "17tnw2bmc7j: a missing NDI runtime renders the announced line \"NDI Runtime not installed\"");
+      var rtBtn = rtBox() && rtBox().querySelector("button.scr-ndi-install");
+      ok(!!rtBtn && rtBtn.textContent === "Install NDI Runtime" && rtBtn.getAttribute("aria-disabled") === "false",
+         "17tnw2bmc7j: an enabled Install NDI Runtime button is offered");
+      ok(rtInstallCalls() === 0, "17tnw2bmc7j: nothing installs on its own — no install call before the button is pressed");
+      var rtUrl = rtBox() && rtBox().querySelector(".scr-ndi-url");
+      var rtUrlSelect = rtUrl ? (getComputedStyle(rtUrl).userSelect || getComputedStyle(rtUrl).webkitUserSelect) : "none";
+      ok(!!rtUrl && rtUrl.textContent === "https://ndi.video/tools/" && rtUrlSelect !== "none",
+         "17tnw2bmc7j: NDI's download page is shown as selectable text for offline machines");
+      var rtLink = rtBox() && rtBox().querySelector("a.scr-ndi-link");
+      ok(!!rtLink && rtLink.getAttribute("href") === "https://ndi.video/tools/" && /download page/.test(rtLink.textContent),
+         "17tnw2bmc7j: and as a link to it");
+      rtLink.click();
+      await waitFor(function(){ return window.__calls.some(function(c){ return c.cmd === "open_ndi_download_page"; }); });
+      ok(window.__calls.some(function(c){ return c.cmd === "open_ndi_download_page" && (!c.args || Object.keys(c.args).length === 0); }),
+         "17tnw2bmc7j: the link asks the shell to open NDI's page and passes no URL from the webview");
+      var rtSignal = rtInspector().querySelector(".scr-signal");
+      ok(/nothing is on the network until the NDI Runtime is installed/.test(rtSignal.textContent) && !/Broadcasting NDI/.test(rtSignal.textContent),
+         "17tnw2bmc7j: a saved-on broadcast without the runtime never claims to be broadcasting");
+      var rtBtnEl = function(){ return rtBox() && rtBox().querySelector("button.scr-ndi-install"); };
+      rtBtn.click();
+      await waitFor(function(){ var b = rtBtnEl(); return b && b.getAttribute("aria-disabled") === "true"; });
+      var rtBusy = rtBtnEl();
+      ok(rtBusy.textContent === "Downloading NDI Runtime…" && rtBusy.getAttribute("aria-busy") === "true" && rtInstallCalls() === 1,
+         "17tnw2bmc7j: pressing Install starts exactly one install and shows it is downloading");
+      ok(document.activeElement === rtBusy,
+         "17tnw2bmc7j (review): keyboard focus stays on the Install button across the rebuild");
+      rtBusy.click();
+      ok(rtInstallCalls() === 1, "17tnw2bmc7j: a second press while downloading starts no second install");
+      // NDI's installer opens; the runtime is not there yet: the page waits, it does not re-offer.
+      window.__ndiInstallCtl.resolve("NDI's installer is open. Follow its steps (licence, then your administrator password); NDI turns on here when it finishes.");
+      await waitFor(function(){ var b = rtBtnEl(); return b && b.textContent === "Waiting for NDI's installer…"; });
+      var rtWait = rtBtnEl();
+      var rtWaitMsg = rtBox() && rtBox().querySelector(".scr-ndi-install-msg");
+      ok(rtWait && rtWait.getAttribute("aria-disabled") === "true" && !!rtWaitMsg &&
+         rtWaitMsg.classList.contains("scr-signal-neutral") && /installer is open/.test(rtWaitMsg.textContent),
+         "17tnw2bmc7j (review): while NDI's installer is open the button waits and the note is neutral, not a success");
+      rtWait.click();
+      ok(rtInstallCalls() === 1, "17tnw2bmc7j (review): pressing Install while NDI's installer is open starts no second installer");
+      // NDI's installer finishes: the runtime is found without a restart, and the page says so.
+      window.__ndiRuntimeFixture = rtReady;
+      rtRecheck();
+      await waitFor(function(){ return !rtBox(); });
+      ok(!rtBox() && /Broadcasting NDI · Runtime Feed/.test(rtInspector().querySelector(".scr-signal").textContent),
+         "17tnw2bmc7j: once NDI's runtime is installed the section re-checks and broadcasting resumes, no restart");
+      var rtDone = rtInspector().querySelector(".scr-ndi-install-msg");
+      ok(!!rtDone && /NDI Runtime installed\. NDI is now broadcasting\./.test(rtDone.textContent) &&
+         !/turn on Broadcast/.test(rtDone.textContent) && rtDone.getAttribute("role") === "status",
+         "17tnw2bmc7j (review): a finished install is confirmed in an announced line");
+      // Failure path: a refused download is reported plainly and the button comes back.
+      window.__ndiRuntimeFixture = rtNotInstalled;
+      rtRecheck();
+      await waitFor(function(){ var b = rtBtnEl(); return b && b.getAttribute("aria-disabled") === "false"; });
+      rtBtnEl().click();
+      await waitFor(function(){ return !!window.__ndiInstallCtl && rtInstallCalls() === 2; });
+      window.__ndiInstallCtl.reject("The downloaded file isn't signed by NDI, so SelahCue deleted it and didn't open it. Use NDI's download page below.");
+      await waitFor(function(){ var m = rtBox() && rtBox().querySelector(".scr-ndi-install-msg"); return m && /isn't signed by NDI/.test(m.textContent); });
+      var rtErr = rtBox() && rtBox().querySelector(".scr-ndi-install-msg");
+      ok(!!rtErr && rtErr.classList.contains("scr-signal-warn") && rtErr.getAttribute("role") === "alert" &&
+         rtBtnEl().getAttribute("aria-disabled") === "false" && document.activeElement === rtErr,
+         "17tnw2bmc7j: a refused download is announced as an alert that takes focus, and the button is usable again");
+      // An untrusted install says it was found but refused; an OS with no NDI installer offers nothing to install.
+      window.__ndiRuntimeFixture = {state:"untrusted", detail:"The installed NDI Runtime was refused: its signature is not NDI's (wrong team). Reinstall it from NDI.", download_page:"https://ndi.video/tools/", can_install:true, installing:false};
+      rtRecheck();
+      await waitFor(function(){ var t = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title"); return t && /not trusted/.test(t.textContent); });
+      ok(rtBox().querySelector(".scr-ndi-runtime-title").textContent === "NDI Runtime found, but not trusted" &&
+         !/wrong team/.test(rtBox().textContent),
+         "17tnw2bmc7j: a runtime with a bad signature says it was found but not trusted, with no technical reason on the page");
+      window.__ndiRuntimeFixture = {state:"unsupported", detail:"NDI publishes no runtime installer for this operating system", download_page:"https://ndi.video/tools/", can_install:false, installing:false};
+      rtRecheck();
+      await waitFor(function(){ var t = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title"); return t && /isn't available/.test(t.textContent); });
+      ok(!!rtBox() && !rtBox().querySelector("button.scr-ndi-install") && !rtBox().querySelector("a.scr-ndi-link") &&
+         /Other outputs still work/.test(rtBox().textContent),
+         "17tnw2bmc7j (review): where NDI publishes no runtime there is nothing to install or download, and the page says other outputs still work");
+      // Restore the default (ready) runtime and main's saved NDI config for every later check.
+      window.__ndiRuntimeFixture = undefined;
+      window.__ndiInstallCtl = null;
+      rtMain.config = rtSaved;
+      rtRecheck();
+      await waitFor(function(){ return !rtBox(); });
 
       // Restore: the set_ndi_output mock above (CON-156/157/158) is a REAL mutation, unlike the
       // rest of this file's earlier no-op stub for it, so "stream" and "main" are genuinely left
@@ -14112,15 +14288,21 @@ DRIVER = r"""
       // without a mouse.
       openPlan(emptyLife({ publish: PUB_CLEAN, plan_templates: PL_TEMPLATES }));
       el("plan-empty-import").click();
-      await sleep(20);
+      // Wait for the dialog itself, not a fixed 20 ms: the previous dialog's Escape close and
+      // the app's 1 Hz poll can land in that window, and a missing input then threw and took the
+      // whole run down (seen when 17tnw2bmc7j's NDI checks shifted the poll phase).
+      await waitFor(function(){ return !!el("pm-prompt-input"); });
       el("pm-prompt-input").focus();
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
       ok(document.activeElement === el("plan-import-text"),
          "PL AC-36 (Cody M2): the dialog's Tab trap reaches the run-sheet textarea — content opts.body adds must be reachable, or the import dialog cannot be operated without a mouse");
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
       await sleep(20);
+      // Re-open the empty plan: the 1 Hz poll can land in the Escape's yield above and redraw
+      // the plan from the harness's default view, which has no empty-plan template button.
+      openPlan(emptyLife({ publish: PUB_CLEAN, plan_templates: PL_TEMPLATES }));
       el("plan-empty-template").click();
-      await sleep(20);
+      await waitFor(function(){ return !!el("pm-prompt-input"); });
       el("pm-prompt-input").focus();
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true }));
       ok(document.activeElement === document.getElementById("plan-tpl-1"),
@@ -17704,11 +17886,130 @@ DRIVER = r"""
         ok(/Young's Literal Translation/.test(abRows[5].textContent) && !/Public Domain/.test(abRows[5].textContent),
            "Settings/About: the one downloadable (not-yet-installed) translation does NOT get the Public Domain badge its bundled siblings get — the code reads downloadable, not a hardcoded assumption every entry is bundled");
 
-        // Update status: honestly inert — a real, disabled, labelled control, never a fake "UP TO DATE".
-        ok(el("ab-check-update").disabled && el("ab-check-update").getAttribute("aria-disabled") === "true",
-           "Settings/About: 'Check for updates' is a real disabled control (no update mechanism exists yet) — not a live-looking button that would silently no-op");
-        ok(!/UP TO DATE/.test(el("set-page-about").textContent),
-           "Settings/About: no fabricated 'UP TO DATE' status — this build has no update-check mechanism to report one from");
+        // === Signed updates (FR-155, 86ak0qmza): available / downloading / verified / failed /
+        // blocked while live. Driven by the fake host's update_* commands (window.__upd).
+        // try/catch: a throw here must surface as a named FAIL, not as "NO RESULTS BLOCK".
+        try {
+          function _updCalls(cmd){ return window.__calls.filter(function(c){ return c.cmd === cmd; }).length; }
+          function _updReopen(){ window.__resetSettingsAboutForTest(); setSettingsPage("about"); }
+          ok(_updCalls("update_status") >= 1,
+             "Updates: opening About reads the host's update_status (no update check at startup)");
+          ok(_updCalls("update_check") === 0,
+             "Updates: nothing checks for updates until the operator asks (offline-first)");
+          ok(el("ab-update-badge").textContent === "NOT CHECKED" && !el("ab-check-update").disabled,
+             "Updates: idle state reads NOT CHECKED with a live Check button (\"" + el("ab-update-badge").textContent + "\")");
+          ok(!el("ab-update-devkey").hidden,
+             "Updates: a build trusting the DEVELOPMENT updater key says so on the page");
+          ok(!/UP TO DATE/.test(el("ab-update-row").textContent),
+             "Updates: no 'UP TO DATE' claim before a check has actually run");
+
+          // Unavailable (no key/feed configured, or not in this build): honestly inert.
+          window.__upd.phase = "unavailable"; window.__upd.message = "Updates are not configured in this build.";
+          _updReopen(); await sleep(5);
+          ok(el("ab-check-update").disabled && el("ab-check-update").getAttribute("aria-disabled") === "true" &&
+             el("ab-update-badge").textContent === "UNAVAILABLE",
+             "Updates: an unconfigured build shows UNAVAILABLE with a disabled, aria-disabled Check button");
+          window.__upd.phase = "idle";
+          _updReopen(); await sleep(5);
+
+          // Available.
+          el("ab-check-update").click(); await sleep(5);
+          ok(_updCalls("update_check") === 1, "Updates: Check calls update_check exactly once");
+          ok(el("ab-update-badge").textContent === "AVAILABLE" && el("ab-update-row").getAttribute("data-update-phase") === "available",
+             "Updates: a verified newer version reads AVAILABLE");
+          ok(!el("ab-download-update").hidden && !el("ab-download-update").disabled && /0\.2\.0/.test(el("ab-download-update").textContent),
+             "Updates: Download is offered and names the version (\"" + el("ab-download-update").textContent + "\")");
+          ok(el("ab-install-update").hidden, "Updates: Install is not offered before the download verified");
+
+          // Blocked while live: download refused in the page AND by the (fake) host.
+          window.__upd.live_blocker = "scripture is on the audience output";
+          _updReopen(); await sleep(5);
+          ok(el("ab-download-update").disabled && !el("ab-update-live").hidden && /Not while live/.test(el("ab-update-live").textContent),
+             "Updates: while live, Download is disabled and the page says why (\"" + el("ab-update-live").textContent.slice(0, 60) + "\")");
+          el("ab-download-update").click(); await sleep(5);
+          ok(_updCalls("update_download") === 0, "Updates: a disabled Download sends nothing to the host while live");
+          window.__upd.live_blocker = null;
+          _updReopen(); await sleep(5);
+          ok(!el("ab-download-update").disabled && el("ab-update-live").hidden,
+             "Updates: clearing the output re-enables Download (positive control for the live guard)");
+
+          // Downloading -> verified.
+          el("ab-download-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "DOWNLOADING" && !el("ab-update-progress").hidden && el("ab-update-progress").value === 40,
+             "Updates: downloading shows DOWNLOADING with real progress (" + el("ab-update-progress").value + "%)");
+          ok(el("ab-check-update").disabled, "Updates: Check is disabled while a download runs");
+          await sleep(40);
+          ok(el("ab-update-badge").textContent === "VERIFIED" && el("ab-update-progress").hidden,
+             "Updates: a downloaded file whose hash matched the signed value reads VERIFIED");
+          ok(!el("ab-install-update").hidden && !el("ab-install-update").disabled && el("ab-download-update").hidden,
+             "Updates: Install is offered only once verified");
+
+          // Install blocked while live, then allowed.
+          window.__upd.live_blocker = "a plan item is on the audience output";
+          _updReopen(); await sleep(5);
+          ok(el("ab-install-update").disabled && /plan item/.test(el("ab-update-live").textContent),
+             "Updates: Install is disabled while a plan item is live — the app never restarts mid-service");
+          el("ab-install-update").click(); await sleep(5);
+          ok(_updCalls("update_install") === 0, "Updates: a disabled Install sends nothing to the host");
+          window.__upd.live_blocker = null;
+          _updReopen(); await sleep(5);
+          el("ab-install-update").click(); await sleep(5);
+          ok(_updCalls("update_install") === 1 && el("ab-update-badge").textContent === "INSTALLING",
+             "Updates: with nothing live, Install hands off to the host and reads INSTALLING");
+
+          // Something went live between the click and the host's re-check: the install is
+          // cancelled (no exit), and the page follows the host back to VERIFIED and says why.
+          window.__upd.phase = "verified";
+          window.__updFinishLive = "a timer is running";
+          _updReopen(); await sleep(5);
+          el("ab-install-update").click(); await sleep(90);
+          ok(el("ab-update-badge").textContent === "VERIFIED" && /not installed: a timer is running/.test(el("ab-update-msg").textContent) &&
+             !el("ab-install-update").hidden,
+             "Updates: going live before the installer starts cancels the install and the page says so (\"" + el("ab-update-msg").textContent.slice(0, 60) + "\")");
+          window.__updFinishLive = null;
+
+          // Failed: a rejected (bad signature) feed is a visible security failure, not silence.
+          window.__upd.phase = "idle";
+          window.__updNext = {phase:"failed", offered_version:null, size_bytes:null, rejected:true,
+            error_code:"bad_signature", message:"The update's signature did not verify. Nothing was installed."};
+          _updReopen(); await sleep(5);
+          el("ab-check-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "REJECTED" && el("ab-update-badge").classList.contains("pp-badge-danger") &&
+             /signature did not verify/.test(el("ab-update-msg").textContent),
+             "Updates: a bad signature reads REJECTED and says nothing was installed");
+          ok(el("ab-download-update").hidden && el("ab-install-update").hidden,
+             "Updates: a rejected update offers neither Download nor Install");
+          ok(el("ab-update-msg").getAttribute("role") === "status",
+             "Updates: status changes are announced to assistive tech");
+          window.__updNext = {phase:"failed", offered_version:null, size_bytes:null, rejected:false,
+            error_code:"offline", message:"Couldn't reach the update service. SelahCue works normally offline."};
+          el("ab-check-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "FAILED" && !el("ab-check-update").disabled,
+             "Updates: offline is an ordinary, retryable FAILED, not a security rejection");
+
+          // Notify-only platforms (macOS, Linux): an available update is announced with where to
+          // get it, and the page offers neither Download nor Install.
+          window.__updNext = {phase:"available", offered_version:"0.2.0", size_bytes:1000000, notify_only:true,
+            download_page:"https://selahcue.example/download", rejected:false, error_code:null,
+            message:"Version 0.2.0 is available. Download it from the SelahCue download page and install it when nothing is live."};
+          el("ab-check-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "AVAILABLE" && el("ab-download-update").hidden && el("ab-install-update").hidden &&
+             /selahcue\.example\/download/.test(el("ab-update-msg").textContent),
+             "Updates: a notify-only platform announces the version and the download page, with no Download or Install");
+          window.__updNext = null;
+          window.__upd.notify_only = false;
+
+          // Operator-only: every update element lives inside the Settings page, none elsewhere.
+          var updEls = document.querySelectorAll('[id^="ab-update"], #ab-check-update, #ab-download-update, #ab-install-update');
+          ok(updEls.length >= 8 && Array.prototype.every.call(updEls, function(n){ return !!n.closest("#set-page-about"); }),
+             "Updates: update state renders only on the operator's About page (" + updEls.length + " elements)");
+          window.__updNext = null;
+          window.__upd = null;
+        } catch (updErr) {
+          ok(false, "Updates: the update-state block threw (" + updErr + ")");
+          window.__updNext = null;
+          window.__upd = null;
+        }
 
         // DPA row: driven by the REAL providers_view().any_cloud_enabled — flips with real state,
         // never a static "SHOWN WITH CLOUD" pill regardless of whether cloud is actually on. This
@@ -18301,6 +18602,28 @@ DRIVER = r"""
         ok(!/\bON\b/.test(el("sec-atrest-badge").textContent),
            "Settings/Security (control): the warning state never also reads as ON");
         window.__securityStatus = null; // restore the default "encrypted" mock for later checks
+
+        // Crash reports (17tnw2bme8h; ADR-0011 opt-in): the switch reads the REAL status command,
+        // is OFF by default, and writes the user's opt-in through set_crash_reports_enabled.
+        ok(window.__calls.some(function(c){ return c.cmd === "crash_reports_status"; }),
+           "Settings/Security: the crash-report switch is read from the real crash_reports_status() command");
+        ok(!el("sec-crash-toggle").checked && !el("sec-crash-toggle").disabled && /^Off \(the default\)/.test(el("sec-crash-note").textContent),
+           "Settings/Security: crash reports are OFF by default (ADR-0011 opt-in), even in a build that can send, and say so");
+        el("sec-crash-toggle").checked = true;
+        el("sec-crash-toggle").dispatchEvent(new Event("change"));
+        await sleep(20);
+        ok(window.__calls.some(function(c){ return c.cmd === "set_crash_reports_enabled" && c.args && c.args.enabled === true; }),
+           "Settings/Security: turning the switch on sends the opt-in to the host (set_crash_reports_enabled {enabled:true})");
+        ok(el("sec-crash-toggle").checked && /^On:/.test(el("sec-crash-note").textContent),
+           "Settings/Security: after opting in the switch reads on and says a report will be sent");
+        window.__crashInBuild = false;
+        setSettingsPage("outputs");
+        setSettingsPage("security");
+        await sleep(20);
+        ok(/does not send crash reports/.test(el("sec-crash-note").textContent),
+           "Settings/Security: a build that cannot send says so plainly instead of claiming reports are on");
+        window.__crashInBuild = null;
+        window.__crashEnabled = null;
         setSettingsPage("outputs");
         setSettingsPage("security");
         await sleep(20);
@@ -19725,7 +20048,12 @@ try:
          # it to ~73 s: 90 s leaves the same ~17 s. Keep the budget TIGHT — unused budget is not free:
          # Chrome fast-forwards the remainder too, and a 150 s budget made the same run take ~38 s of wall
          # clock instead of ~20 s.
-         "--virtual-time-budget=90000"],
+         # Raised again to 105000 for 17tnw2bmc7j (NDI Runtime install flow). Measured by reading
+         # performance.now() at the end: origin/main 59304570 already ends at 89.7 s of the 90 s
+         # budget (~0.3 s headroom, so any addition overflows into "NO RESULTS BLOCK"), and the new
+         # NDI block takes the run to ~92.2 s. 105 s restores ~12.8 s of headroom, below the
+         # earlier ~17 s, to keep the budget tight.
+         "--virtual-time-budget=105000"],
         timeout=_CHROME_TIMEOUT_S)
 except OSError as error:
     # Includes executable-image/interpreter errors that isfile/X_OK cannot detect, and local
