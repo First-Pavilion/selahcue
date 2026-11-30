@@ -608,7 +608,9 @@ pub fn live_blocker(view: &selahcue_app::OperatorView, transcribing: bool) -> Op
         Some("a presentation slide is on the audience output")
     } else if view.blackout {
         Some("the output is blacked out")
-    } else if view.timer.is_some() {
+    // `timer` is the SELECTED timer's countdown; any other W3 timer with a countdown set
+    // (running, paused or at TIME UP) counts too. An idle timer in the list does not.
+    } else if view.timer.is_some() || view.timers.iter().any(|t| t.state.is_some()) {
         Some("a timer is running")
     } else if view.stage_message.is_some() {
         Some("a stage message is showing")

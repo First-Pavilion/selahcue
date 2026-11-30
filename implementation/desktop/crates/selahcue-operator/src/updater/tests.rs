@@ -1269,3 +1269,35 @@ fn a_staged_file_swapped_for_a_symlink_is_never_followed() {
     assert_eq!(r.updater.install(NOTHING_LIVE), Err(UpdateError::Storage));
     assert!(r.launcher.launched.lock().unwrap().is_empty());
 }
+
+#[test]
+fn any_w3_timer_with_a_countdown_blocks_not_only_the_selected_one() {
+    let started = crate::demo_shell().start_timer(300);
+    let snapshot = started
+        .timer
+        .expect("premise: start_timer sets a countdown");
+    let entry = |state| selahcue_lan::protocol::TimerEntryView {
+        id: 9,
+        name: "Sermon".into(),
+        time_up_message: "TIME UP".into(),
+        time_up_behaviour: selahcue_lan::protocol::TimeUpBehaviour::default(),
+        selected: false,
+        state,
+    };
+    let mut x = demo_view();
+    x.timers = vec![entry(None)];
+    assert_eq!(
+        live_blocker(&x, false),
+        None,
+        "an idle timer in the list does not block"
+    );
+    x.timers = vec![entry(Some(snapshot))];
+    assert!(
+        x.timer.is_none(),
+        "premise: the running timer is not the selected one"
+    );
+    assert!(
+        live_blocker(&x, false).is_some(),
+        "a running non-selected timer blocks"
+    );
+}
