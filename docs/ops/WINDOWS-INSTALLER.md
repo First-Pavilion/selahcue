@@ -19,10 +19,11 @@ expiring-key field-test profile: credential-expiry proof, a dedicated pilot prof
 approved artifact-scanner policy remain tracked prerequisites (17tnw2bbhvz, 17tnw2bbhw1,
 17tnw2bbhwz). A skipped non-main run or a metadata file is not proof of a working installer.
 
-For the existing ordinary-release path, NDI is self-provisioned on the runner from public sources:
-committed headers + the public NDI runtime redistributable (`ndi.link/NDIRedistV6`) + an import
-library generated from the DLL. See `.github/workflows/windows-installer.yml` and
-`implementation/desktop/vendor/ndi/windows/README.md`.
+The installer ships **no NDI runtime** (17tnw2bmc7j). The output window is built
+`--features ndi` (grafton-ndi 3 needs no SDK at build time) and loads NDI's official runtime from
+`%ProgramFiles%\NDI\NDI 6 Runtime\v6\` only after `WinVerifyTrust` accepts NDI's signature.
+The workflow downloads nothing from NDI, and `scripts/check_windows_bundle.py` fails the build if
+any NDI runtime file is in the installer. See `implementation/desktop/vendor/ndi/README.md`.
 
 ## Windows-only private pilot publication
 
@@ -68,24 +69,29 @@ When those gates have evidence and a publication is authorized:
 2. It is unsigned, so Windows SmartScreen shows "Windows protected your PC" →
    **More info** → **Run anyway**.
 3. Launch **SelahCue Operator** — it automatically starts the audience output window and
-   connects. Enable NDI on the Screens page; "Start listening" downloads the STT model on first
+   connects. Enable NDI on the Screens page; the first time, press **Install NDI Runtime** there
+   (NDI's own installer opens, with NDI's licence and the administrator prompt), or install NDI's
+   runtime from https://ndi.video/tools/ on an offline machine; "Start listening" downloads the STT model on first
    use (needs internet once).
 
 ## What's inside
 
-`selahcue-operator.exe`, `selahcue-output.exe`, `Processing.NDI.Lib.x64.dll`, and the WebView2
-bootstrapper (installed automatically by NSIS). "NDI® is a registered trademark of Vizrt NDI AB."
+`selahcue-operator.exe`, `selahcue-output.exe`, and the WebView2 bootstrapper (installed
+automatically by NSIS). No NDI runtime: the user installs NDI's own. "NDI® is a registered
+trademark of Vizrt NDI AB."
 
 ## First-run verification (owner)
 
 This build path has Windows-only steps that cannot be tested from a Mac. On the first workflow run,
 confirm:
-1. The **Provision NDI** step prints "NDI provisioned at … (N exports)" and the
-   **Build output window (--features ndi)** step links successfully.
-2. After installing into a scratch VM/dir, `Processing.NDI.Lib.x64.dll` and `selahcue-output.exe`
-   are siblings in the install root (if the DLL landed in a nested `resources/` subdir, adjust the
-   `bundle.resources` mapping in `tauri.conf.json`).
-3. NDI broadcast actually appears on an NDI receiver on the LAN.
+1. The **Build output window (--features ndi)** step links successfully, and **Installer ships
+   no NDI runtime** passes.
+2. On a scratch VM without NDI, the Screens page shows "NDI Runtime not installed"; **Install NDI
+   Runtime** opens NDI's installer visibly. Record the signer organisation the log shows if the
+   check refuses it (the allowlist's `Vizrt NDI AB`/`NewTek, Inc.` entries are unconfirmed for the
+   DLL; the installer is signed `Vizrt AG`).
+3. After NDI's installer finishes, NDI broadcast appears on an NDI receiver on the LAN without
+   restarting SelahCue.
 4. The **Audience** and **Stage** windows open by themselves and the Screens page names a real
    monitor for each. If both rows read "No display assigned" and no output windows appeared, the
    operator could not start `selahcue-output.exe` — check it is a sibling of

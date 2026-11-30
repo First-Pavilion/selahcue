@@ -1,0 +1,216 @@
+//! NDI's official runtime, found where NDI's own installer puts it and trusted only after its
+//! code signature is verified as NDI's (17tnw2bmc7j).
+//!
+//! SelahCue no longer ships an NDI runtime in any installer. The owner's decision (2026-11-30,
+//! "option 3") is that the app uses NDI's **official** runtime, which the user installs on
+//! first use from the Screens page (or from [`DOWNLOAD_PAGE`] on an offline machine). This
+//! crate is the one place both processes agree on what "the official runtime" is:
+//!
+//! * the output host (`selahcue-desktop`, feature `ndi`) asks [`status`] for a verified path and
+//!   hands exactly that path to `grafton_ndi::Runtime::select`, so no search path is ever used
+//!   in a release build;
+//! * the operator asks [`status`] to tell the user whether the runtime is installed, and (feature
+//!   `install`) downloads, verifies and visibly launches NDI's own installer.
+//!
+//! # Where the official runtime lives (verified 2026-11-30)
+//!
+//! * **Windows:** `%ProgramFiles%\NDI\NDI 6 Runtime\v6\Processing.NDI.Lib.x64.dll`. The NDI 6
+//!   Runtime installer (`ndi.link/NDIRedistV6`, an Inno Setup machine-scope installer) writes it
+//!   there and sets `NDI_RUNTIME_DIR_V6`. The variable is used only as a hint, and only when it
+//!   names a directory under Program Files (see [`locate`]).
+//! * **macOS:** `/usr/local/lib/libndi.dylib`, installed by NDI's `libNDI_for_Mac.pkg`
+//!   (`ndi.link/NDIRedistV6Apple`, package id `com.newtek.libndi`). NDI's dynamic-loading
+//!   documentation names this directory because macOS has no global environment variables.
+//! * **Linux:** NDI publishes no runtime installer (the SDK header's redistributable URL is
+//!   empty), so there is no official, signature-checkable location: [`status`] reports
+//!   [`RuntimeStatus::Unsupported`] and NDI stays off in release builds.
+//!
+//! # Who signs it (verified 2026-11-30)
+//!
+//! * macOS dylib: `Developer ID Application: NewTek, Inc. (W8U66ET244)` (read with `codesign -dv`
+//!   from NDI's runtime 6.3.2.0 installed by `com.newtek.libndi`); the pkg is
+//!   `Developer ID Installer: NewTek, Inc. (W8U66ET244)`, notarized. [`MACOS_TEAM_ID`] pins it.
+//! * Windows installer: Authenticode `O=Vizrt AG` (DigiCert Trusted G4 Code Signing CA). The DLL
+//!   inside could not be read without unpacking the Inno Setup payload, so
+//!   [`WINDOWS_SIGNER_ORGANIZATIONS`] also admits the two NDI-family names PR #463 allowlisted.
+//!   See that constant for the evidence behind each name.
+
+pub mod download;
+pub mod launch;
+pub mod locate;
+pub mod verify;
+
+#[cfg(feature = "install")]
+pub mod install;
+
+use std::path::PathBuf;
+
+/// NDI's page for a person on an offline or locked-down machine to fetch the runtime by hand.
+pub const DOWNLOAD_PAGE: &str = "https://ndi.video/tools/";
+
+/// NDI's documented redistributable link for this OS, or `None` where NDI publishes none.
+/// Each redirects (HTTPS) to `downloads.ndi.tv`; the link always serves NDI's latest build, so
+/// nothing pins a hash — the signature check is the trust anchor.
+pub const fn installer_url() -> Option<&'static str> {
+    if cfg!(windows) {
+        Some("https://ndi.link/NDIRedistV6")
+    } else if cfg!(target_os = "macos") {
+        Some("https://ndi.link/NDIRedistV6Apple")
+    } else {
+        None
+    }
+}
+
+/// Apple Developer Team ID that signs NDI's official macOS runtime and its installer package.
+pub const MACOS_TEAM_ID: &str = "W8U66ET244";
+
+/// The code-signing identifier of NDI's macOS runtime dylib.
+pub const MACOS_DYLIB_IDENTIFIER: &str = "libndi";
+
+/// The designated requirement the macOS dylib must satisfy: an Apple-anchored Developer ID
+/// Application certificate (intermediate marker `1.2.840.113635.100.6.2.6`, leaf marker
+/// `1.2.840.113635.100.6.1.13`) issued to NDI's team, for code identified as `libndi`. The
+/// vendored dev SDK copy (re-signed by another team) fails it, which is intended.
+pub const MACOS_DYLIB_REQUIREMENT: &str = concat!(
+    "anchor apple generic and identifier \"libndi\"",
+    " and certificate 1[field.1.2.840.113635.100.6.2.6] exists",
+    " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists",
+    " and certificate leaf[subject.OU] = \"W8U66ET244\""
+);
+
+/// Authenticode signer organisations (`O=` of the leaf certificate) accepted for NDI's Windows
+/// runtime DLL and its installer, compared exactly.
+///
+/// * `Vizrt AG` — **verified**: the leaf of `NDI 6 Runtime.exe` served by `ndi.link/NDIRedistV6`
+///   on 2026-11-30 (`C=CH, L=Zürich, O=Vizrt AG, CN=Vizrt AG`, valid 2026-05-20..2027-05-26).
+/// * `Vizrt NDI AB`, `NewTek, Inc.` — NDI's other corporate names (copyright holder and the
+///   Apple Developer ID holder). Carried over from PR #463's allowlist because the DLL inside the
+///   installer was not readable here; neither is confirmed as a Windows signer.
+///
+/// WinVerifyTrust must also accept the chain, so a name alone, on a certificate no public CA
+/// issued, never passes.
+pub const WINDOWS_SIGNER_ORGANIZATIONS: &[&str] = &["Vizrt AG", "Vizrt NDI AB", "NewTek, Inc."];
+
+/// What [`status`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeStatus {
+    /// NDI's official runtime is at this absolute path and its signature verified as NDI's.
+    Ready(PathBuf),
+    /// No runtime at the official location (`expected` is where it was looked for).
+    NotInstalled { expected: PathBuf },
+    /// A file is at the official location but its signature is not NDI's (or is broken).
+    Untrusted { path: PathBuf, reason: String },
+    /// This OS has no official, verifiable NDI runtime install (Linux, other targets).
+    Unsupported,
+}
+
+impl RuntimeStatus {
+    /// One plain sentence for a log line or the UI.
+    pub fn describe(&self) -> String {
+        match self {
+            RuntimeStatus::Ready(path) => format!("NDI runtime verified at {}", path.display()),
+            RuntimeStatus::NotInstalled { expected } => {
+                format!(
+                    "NDI Runtime not installed (looked for {})",
+                    expected.display()
+                )
+            }
+            RuntimeStatus::Untrusted { path, reason } => format!(
+                "the NDI runtime at {} was refused: its signature is not NDI's ({reason})",
+                path.display()
+            ),
+            RuntimeStatus::Unsupported => {
+                "NDI publishes no runtime installer for this operating system".to_string()
+            }
+        }
+    }
+}
+
+/// Find NDI's official runtime for this OS and verify its signature. Never searches: the only
+/// candidate is [`locate::official_runtime_path`].
+pub fn status() -> RuntimeStatus {
+    let Some(path) = locate::official_runtime_path() else {
+        return RuntimeStatus::Unsupported;
+    };
+    classify(path, verify::verify_runtime)
+}
+
+/// The pure half of [`status`]: decide from a candidate path and a verifier. Split out so the
+/// three outcomes are tested on every OS with a fake verifier.
+pub fn classify(
+    path: PathBuf,
+    verifier: impl FnOnce(&std::path::Path) -> Result<(), verify::VerifyError>,
+) -> RuntimeStatus {
+    if !path.is_file() {
+        return RuntimeStatus::NotInstalled { expected: path };
+    }
+    match verifier(&path) {
+        Ok(()) => RuntimeStatus::Ready(path),
+        Err(e) => RuntimeStatus::Untrusted {
+            path,
+            reason: e.to_string(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn temp_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "selahcue-ndi-classify-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("libndi.dylib");
+        std::fs::File::create(&path)
+            .and_then(|mut f| f.write_all(b"not really a library"))
+            .expect("temp file");
+        path
+    }
+
+    #[test]
+    fn a_missing_file_is_not_installed_and_the_verifier_never_runs() {
+        let missing = std::env::temp_dir().join("selahcue-ndi-definitely-missing/libndi.dylib");
+        let status = classify(missing.clone(), |_| {
+            panic!("must not verify a missing file")
+        });
+        assert_eq!(status, RuntimeStatus::NotInstalled { expected: missing });
+    }
+
+    #[test]
+    fn a_present_file_is_ready_only_when_the_verifier_accepts_it() {
+        let path = temp_file("ready");
+        assert_eq!(
+            classify(path.clone(), |_| Ok(())),
+            RuntimeStatus::Ready(path.clone())
+        );
+        let refused = classify(path.clone(), |_| {
+            Err(verify::VerifyError::Rejected("wrong team".into()))
+        });
+        assert!(
+            matches!(&refused, RuntimeStatus::Untrusted { path: p, reason } if p == &path && reason.contains("wrong team")),
+            "{refused:?}"
+        );
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
+    #[test]
+    fn the_macos_requirement_pins_the_team_and_the_identifier() {
+        assert!(MACOS_DYLIB_REQUIREMENT.contains(&format!("\"{MACOS_TEAM_ID}\"")));
+        assert!(
+            MACOS_DYLIB_REQUIREMENT.contains(&format!("identifier \"{MACOS_DYLIB_IDENTIFIER}\""))
+        );
+        assert!(MACOS_DYLIB_REQUIREMENT.starts_with("anchor apple generic"));
+    }
+
+    #[test]
+    fn installer_links_are_https_on_the_ndi_link_redirector() {
+        if let Some(url) = installer_url() {
+            assert!(url.starts_with("https://ndi.link/"), "{url}");
+        }
+        assert!(DOWNLOAD_PAGE.starts_with("https://ndi.video/"));
+    }
+}

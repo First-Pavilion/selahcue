@@ -41,19 +41,22 @@ default = ["encryption"]
 encryption = ["selahcue-data/encryption", "dep:keyring", "dep:argon2", "dep:getrandom", "dep:zeroize"]
 # NDI OUTPUT delivery (Screens page): broadcast a composed audience feed as an NDI source via
 # grafton-ndi (Apache-2.0 AND MIT; NDI SDK 6). OFF by default — the default build has no NDI
-# code, so `make ci` stays native-free (mirrors selahcue-stt's whisper/capture gating). Since
-# grafton-ndi 3 nothing is linked even with the feature on: the runtime library is loaded when
-# the first sender starts (see video_sink.rs `bundled_runtime`). The NDI *setup* (name/enable,
-# persisted + surfaced) works in every build; only transmission needs this feature + an NDI
-# runtime the loader can find. Build to broadcast: `cargo build -p
-# selahcue-desktop --features ndi`.
+# sender code, so `make ci` stays native-free (mirrors selahcue-stt's whisper/capture gating).
+# Since grafton-ndi 3 nothing is linked even with the feature on: the runtime library is loaded
+# when the first sender starts. No installer bundles it (17tnw2bmc7j): a release build loads
+# only NDI's official, user-installed runtime from the location NDI's installer uses, after its
+# code signature verified as NDI's (selahcue-ndi-runtime; video_sink.rs `load_plan`); a debug
+# build may also use grafton-ndi's search, which is how `make run` finds the vendored dev SDK.
+# The NDI *setup* (name/enable, persisted + surfaced) works in every build. Build to broadcast:
+# `cargo build -p selahcue-desktop --features ndi`.
 #
 # LAUNCH_REACHABILITY: AUTO — auto-enabled by `make launch`'s `NDI ?= auto` whenever the SDK is
 # vendored (scripts/fetch_ndi_sdk.sh), quietly skipped otherwise. Not REQUIRED: no owner decision
 # has made this unconditional the way 86akcmzrd/86akd10dq did for the AI/STT features.
-# RELEASE: SAFE — broadcasts to the local network via a vendored SDK; reads no developer-only
-# credential. Ships in real release artefacts (the Windows installer bundles NDI per
-# `implementation/desktop/vendor/ndi/README.md`).
+# RELEASE: SAFE — broadcasts to the local network; reads no developer-only credential, and in a
+# release build loads only an NDI-signed runtime from NDI's own install location (the dev-only
+# search path is compiled out of release by `debug_assertions`, not by a feature). Ships in the
+# Windows and macOS release artefacts, which carry no NDI runtime of their own.
 ndi = ["dep:grafton-ndi"]
 
 [dependencies]
@@ -68,6 +71,9 @@ argon2 = { version = "0.6", optional = true }
 getrandom = { version = "0.4", optional = true }
 zeroize = { version = "1", optional = true }
 grafton-ndi = { version = "3", optional = true }
+# NDI's official runtime: where it is installed and whether its signature is NDI's (17tnw2bmc7j).
+# Default features only: no HTTP client in the output host (the `install` feature is the operator's).
+selahcue-ndi-runtime = { path = "../selahcue-ndi-runtime" }
 selahcue-core = { path = "../selahcue-core" }
 selahcue-data = { path = "../selahcue-data" }
 selahcue-engine = { path = "../selahcue-engine" }

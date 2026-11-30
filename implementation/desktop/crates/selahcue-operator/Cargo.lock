@@ -4300,6 +4300,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "selahcue-ndi-runtime"
+version = "0.1.0"
+dependencies = [
+ "core-foundation 0.10.1",
+ "security-framework 3.7.0",
+ "ureq",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "selahcue-operator"
 version = "0.1.0"
 dependencies = [
@@ -4320,6 +4330,7 @@ dependencies = [
  "selahcue-import",
  "selahcue-lan",
  "selahcue-licensing",
+ "selahcue-ndi-runtime",
  "selahcue-present",
  "selahcue-scripture",
  "selahcue-stt",

@@ -4,6 +4,27 @@ Durable record of material product/scope/architecture decisions, with traceabili
 
 ---
 
+## DEC-021 - NDI: use NDI's official runtime, installed by the user on first use; no installer bundles it
+
+- **Date:** 2026-11-30
+- **Stage:** Desktop packaging, ClickUp [17tnw2bmc7j](https://app.clickup.com/t/17tnw2bmc7j) (follows 17tnw2bm4c4 / PR #463)
+- **Decided by:** User (product owner), "option 3"
+- **Type:** Architecture / packaging / security
+- **Status:** DECIDED
+
+**Decision.**
+- No SelahCue installer (Windows, macOS, Linux) ships an NDI runtime.
+- A release build loads NDI only from the location NDI's official runtime installer uses, and only after the file's code signature verifies as NDI's (Windows: WinVerifyTrust plus a signer-organisation allowlist; macOS: a designated requirement pinning NDI's Team ID W8U66ET244). There is no search-path fallback in release builds.
+- The Screens page offers **Install NDI Runtime** when the runtime is missing. It runs only when the user presses it, verifies NDI's installer the same way, and opens it visibly (NDI's licence, the OS admin prompt). NDI then turns on without a restart. Offline machines get NDI's download page as text and a link.
+
+**Rejected.** Installing the runtime automatically during setup: church booth PCs are often offline or locked down, and silent elevation is a risk.
+
+**Why.** The security review of PR #463 left three open items: the Windows workflow could silently run NDI's installer on the build machine, the version floor was only 6.0.0.0, and the vendored macOS dylib was signed by a third party (Pewbeam Inc), not NDI.
+
+**Affected items.** ADR-0013 (amended), `implementation/desktop/vendor/ndi/README.md`, the Windows/macOS/Linux packaging checks, `crates/selahcue-ndi-runtime`.
+
+**Reversibility.** Reversible: re-adding the bundled resource and its checks restores the old model.
+
 ## DEC-020 - Public beta licensing is a time-boxed BETA OrgPlanGrant; FREE stays the fallback; after the beta only the oldest device keeps working
 
 - **Date:** 2026-11-20

@@ -2172,7 +2172,10 @@ EXPECTED_MIN_CHECKS = 3183
 # reason as its description, Add does nothing, 8 of 8, 7 re-enables) and no live-control command;
 # review round 1 (+7): the readout per behaviour (countdown before zero, message, hold 0:00, count
 # over -M:SS) and the remove confirm naming its successor (idle preferred, a running one warned).
-EXPECTED_MIN_CHECKS = 3227
+# 17tnw2bmc7j: +13 — NDI OUTPUT's "NDI Runtime not installed" state, the user-started
+# Install NDI Runtime button (single-flight, success and refusal), the offline link + selectable
+# address, and the no-restart pickup once NDI's runtime is installed.
+EXPECTED_MIN_CHECKS = 3240
 
 
 def find_chrome():
@@ -3372,6 +3375,12 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
       });
       return Promise.resolve(JSON.parse(JSON.stringify(V)));
     }
+    // 17tnw2bmc7j: NDI's official runtime status (default READY, so every older NDI check keeps
+    // its meaning) and the user-started install, held PENDING until a test settles it.
+    if (cmd === "ndi_runtime_status") return Promise.resolve(JSON.parse(JSON.stringify(window.__ndiRuntimeFixture ||
+      {state:"ready", detail:"NDI Runtime installed", download_page:"https://ndi.video/tools/", can_install:false, installing:false})));
+    if (cmd === "install_ndi_runtime") return new Promise(function(res, rej){ window.__ndiInstallCtl = {resolve:res, reject:rej}; });
+    if (cmd === "open_ndi_download_page") return Promise.resolve(null);
     if (cmd === "set_custom_theme") return Promise.resolve({});
     if (cmd === "save_theme") return Promise.resolve({saved_themes:[{name:args.name, theme_json:args.themeJson}]});
     if (cmd === "operator_state" || cmd === "state") return Promise.resolve({});
@@ -7030,6 +7039,89 @@ DRIVER = r"""
       savedNdiState.ndi_enabled = savedNdiEnabledBefore;
       savedNdiState.ndi_name = savedNdiNameBefore;
       V.ndi_available = savedNdiAvailableBefore;
+
+      // === 17tnw2bmc7j: no installer bundles NDI. With NDI's official runtime absent, NDI OUTPUT
+      // says "NDI Runtime not installed", offers Install NDI Runtime (user-started, never on its
+      // own), shows NDI's download page as selectable text + a link, and picks the runtime up
+      // after install without a restart. ===
+      var rtMain = V.screens.find(function(s){ return s.screen === "main"; });
+      var rtSaved = JSON.parse(JSON.stringify(rtMain.config));
+      rtMain.config = Object.assign({}, rtMain.config, {ndi_enabled: true, ndi_name: "Runtime Feed"});
+      var rtNotInstalled = {state:"not_installed", detail:"NDI Runtime not installed", download_page:"https://ndi.video/tools/", can_install:true, installing:false};
+      var rtReady = {state:"ready", detail:"NDI Runtime installed", download_page:"https://ndi.video/tools/", can_install:false, installing:false};
+      var rtInspector = function(){ return document.getElementById("screens-inspector"); };
+      var rtBox = function(){ var i = rtInspector(); return i && i.querySelector(".scr-ndi-runtime"); };
+      var rtInstallCalls = function(){ return window.__calls.filter(function(c){ return c.cmd === "install_ndi_runtime"; }).length; };
+      var rtRecheck = function(){
+        document.querySelector('.nav-item[data-surface="console"]').click();
+        document.querySelector('.nav-item[data-surface="screens"]').click();
+      };
+      window.__ndiRuntimeFixture = rtNotInstalled;
+      rtRecheck();
+      await waitFor(function(){ return !!rtBox(); });
+      var rtTitle = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title");
+      ok(!!rtTitle && rtTitle.textContent === "NDI Runtime not installed" && rtTitle.getAttribute("role") === "status",
+         "17tnw2bmc7j: a missing NDI runtime renders the announced line \"NDI Runtime not installed\"");
+      var rtBtn = rtBox() && rtBox().querySelector("button.scr-ndi-install");
+      ok(!!rtBtn && rtBtn.textContent === "Install NDI Runtime" && !rtBtn.disabled,
+         "17tnw2bmc7j: an enabled Install NDI Runtime button is offered");
+      ok(rtInstallCalls() === 0, "17tnw2bmc7j: nothing installs on its own — no install call before the button is pressed");
+      var rtUrl = rtBox() && rtBox().querySelector(".scr-ndi-url");
+      var rtUrlSelect = rtUrl ? (getComputedStyle(rtUrl).userSelect || getComputedStyle(rtUrl).webkitUserSelect) : "none";
+      ok(!!rtUrl && rtUrl.textContent === "https://ndi.video/tools/" && rtUrlSelect !== "none",
+         "17tnw2bmc7j: NDI's download page is shown as selectable text for offline machines");
+      var rtLink = rtBox() && rtBox().querySelector("a.scr-ndi-link");
+      ok(!!rtLink && rtLink.getAttribute("href") === "https://ndi.video/tools/" && /download page/.test(rtLink.textContent),
+         "17tnw2bmc7j: and as a link to it");
+      rtLink.click();
+      await waitFor(function(){ return window.__calls.some(function(c){ return c.cmd === "open_ndi_download_page"; }); });
+      ok(window.__calls.some(function(c){ return c.cmd === "open_ndi_download_page" && (!c.args || Object.keys(c.args).length === 0); }),
+         "17tnw2bmc7j: the link asks the shell to open NDI's page and passes no URL from the webview");
+      var rtSignal = rtInspector().querySelector(".scr-signal");
+      ok(/nothing is on the network until the NDI Runtime is installed/.test(rtSignal.textContent) && !/Broadcasting NDI/.test(rtSignal.textContent),
+         "17tnw2bmc7j: a saved-on broadcast without the runtime never claims to be broadcasting");
+      rtBtn.click();
+      await waitFor(function(){ var b = rtBox() && rtBox().querySelector("button.scr-ndi-install"); return b && b.disabled; });
+      var rtBusy = rtBox().querySelector("button.scr-ndi-install");
+      ok(rtBusy.disabled && rtBusy.textContent === "Downloading NDI Runtime…" && rtBusy.getAttribute("aria-busy") === "true" && rtInstallCalls() === 1,
+         "17tnw2bmc7j: pressing Install starts exactly one install and shows it is downloading");
+      rtBusy.click();
+      ok(rtInstallCalls() === 1, "17tnw2bmc7j: a second press while downloading starts no second install");
+      // NDI's installer finishes before the host's next check: the runtime is found without a restart.
+      window.__ndiRuntimeFixture = rtReady;
+      window.__ndiInstallCtl.resolve("NDI's installer is open. Follow its steps (licence, then your administrator password); NDI turns on here when it finishes.");
+      await waitFor(function(){ return !rtBox(); });
+      ok(!rtBox() && /Broadcasting NDI · Runtime Feed/.test(rtInspector().querySelector(".scr-signal").textContent),
+         "17tnw2bmc7j: once NDI's runtime is installed the section re-checks and broadcasting resumes, no restart");
+      // Failure path: an untrusted download is reported and the button comes back.
+      window.__ndiRuntimeFixture = rtNotInstalled;
+      rtRecheck();
+      await waitFor(function(){ var b = rtBox() && rtBox().querySelector("button.scr-ndi-install"); return b && !b.disabled; });
+      rtBox().querySelector("button.scr-ndi-install").click();
+      await waitFor(function(){ return !!window.__ndiInstallCtl && rtInstallCalls() === 2; });
+      window.__ndiInstallCtl.reject("the downloaded installer is not signed by NDI, so it was deleted and not opened");
+      await waitFor(function(){ var m = rtBox() && rtBox().querySelector(".scr-ndi-install-msg"); return m && /not signed by NDI/.test(m.textContent); });
+      var rtErr = rtBox() && rtBox().querySelector(".scr-ndi-install-msg");
+      ok(!!rtErr && rtErr.classList.contains("scr-signal-warn") && rtErr.getAttribute("role") === "status" &&
+         !rtBox().querySelector("button.scr-ndi-install").disabled,
+         "17tnw2bmc7j: a refused download is announced as a warning and the button is usable again");
+      // An untrusted install names the refusal; an OS with no NDI installer offers only the link.
+      window.__ndiRuntimeFixture = {state:"untrusted", detail:"The installed NDI Runtime was refused: its signature is not NDI's (wrong team). Reinstall it from NDI.", download_page:"https://ndi.video/tools/", can_install:true, installing:false};
+      rtRecheck();
+      await waitFor(function(){ var t = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title"); return t && /refused/.test(t.textContent); });
+      ok(/signature is not NDI's/.test(rtBox().querySelector(".scr-ndi-runtime-title").textContent),
+         "17tnw2bmc7j: a runtime with a bad signature says it was refused, not that it is missing");
+      window.__ndiRuntimeFixture = {state:"unsupported", detail:"NDI publishes no runtime installer for this operating system", download_page:"https://ndi.video/tools/", can_install:false, installing:false};
+      rtRecheck();
+      await waitFor(function(){ var t = rtBox() && rtBox().querySelector(".scr-ndi-runtime-title"); return t && /no runtime installer/.test(t.textContent); });
+      ok(!!rtBox() && !rtBox().querySelector("button.scr-ndi-install") && !!rtBox().querySelector("a.scr-ndi-link"),
+         "17tnw2bmc7j: where NDI publishes no installer there is no Install button, only NDI's page");
+      // Restore the default (ready) runtime and main's saved NDI config for every later check.
+      window.__ndiRuntimeFixture = undefined;
+      window.__ndiInstallCtl = null;
+      rtMain.config = rtSaved;
+      rtRecheck();
+      await waitFor(function(){ return !rtBox(); });
 
       // Restore: the set_ndi_output mock above (CON-156/157/158) is a REAL mutation, unlike the
       // rest of this file's earlier no-op stub for it, so "stream" and "main" are genuinely left
@@ -19461,7 +19553,12 @@ try:
          # it to ~73 s: 90 s leaves the same ~17 s. Keep the budget TIGHT — unused budget is not free:
          # Chrome fast-forwards the remainder too, and a 150 s budget made the same run take ~38 s of wall
          # clock instead of ~20 s.
-         "--virtual-time-budget=90000"],
+         # Raised again to 105000 for 17tnw2bmc7j (NDI Runtime install flow). Measured by reading
+         # performance.now() at the end: origin/main already ended at 89.5 s of the 90 s budget
+         # (~0.5 s headroom, so any addition overflowed into "NO RESULTS BLOCK"), and the new NDI
+         # block takes the run to ~90.5 s. 105 s restores ~14.5 s of headroom, below the earlier
+         # ~17 s, to keep the budget tight.
+         "--virtual-time-budget=105000"],
         timeout=_CHROME_TIMEOUT_S)
 except OSError as error:
     # Includes executable-image/interpreter errors that isfile/X_OK cannot detect, and local

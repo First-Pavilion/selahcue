@@ -660,6 +660,57 @@
       let outputsPending = null; // deferred view while a picker has focus
       let selectedScreen = null; // the output shown in the inspector (defaults to the first)
       let lastOutputsView = null; // stashed so a card-select can re-render the inspector alone
+      // 17tnw2bmc7j: NDI's official runtime is installed by the user, never bundled. The operator
+      // checks the same official location + NDI signature the output host loads from
+      // (`ndi_runtime_status`; both processes run on this machine). `null` until the first
+      // answer, which renders as "checking", never as "not installed". The install itself runs
+      // only from the button, and opens NDI's own installer visibly.
+      let ndiRuntime = null;
+      let ndiRuntimeAt = 0;
+      let ndiRuntimeInFlight = false;
+      const ndiInstall = { busy: false, message: "", variant: "neutral" };
+      // Poll while the Screens page is open: every 3 s until the runtime is ready (so a finished
+      // NDI install turns broadcasting on without a restart), then every 60 s. One request at a
+      // time; the reply is a few fields, so nothing here grows.
+      function maybeRefreshNdiRuntime(force) {
+        const page = document.getElementById("surface-screens");
+        if (!force && !(page && page.classList.contains("active"))) return;
+        const every = ndiRuntime && ndiRuntime.state === "ready" ? 60000 : 3000;
+        if (ndiRuntimeInFlight || (!force && Date.now() - ndiRuntimeAt < every)) return;
+        ndiRuntimeInFlight = true;
+        Promise.resolve()
+          .then(() => invoke("ndi_runtime_status"))
+          .then((r) => {
+            const was = JSON.stringify(ndiRuntime);
+            ndiRuntime = r || null;
+            if (ndiRuntime && ndiRuntime.state === "ready" && ndiInstall.message && !ndiInstall.busy) {
+              ndiInstall.message = ""; // the runtime arrived: the install hint has done its job
+            }
+            if (JSON.stringify(ndiRuntime) !== was && lastOutputsView) renderOutputs(lastOutputsView);
+          })
+          .catch(() => { /* an older shell without the command: leave the section as it was */ })
+          .finally(() => { ndiRuntimeInFlight = false; ndiRuntimeAt = Date.now(); });
+      }
+      function startNdiInstall() {
+        if (ndiInstall.busy) return;
+        ndiInstall.busy = true;
+        ndiInstall.variant = "neutral";
+        ndiInstall.message = "Downloading NDI Runtime from NDI and checking its signature…";
+        if (lastOutputsView) renderOutputs(lastOutputsView);
+        Promise.resolve()
+          .then(() => invoke("install_ndi_runtime"))
+          .then((msg) => { ndiInstall.variant = "ok"; ndiInstall.message = String(msg || ""); })
+          .catch((e) => {
+            ndiInstall.variant = "warn";
+            ndiInstall.message = "⚠ " + String((e && e.message) || e || "The install did not start");
+          })
+          .finally(() => {
+            ndiInstall.busy = false;
+            ndiRuntimeAt = 0; // re-check now, then every 3 s until NDI's installer finishes
+            if (lastOutputsView) renderOutputs(lastOutputsView);
+            maybeRefreshNdiRuntime(true);
+          });
+      }
       // CON-089 (Design 2.0 global chord `F`): the output whose live preview canvas is currently
       // shown fullscreen INSIDE the console, or null. This is an operator-local inspection view of
       // data already rendered by scheduleScreenPreviews — it fabricates no new capability and is
@@ -729,6 +780,58 @@
         };
       }
 
+      // NDI OUTPUT → "NDI Runtime not installed" (17tnw2bmc7j): the state, the Install NDI Runtime
+      // button (only where NDI publishes an installer), the install progress, and NDI's download
+      // page as selectable text plus a link for offline or locked-down machines.
+      function ndiRuntimeBlock(rt) {
+        const box = document.createElement("div"); box.className = "scr-ndi-runtime";
+        const head = document.createElement("div"); head.className = "scr-ndi-runtime-title";
+        head.setAttribute("role", "status");
+        head.textContent = rt.state === "not_installed" ? "NDI Runtime not installed" : rt.detail;
+        box.appendChild(head);
+        const why = document.createElement("p"); why.className = "scr-ndi-runtime-note";
+        why.textContent = rt.can_install
+          ? "SelahCue uses NDI's own runtime to broadcast. Install it once: NDI's installer opens, shows NDI's licence and asks for your administrator password."
+          : "SelahCue uses NDI's own runtime to broadcast. Install it from NDI, then come back to this page.";
+        box.appendChild(why);
+        if (rt.can_install) {
+          const btn = document.createElement("button");
+          btn.type = "button"; btn.className = "scr-ndi-install";
+          btn.textContent = ndiInstall.busy ? "Downloading NDI Runtime…" : "Install NDI Runtime";
+          btn.disabled = ndiInstall.busy;
+          btn.setAttribute("aria-busy", ndiInstall.busy ? "true" : "false");
+          btn.onclick = () => startNdiInstall();
+          box.appendChild(btn);
+        }
+        if (ndiInstall.message) {
+          const msg = document.createElement("div");
+          msg.className = "scr-signal scr-signal-" + ndiInstall.variant + " scr-ndi-install-msg";
+          msg.setAttribute("role", "status");
+          msg.textContent = ndiInstall.message;
+          box.appendChild(msg);
+        }
+        const off = document.createElement("p"); off.className = "scr-ndi-runtime-note";
+        off.textContent = "No internet on this computer? Download the NDI Runtime on another one from:";
+        box.appendChild(off);
+        const linkRow = document.createElement("div"); linkRow.className = "scr-ndi-link-row";
+        const url = document.createElement("span"); url.className = "scr-ndi-url";
+        url.textContent = rt.download_page;
+        const open = document.createElement("a");
+        open.className = "scr-ndi-link"; open.href = rt.download_page;
+        open.textContent = "Open NDI's download page";
+        open.onclick = (e) => {
+          e.preventDefault();
+          Promise.resolve().then(() => invoke("open_ndi_download_page")).catch((err) => {
+            ndiInstall.variant = "warn";
+            ndiInstall.message = "⚠ " + String((err && err.message) || err || "Could not open the browser") + ". Copy the address above instead.";
+            if (lastOutputsView) renderOutputs(lastOutputsView);
+          });
+        };
+        linkRow.appendChild(url); linkRow.appendChild(open);
+        box.appendChild(linkRow);
+        return box;
+      }
+
       function renderOutputs(view) {
         const outs = view.outputs || [];
         const displays = view.displays || [];
@@ -764,7 +867,9 @@
         // CON-158: ndi_available is part of the key too — otherwise a host-reported change to
         // it (unavailable <-> unknown/available) would never rebuild the inspector, since it is
         // the only tracked-view field none of the others above would change alongside it.
-        const key = JSON.stringify([outs, displays, themes, activeTheme, view.screen_themes || [], view.saved_themes || [], registry, selectedScreen, view.ndi_available]);
+        // 17tnw2bmc7j: the runtime check and the install progress rebuild the inspector too.
+        maybeRefreshNdiRuntime(false);
+        const key = JSON.stringify([outs, displays, themes, activeTheme, view.screen_themes || [], view.saved_themes || [], registry, selectedScreen, view.ndi_available, ndiRuntime, ndiInstall]);
         if (key === outputsKey) return; // pickers are interactive: rebuild only on change
         const list = document.getElementById("screens-list");
         // Physical output (display assignment + format + telemetry) is keyed by role.
@@ -1486,16 +1591,22 @@
             (on) => commitNdi(on),
             ndiUnavailable
           ));
+          // 17tnw2bmc7j: NDI's official runtime is the user's to install. `ndiRuntime` is null until
+          // the first check answers (rendered as checking, never as missing).
+          const runtimeMissing = !ndiUnavailable && !!ndiRuntime && ndiRuntime.state !== "ready";
           // Honest status: runtime unavailable, broadcasting (with the source name), or off.
           if (ndiUnavailable) {
             setSignal("warn", "⚠ NDI runtime unavailable — build with the ndi feature to broadcast" +
               (cfg.ndi_enabled ? ". Broadcast is saved as on; it is not broadcasting now." : ""));
+          } else if (runtimeMissing && cfg.ndi_enabled) {
+            setSignal("warn", "⚠ Broadcast is saved as on, but nothing is on the network until the NDI Runtime is installed");
           } else if (cfg.ndi_enabled && cfg.ndi_name) {
             setSignal("ok", "● Broadcasting NDI · " + cfg.ndi_name);
           } else {
             setSignal("neutral", "NDI off — set a source name and enable to broadcast on the network");
           }
           ndi.appendChild(st);
+          if (runtimeMissing) ndi.appendChild(ndiRuntimeBlock(ndiRuntime));
           insp.appendChild(ndi); insp.appendChild(divider());
         }
 
@@ -1590,6 +1701,8 @@
         // CON-089: navigating away from Screens & Outputs always leaves a clean fullscreen-preview
         // state — never a stuck overlay a later, unrelated "screens" visit would silently resume.
         if (name !== "screens") exitOutputFullscreen();
+        // 17tnw2bmc7j: opening Screens re-checks NDI's runtime now, not on the next poll tick.
+        if (name === "screens") maybeRefreshNdiRuntime(true);
         APP_SURFACES.forEach((s) => {
           const el = document.getElementById("surface-" + s);
           if (el) el.classList.toggle("active", s === name);

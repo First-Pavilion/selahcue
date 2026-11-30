@@ -166,92 +166,61 @@ class MacOSPackagingTests(unittest.TestCase):
         self.assertEqual(destination.read_bytes(), b"other disk image")
         self.assertEqual(set(self.scratch.iterdir()), {source, destination})
 
-    def app_bundle(self, *, runtime=b"ndi runtime", sidecar=True):
+    def app_bundle(self, *, sidecar=True, extra=()):
         app = self.scratch / "SelahCue Operator.app"
-        frameworks = app / "Contents/Frameworks"
-        frameworks.mkdir(parents=True)
+        (app / "Contents/Frameworks").mkdir(parents=True)
         (app / "Contents/MacOS").mkdir()
-        if runtime is not None:
-            (frameworks / "libndi.dylib").write_bytes(runtime)
+        (app / "Contents/Resources").mkdir()
         if sidecar:
             (app / "Contents/MacOS/selahcue-output").write_bytes(b"sidecar")
-        vendored = self.scratch / "vendored-libndi.dylib"
-        vendored.write_bytes(b"ndi runtime")
-        return app, vendored
+        for relative in extra:
+            path = app / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"ndi runtime")
+        return app
 
-    @staticmethod
-    def bytes_equal(first, second):
-        return first.read_bytes() == second.read_bytes()
-
-    @staticmethod
-    def otool(rpath_by_arch):
-        def read(_binary, arch):
-            path = rpath_by_arch.get(arch)
-            body = (f"Load command 20\n          cmd LC_RPATH\n      cmdsize 48\n"
-                    f"         path {path} (offset 12)\n") if path else ""
-            return f"Load command 19\n      cmd LC_LOAD_DYLIB\n         name /usr/lib/libSystem.B.dylib (offset 24)\n{body}"
-        return read
-
-    def test_app_bundle_with_runtime_and_rpath_on_every_slice_passes(self):
-        app, vendored = self.app_bundle()
-        good = self.otool({"arm64": build.FRAMEWORKS_RPATH, "x86_64": build.FRAMEWORKS_RPATH})
+    def test_app_bundle_without_ndi_and_with_a_universal_sidecar_passes(self):
+        app = self.app_bundle(extra=("Contents/Resources/licenses/ndi-attribution.txt",
+                                     "Contents/Frameworks/libbinding.dylib"))
         with patch("build_macos_installer.architectures", return_value={"arm64", "x86_64"}):
-            build.check_app_bundle(app, vendored, read_load_commands=good, compare=self.bytes_equal)
+            build.check_app_bundle(app)
 
     def test_app_bundle_failures_each_bite(self):
-        good = {"arm64": build.FRAMEWORKS_RPATH, "x86_64": build.FRAMEWORKS_RPATH}
         cases = [
-            ({"runtime": None}, good, {"arm64", "x86_64"}, "does not ship Contents/Frameworks"),
-            ({"runtime": b"other runtime"}, good, {"arm64", "x86_64"}, "differs from the vendored"),
-            ({"sidecar": False}, good, {"arm64", "x86_64"}, "selahcue-output sidecar"),
-            ({}, good, {"arm64"}, "universal"),
-            ({}, {"arm64": build.FRAMEWORKS_RPATH}, {"arm64", "x86_64"}, "x86_64 sidecar slice lacks"),
-            ({}, {"arm64": "@loader_path", "x86_64": build.FRAMEWORKS_RPATH}, {"arm64", "x86_64"}, "arm64"),
+            ({"extra": ("Contents/Frameworks/libndi.dylib",)}, {"arm64", "x86_64"}, "ships an NDI runtime"),
+            ({"extra": ("Contents/Resources/libndi_advanced.dylib",)}, {"arm64", "x86_64"}, "ships an NDI runtime"),
+            ({"extra": ("Contents/MacOS/LIBNDI.DYLIB",)}, {"arm64", "x86_64"}, "ships an NDI runtime"),
+            ({"extra": ("Contents/Resources/Processing.NDI.Lib.x64.dll",)}, {"arm64", "x86_64"}, "ships an NDI runtime"),
+            ({"sidecar": False}, {"arm64", "x86_64"}, "selahcue-output sidecar"),
+            ({}, {"arm64"}, "universal"),
         ]
-        for index, (bundle, rpath_by_arch, slices, message) in enumerate(cases):
-            with self.subTest(message=message):
+        for index, (bundle, slices, message) in enumerate(cases):
+            with self.subTest(message=message, bundle=bundle):
                 sub = self.scratch / f"case-{index}"
                 sub.mkdir()
                 with patch.object(self, "scratch", sub):
-                    app, vendored = self.app_bundle(**bundle)
+                    app = self.app_bundle(**bundle)
                 with patch("build_macos_installer.architectures", return_value=slices):
                     with self.assertRaisesRegex(build.PackagingError, message):
-                        build.check_app_bundle(app, vendored, read_load_commands=self.otool(rpath_by_arch),
-                                               compare=self.bytes_equal)
+                        build.check_app_bundle(app)
 
-    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("cc"), "needs macOS otool and cc")
-    def test_rpath_parser_reads_real_otool_output(self):
-        # Positive and negative control on a real Mach-O: one linked with the Frameworks
-        # rpath, one without, read by the real /usr/bin/otool.
-        source = self.scratch / "main.c"
-        source.write_text("int main(void) { return 0; }\n")
-        with_rpath, without = self.scratch / "with", self.scratch / "without"
-        subprocess.run(["cc", str(source), "-o", str(with_rpath), f"-Wl,-rpath,{build.FRAMEWORKS_RPATH}"], check=True)
-        subprocess.run(["cc", str(source), "-o", str(without)], check=True)
-        self.assertIn(build.FRAMEWORKS_RPATH, build.rpaths(build.load_commands(with_rpath, build.architectures(with_rpath).pop())))
-        self.assertEqual(build.rpaths(build.load_commands(without, build.architectures(without).pop())), [])
+    def test_a_symlinked_ndi_runtime_is_refused_too(self):
+        app = self.app_bundle()
+        (app / "Contents/Frameworks/libndi.dylib").symlink_to("/usr/local/lib/libndi.dylib")
+        with patch("build_macos_installer.architectures", return_value={"arm64", "x86_64"}):
+            with self.assertRaisesRegex(build.PackagingError, "ships an NDI runtime"):
+                build.check_app_bundle(app)
 
-    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("cc"), "needs macOS codesign and cc")
-    def test_bundled_runtime_compare_ignores_re_signing_but_not_code_changes(self):
-        # Tauri re-signs bundled frameworks, so the real comparison must accept a re-signed
-        # copy (positive control) and still refuse one whose code changed (negative control).
-        source = self.scratch / "lib.c"
-        source.write_text("int ndi_probe(void) { return 42; }\n")
-        original = self.scratch / "libndi.dylib"
-        subprocess.run(["cc", "-dynamiclib", str(source), "-o", str(original)], check=True)
-        # Like the vendored runtime: a full codesign signature (NDI's), not the linker's.
-        subprocess.run(["/usr/bin/codesign", "--force", "-s", "-", "-i", "libndi", str(original)],
-                       check=True, capture_output=True)
-        resigned = self.scratch / "resigned.dylib"
-        shutil.copyfile(original, resigned)
-        subprocess.run(["/usr/bin/codesign", "--force", "-s", "-", "-i", "other.identifier", str(resigned)],
-                       check=True, capture_output=True)
-        self.assertNotEqual(original.read_bytes(), resigned.read_bytes())
-        self.assertTrue(build.same_code(original, resigned))
-        source.write_text("int ndi_probe(void) { return 43; }\n")
-        changed = self.scratch / "changed.dylib"
-        subprocess.run(["cc", "-dynamiclib", str(source), "-o", str(changed)], check=True)
-        self.assertFalse(build.same_code(original, changed))
+    def test_the_tauri_config_bundles_no_ndi_framework(self):
+        root = Path(__file__).resolve().parents[1]
+        operator = root / "implementation/desktop/crates/selahcue-operator"
+        mac = json.loads((operator / "tauri.macos.conf.json").read_text())
+        frameworks = mac.get("bundle", {}).get("macOS", {}).get("frameworks", [])
+        self.assertFalse([f for f in frameworks if "ndi" in f.lower()], frameworks)
+        base = json.loads((operator / "tauri.conf.json").read_text())
+        resources = base.get("bundle", {}).get("resources", {})
+        names = list(resources) + list(resources.values()) if isinstance(resources, dict) else list(resources)
+        self.assertFalse([n for n in names if build.NDI_RUNTIME_NAMES.match(Path(n).name)], names)
 
     def test_old_dmg_cannot_be_mistaken_for_the_current_build(self):
         package = self.scratch / "old.dmg"

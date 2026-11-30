@@ -1,0 +1,38 @@
+[package]
+name = "selahcue-ndi-runtime"
+publish.workspace = true
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Finds NDI's official, user-installed runtime, verifies its code signature is NDI's before anything loads it, and (feature `install`) downloads and visibly launches NDI's own runtime installer on the user's request (17tnw2bmc7j)."
+
+[features]
+default = []
+# Download NDI's official runtime installer (ureq + rustls), verify its signature and launch it
+# visibly. Only the operator enables this: the output host (selahcue-desktop) uses the default
+# build, so its render process links no HTTP client or TLS stack (scripts/import_guards.sh).
+install = ["dep:ureq"]
+
+[dependencies]
+ureq = { version = "3", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+core-foundation = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true
