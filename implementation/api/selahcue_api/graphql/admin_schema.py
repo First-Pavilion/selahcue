@@ -14,7 +14,7 @@ from selahcue_api.apps.accounts.services import (
     create_customer,
     search_customers,
 )
-from selahcue_api.apps.devices.limits import effective_device_limit
+from selahcue_api.apps.devices.limits import device_limits_for_org_keys
 from selahcue_api.apps.license_keys.models import AppLicenseKey
 from selahcue_api.apps.license_keys.services import (
     GenerateLicenseKeyData,
@@ -152,9 +152,10 @@ class AdminCustomer:
     def license_keys(self, info: strawberry.Info) -> AdminLicenseKeyConnection:
         require_staff_permission(actor_from_info(info), StaffPermission.VIEW_CUSTOMERS)
         keys = list(self._model.license_keys.order_by("-created_at", "-id")[:50])
+        limits = device_limits_for_org_keys(self._model.pk, keys, timezone.now())
         return AdminLicenseKeyConnection(
             total_count=self._model.license_keys.count(),
-            nodes=[license_key_to_type(key) for key in keys],
+            nodes=[license_key_to_type(key, limits[key.pk]) for key in keys],
         )
 
     _model: strawberry.Private[CustomerOrg]
@@ -211,7 +212,17 @@ def customer_to_type(customer: CustomerOrg) -> AdminCustomer:
     )
 
 
-def license_key_to_summary(license_key: AppLicenseKey) -> AdminLicenseKeySummary:
+def _displayed_device_limit(license_key: AppLicenseKey) -> int:
+    return device_limits_for_org_keys(
+        license_key.customer_id, [license_key], timezone.now(),
+    )[license_key.pk]
+
+
+def license_key_to_summary(
+    license_key: AppLicenseKey, device_limit: int | None = None,
+) -> AdminLicenseKeySummary:
+    if device_limit is None:
+        device_limit = _displayed_device_limit(license_key)
     return AdminLicenseKeySummary(
         id=strawberry.ID(str(license_key.id)),
         key_type=license_key.key_type,
@@ -223,11 +234,15 @@ def license_key_to_summary(license_key: AppLicenseKey) -> AdminLicenseKeySummary
         feature_scope=license_key.feature_scope,
         starts_at=license_key.starts_at.isoformat(),
         expires_at=license_key.expires_at.isoformat(),
-        device_limit=effective_device_limit(license_key, timezone.now()),
+        device_limit=device_limit,
     )
 
 
-def license_key_to_type(license_key: AppLicenseKey) -> AdminLicenseKey:
+def license_key_to_type(
+    license_key: AppLicenseKey, device_limit: int | None = None,
+) -> AdminLicenseKey:
+    if device_limit is None:
+        device_limit = _displayed_device_limit(license_key)
     return AdminLicenseKey(
         id=strawberry.ID(str(license_key.id)),
         key_type=license_key.key_type,
@@ -239,7 +254,7 @@ def license_key_to_type(license_key: AppLicenseKey) -> AdminLicenseKey:
         feature_scope=license_key.feature_scope,
         starts_at=license_key.starts_at.isoformat(),
         expires_at=license_key.expires_at.isoformat(),
-        device_limit=effective_device_limit(license_key, timezone.now()),
+        device_limit=device_limit,
         _model=license_key,
     )
 

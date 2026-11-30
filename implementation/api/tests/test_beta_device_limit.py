@@ -469,3 +469,36 @@ def test_admin_shows_the_effective_limit_not_the_keys_own(client, clock):
     assert shown() == [10]
     clock["now"] = END  # beta over: back to the key's own number
     assert shown() == [1]
+
+
+@override_settings(**BETA_ON, SELAHCUE_TRUST_ACTOR_HEADERS=True)
+def test_admin_shows_the_effective_limit_only_on_the_eligible_key(client, clock):
+    from test_admin_license_key_slice import post_admin_graphql
+
+    org, email = self_service_org()
+    assert activate(client, login(client, email), 1).status_code == 200
+    eligible = licence_of(org)
+    old = AppLicenseKey.objects.create(
+        customer=org, key_type=eligible.key_type, status="EXPIRED", key_prefix="SC-OLD-0000",
+        key_suffix="ZZZZ", secret_hash="x", secret_fingerprint="old-expired-fp",
+        feature_scope=eligible.feature_scope, territory=eligible.territory,
+        starts_at=DURING - timedelta(days=400), expires_at=DURING - timedelta(days=35),
+        device_limit=1, timezone=eligible.timezone,
+        masked_key="SC-OLD...ZZZZ", generated_by_actor_id="test", generated_reason="old key fixture",
+        idempotency_key="old-expired-key",
+    )
+    query = """
+        query ($search: String!) {
+          adminCustomers(search: $search, first: 5) {
+            nodes { licenseKeys { nodes { id deviceLimit } } }
+          }
+        }
+    """
+    reply = post_admin_graphql(client, query, {"search": "Grace"}, permissions="view_customers")
+    body = reply.json()
+    assert "errors" not in body, body
+    shown = {
+        node["id"]: node["deviceLimit"]
+        for node in body["data"]["adminCustomers"]["nodes"][0]["licenseKeys"]["nodes"]
+    }
+    assert shown == {str(eligible.pk): 10, str(old.pk): 1}

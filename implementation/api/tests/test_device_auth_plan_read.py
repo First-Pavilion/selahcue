@@ -124,6 +124,17 @@ def build_world(scenario):
         AppLicenseKey.objects.filter(pk=key.pk).update(feature_scope="\taliased3 ")
         PlanScopeAlias.objects.create(feature_scope="ALIASED3", plan=high)
         grant(org, mid)
+    elif scenario.startswith("scope_edge_"):
+        # Whitespace other than a plain space around an aliased scope: SQL TRIM would not
+        # remove it, Python's strip() does, so only the full selection is right.
+        scope = {
+            "tab": "\tALIASED9A", "newline": "ALIASED9B\n", "unit_sep": "ALIASED9C\x1f",
+        }[scenario.removeprefix("scope_edge_")]
+        key = key_on(org, high, scenario)
+        LicensePlanAssignment.objects.filter(license_key=key).delete()
+        AppLicenseKey.objects.filter(pk=key.pk).update(feature_scope=scope)
+        PlanScopeAlias.objects.create(feature_scope=scope.strip(), plan=high)
+        grant(org, mid)
     else:  # pragma: no cover
         raise AssertionError(scenario)
     return org
@@ -136,6 +147,7 @@ SCENARIOS = [
     "two_grants_highest_rank_wins", "two_grants_same_plan_later_start",
     "alias_base_outranks_grant", "alias_base_below_grant",
     "no_assignment_no_alias_uses_fallback", "scope_needing_python_normalisation",
+    "scope_edge_tab", "scope_edge_newline", "scope_edge_unit_sep",
 ]
 
 

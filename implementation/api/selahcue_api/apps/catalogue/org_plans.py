@@ -51,8 +51,9 @@ def _staff_grant_plan(org_id: int, at: datetime) -> Plan | None:
     `tests/test_device_auth_plan_read.py` pins the agreement over grant and no-grant cases.
 
     A key scope that Python's `strip().upper()` and the SQL `TRIM(UPPER())` could read
-    differently (non-ASCII, or whitespace other than a plain space) defers to the full
-    selection rather than guess.
+    differently defers to the full selection rather than guess: non-ASCII, or ANY leading or
+    trailing whitespace (SQL TRIM removes plain spaces only, Python's `strip()` removes tabs,
+    newlines and the other whitespace characters too).
     """
     eligible = AppLicenseKey.objects.filter(
         customer_id=OuterRef("org_id"), status__in=ACTIVATABLE_KEY_STATUSES,
@@ -83,7 +84,7 @@ def _staff_grant_plan(org_id: int, at: datetime) -> Plan | None:
     if grant is None:
         return None
     scope = grant.eligible_scope or ""
-    if not scope.isascii() or scope != scope.strip(" "):
+    if not scope.isascii() or scope != scope.strip():
         plan, source, _ends_at = _select_org_plan(org_id, at)
         return plan if plan is not None and source == "staff_grant" else None
     if grant.base_rank is None or grant.plan.rank > grant.base_rank:

@@ -20,6 +20,7 @@ from django.db import DatabaseError, transaction
 from selahcue_api.apps.catalogue.org_plans import _staff_grant_plan
 from selahcue_api.apps.catalogue.services import plan_device_instances_for_issuance
 from selahcue_api.apps.license_keys.models import AppLicenseKey
+from selahcue_api.apps.license_keys.selection import find_eligible_org_license
 
 logger = logging.getLogger(__name__)
 
@@ -85,3 +86,23 @@ def effective_device_limit_or_none(license_key: AppLicenseKey, at: datetime) -> 
     if grant_value is None:
         return license_key.device_limit
     return max(license_key.device_limit, grant_value)
+
+
+def device_limits_for_org_keys(
+    org_id: int, license_keys: list[AppLicenseKey], at: datetime,
+) -> dict[int, int]:
+    """key pk -> the device limit to DISPLAY for each of one org's keys (admin console).
+
+    Only the org's eligible key (the one `find_eligible_org_license` returns, and so the one
+    that activation and the manifest actually serve) gets `effective_device_limit`. Every
+    other key (expired, suspended, superseded) shows its own `device_limit`, so a revoked key
+    never advertises the beta's seats. The org-level grant is read once for the whole list,
+    not once per key.
+    """
+    shown = {key.pk: key.device_limit for key in license_keys}
+    eligible = find_eligible_org_license(org_id, at)
+    if eligible is not None:
+        for key in license_keys:
+            if key.pk == eligible.pk:
+                shown[key.pk] = effective_device_limit(key, at)
+    return shown

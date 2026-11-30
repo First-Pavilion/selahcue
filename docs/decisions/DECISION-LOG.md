@@ -41,7 +41,7 @@ Durable record of material product/scope/architecture decisions, with traceabili
 - The off switch is not a full revert. With the env empty, device auth still runs the oldest-device check, which refuses devices over a staff-lowered key limit, and a non-beta staff grant still raises seats and emits `plan_ends_at`.
 - Churches that registered and activated before the switch was set get their grant on their next self-service activation. No backfill was built, because production has no self-service churches before launch.
 - The legal Terms still quote the old Free numbers. That is left for the legal workstream (W7).
-- **Cloud-cost exposure accepted (owner, 2026-11-30).** Each verified sign-up gets 180 cloud transcription minutes and 5 notes a week, about 9 times Free. Only the existing per-IP and global registration throttles limit sign-up farming. This is accepted because the beta is time-boxed (ends 5 May 2027). Raised by the four-reviewer gate on PR #438 (ClickUp 17tnw2bhkd2); see its review report.
+- **Cloud-cost exposure accepted (owner, 2026-11-30).** Each verified sign-up gets 180 cloud transcription minutes and 5 notes a week, 9 times Free for minutes (180 against 20) and 5 times Free for notes (5 against 1). Only the existing per-IP and global registration throttles limit sign-up farming. This is accepted because the beta is time-boxed (ends 5 May 2027). Raised by the four-reviewer gate on PR #438 (ClickUp 17tnw2bhkd2); see its review report.
 
 **Enforcement.** The switch is the two environment variables above; the grant window, rank and limits live in `apps/catalogue/beta.py` (migration 0011), and the device-limit rules in `apps/devices/limits.py` and `services.py`, covered by the API test suite run in `make ci`.
 
