@@ -231,7 +231,9 @@ routing guard** "never routes to the main PA by default").
 > and the saved notes change only on "Use this draft". Esc, × and the backdrop mean Cancel on the consent step. On
 > the decision dialog, which shows a read-only preview of the new draft, Esc and × ("Decide later") only close it:
 > the regeneration stays pending, the new draft stays drawn behind it, and **Review new draft** reopens it. A
-> refusal stays inline in the dialog with both buttons reachable. The Generating and Notes-ready states remain the
+> refusal stays inline in the dialog with both buttons reachable (and also on the page, so "Decide later" never
+> hides it; the dialog cannot be closed while Use/Keep is in flight). The decision dialog never opens by itself over
+> another surface: a draft that lands while the operator is on the Live Console waits until Transcripts is shown. The Generating and Notes-ready states remain the
 > inline `.tr-gen` panel.
 
 **SelahCue AI — sermon notes (platform-managed, no keys).** Per owner decision (2026-08-01), non-technical

@@ -1907,7 +1907,20 @@
     review.id = "tr-gen-regen-review";
     review.addEventListener("click", function () { openRegenDialog(); });
     row.appendChild(review);
+    // Review fix 2: a refusal is also kept on the page, so it is never lost once the dialog is
+    // closed with "Decide later". Hidden while the dialog (which shows it too) is open.
+    if (regenError) {
+      var rowErr = el("p", "pp-gen-regen-error", regenError);
+      rowErr.id = "tr-gen-regen-row-error";
+      rowErr.setAttribute("role", "alert");
+      rowErr.hidden = !!regenDialog;
+      row.appendChild(rowErr);
+    }
     host.appendChild(row);
+  }
+  function syncRegenRowError() {
+    var rowErr = document.getElementById("tr-gen-regen-row-error");
+    if (rowErr) rowErr.hidden = !!regenDialog;
   }
   // A read-only preview of the NEW (pending) draft inside the dialog, so the decision is made
   // looking at what would replace the saved notes. Untrusted text → el() / textContent only.
@@ -1976,12 +1989,15 @@
       backId: "tr-gen-regen-back",
       closeId: "tr-gen-regen-close",
       closeLabel: "Decide later (the new draft stays pending)",
-      onEscape: function () { closeRegenDialog(true); },
+      // Review fix 2: not while Use/Keep is in flight. Its answer (a refusal) is drawn in this
+      // dialog, so the dialog must still be there to show it.
+      onEscape: function () { if (!regenActing) closeRegenDialog(true); },
     });
     if (!api) return; // another dialog is up; "Review new draft" reopens it later
     api.dlg.id = "tr-gen-regen-dialog";
     regenDialog = api;
     regenAutoOpen = false;
+    syncRegenRowError();
     // Keep is focused: the safe default (nothing changes on the host).
     dlgFocus(fillRegenDialog(api.dlg));
   }
@@ -1990,6 +2006,7 @@
     var api = regenDialog;
     regenDialog = null;
     api.close();
+    syncRegenRowError();
     if (!refocus) return;
     var target = document.getElementById("tr-gen-regen-review") || document.getElementById("tr-gen-edit") ||
       document.getElementById("tr-regenerate");
@@ -2012,8 +2029,13 @@
       if (!hadFocus || !regenDialog.dlg.contains(document.activeElement)) dlgFocus(keep);
       return;
     }
-    if (regenAutoOpen) openRegenDialog();
+    // Review fix 1: a staged draft that lands while the operator is on another surface (they
+    // pressed Regenerate, then went to the Live Console) must NEVER pop a modal over Live. The
+    // flag is kept; the dialog opens when Transcripts is shown again (trActivate), and "Review new
+    // draft" is always there.
+    if (regenAutoOpen && regenSurfaceActive()) openRegenDialog();
   }
+  function regenSurfaceActive() { return !!(root && root.classList.contains("active")); }
 
   function applyResolvedRegeneration(res) {
     regenError = null;
@@ -2514,14 +2536,20 @@
     var confirm = document.getElementById("tr-gen-preview-confirm");
     if (confirm) {
       confirm.disabled = pilotNotesBlocked();
-      if (confirm.disabled && document.activeElement === confirm && notice) {
-        notice.tabIndex = -1; notice.focus();
+      if (confirm.disabled && document.activeElement === confirm) {
+        // Review fix 4: while the step is a dialog, the page notice is behind its scrim; keep focus
+        // inside, on the dialog's own pilot line (or Cancel).
+        var inDialog = genPreviewMount && previewNote && !previewNote.hidden ? previewNote :
+          (genPreviewMount ? document.getElementById("tr-gen-preview-cancel") : notice);
+        if (inDialog) { if (inDialog === previewNote || inDialog === notice) inDialog.tabIndex = -1; inDialog.focus(); }
       }
     }
     syncGenerateControls();
   }
   if (pilotUI) pilotUI.watch(function () { return root.classList.contains("active"); }, syncPilotAccess);
   window.trActivate = function () {
+    // A regeneration staged while another surface was showing opens its decision now (fix 1).
+    if (regenAutoOpen && currentDraft && currentDraft.pendingConfirmation && !regenDialog) syncRegenDialog();
     if (pilotUI) pilotUI.visibilityChanged();
     showList();
     loadList();
