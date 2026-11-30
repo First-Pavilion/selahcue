@@ -102,9 +102,12 @@
     declaration in `DEPLOYMENT.md`). Terms 8.5 and 12.1 and Privacy 3.8 hold whether it is on or off.
   - **Unsigned installers** (DEC-022, 2026-11-30): Terms 5.5 discloses SmartScreen and Gatekeeper
     warnings and points to the SHA-256 published on the download page.
-  - **Sentry disclosure** (Privacy summary, 3.5, 3.7, 3.12, 6.1, 7.1, 8; Terms 13.1). The Sentry
-    integration branch `claude/sentry-reporting` did not exist on the remote when this was drafted, so
-    the text follows the coordinator's stated intent, not shipped code (§4 L-59).
+  - **Sentry disclosure** (Privacy summary, 3.5, 3.7, 3.12, 6.1, 7.1, 8; Terms 13.1). Server
+    error reporting is gated only by the DSN. Desktop crash reporting is opt-in and off by default
+    (Settings → Security → **Send crash reports**), per ADR-0011, as implemented in PR #480. The
+    "what a report contains" lists follow §6e "What crash reports contain" in `docs/ops/DEPLOYMENT.md`
+    on `claude/sentry-reporting` (§4 L-59). Scrubbing is worded as what we configure, not as an
+    absolute guarantee.
   - **Beta Terms** added: 8.3–8.8 and 16.6 (no warranty during the beta), with the summary; 7.2 notes
     the Beta plan has no watermark. New proposals are in §6.
   - Controller mobile documents (`PRIVACY.md`, `TERMS.md`) filled from the owner particulars (§1).
@@ -191,8 +194,8 @@ Desktop, backend and website integration evidence must match the actual packages
 | L-55 | Out of scope | Privacy 1.3 and 3.11, Terms 1.2 | Controller app release and store policy operation. | Separate Controller documents remain in source. These drafts make no Controller distribution claim. | Reconcile with the separate mobile release. |
 | L-56 | Gate | Website pages | Confirm home, pricing/FAQ copy, download, contact, signup and linked legal routes match the Free public release. | Website source exposes separate signup-linked /privacy and /terms. Public manifest remains unpublished. | Verify actual accepted build and manual deployment, including no paid or unverified shipping claims. |
 | L-57 | Out of scope | Prior Terms 8.3 and 8.9 (v0.4 numbering; v0.5 reuses 8.3–8.8 for the beta) | Paid service invoices and tax collection and remittance. | Historical paid-service readiness gate. No payments are collected in this release. | Owner and accountant verify requirements before paid service. |
-| L-58 | Gate | Terms summary, 8.3–8.8, 16.6; Privacy 3.3 | The beta terms match the deployed beta: production `SELAHCUE_BETA_PLAN_CODE=BETA` and `SELAHCUE_BETA_ENDS_AT=2027-05-06T00:00:00+00:00`, migration 0011's BETA values, the oldest-device rule after the end, and the marketing `betaOffer` copy | Source matches (DEC-020, migration 0011, `limits.py`, `services.py`, `betaOffer.ts`). Production env not observed. **Conflict:** ticket 17tnw2bhkd8 says 31 Mar 2027; DEC-020 and the design say 5 May 2027 | Operations confirms the production env at release; owner corrects 17tnw2bhkd8. DEC-020's release obligation: the Terms are published before the beta env is set |
-| L-59 | Gate | Privacy summary, 3.5, 3.7, 3.12, 6.1, 7.1, 8; Terms 13.1 | The Sentry disclosure matches the shipped integration: API and desktop only; scrubbing of request bodies, cookies, IPs, emails, user-name file paths and service content; a desktop setting that turns crash reports off; the Sentry region and retention | Not built on `main`; `claude/sentry-reporting` was absent from the remote on 2026-11-30. **Conflict:** ADR-0011 (Accepted) rejects default-on (opt-out) crash reporting and requires opt-in, disclosed diagnostics; "users can turn crash reports off" implies on by default. The design (W5) also lists mobile, which the Controller policy does not cover | Engineering reconciles the text with the merged integration and its "what crash reports contain" docs; owner records an ADR-0011 amendment or makes desktop reporting opt-in; owner fills `{{SENTRY_HOSTING_REGION}}` and `{{CRASH_REPORT_RETENTION}}`; if mobile ships Sentry, update `PRIVACY.md` and the store forms first |
+| L-58 | Gate | Terms summary, 8.3–8.8, 16.6; Privacy 3.3 | The beta terms match the deployed beta: production `SELAHCUE_BETA_PLAN_CODE=BETA` and `SELAHCUE_BETA_ENDS_AT=2027-05-06T00:00:00+00:00`, migration 0011's BETA values, the oldest-device rule after the end, and the marketing `betaOffer` copy | Source matches (DEC-020, migration 0011, `limits.py`, `services.py`, `betaOffer.ts`). Production env not observed. **Conflict:** ticket 17tnw2bhkd8 says 31 Mar 2027; DEC-020 and the design say 5 May 2027. **Watermark:** the desktop draws no watermark today (DEC-020), so Terms 8.4's "no watermark" is true now, but Terms 7.2's Free watermark becomes accurate only once the desktop enforces it (L-19); the support quick start makes no Free-watermark claim | Operations confirms the production env at release; owner corrects 17tnw2bhkd8. DEC-020's release obligation: the Terms are published before the beta env is set. Before publication, either the watermark is enforced or Terms 7.2 is qualified |
+| L-59 | Gate | Privacy summary, 3.5, 3.7, 3.12, 6.1, 7.1, 8; Terms 13.1 | The Sentry disclosure matches the shipped integration: server error reporting gated by the DSN; desktop crash reporting opt-in and off by default (Settings → Security → Send crash reports); the report contents and removals listed in Privacy 3.12; the Sentry region and retention | **Resolved in source:** desktop reporting is opt-in per ADR-0011 (PR #480, head b78273f0, Settings → Security → Send crash reports, off by default); the text follows §6e "What crash reports contain" in `docs/ops/DEPLOYMENT.md` on `claude/sentry-reporting`. Still to check at release: the merged code matches §6e. The design (W5) also lists mobile, which the Controller policy does not cover | Owner turns on *Prevent Storing of IP Addresses*, *Data Scrubber* and *Use Default Scrubbers* in both Sentry projects (Privacy 3.12 says the connecting address is not stored), picks the data region and fills `{{SENTRY_HOSTING_REGION}}` and `{{CRASH_REPORT_RETENTION}}`; engineering re-checks 3.12 against the merged `error_reporting.py` and `selahcue-crash`; if mobile ships Sentry, update `PRIVACY.md` and the store forms first |
 | L-60 | Gate | Terms 8.5, 12.1; Privacy 3.8 | The cloud wording holds with cloud AI on or off. If it is off at launch, nothing in the app or site promises it | Server switches exist (`SELAHCUE_CLOUD_STT_ENABLED`, `SELAHCUE_CLOUD_NOTES_ENABLED`); the publisher accepts `cloud_ai: server_disabled`. Whether the desktop sends notes text to SelahCue before learning a feature is off was not verified, so Privacy 3.8 only promises nothing goes to Deepgram and nothing is processed with OpenAI | Engineering confirms the switched-off behaviour on the beta build |
 | L-61 | Gate | Terms 5.5; support article `getting-started/install-selahcue`; download page | Unsigned installers (DEC-022) are disclosed consistently, and the published manifest carries each installer's SHA-256 | Download page shows SHA-256 and signature states; the Windows SmartScreen note and support steps were added with v0.5 | Release owner checks the live download page against the published manifest |
 | L-62 | Gate | Privacy and Terms headers | The effective date is set at publication | `{{EFFECTIVE_DATE}}` (owner) | Owner at sign-off |
@@ -246,7 +249,7 @@ marked) supplies it.
 | Controller `PRIVACY.md`, `TERMS.md` | `{{LEGAL: …}}` and the store-form confirmation marker | Counsel: warranty, liability cap, dispute and EULA clauses; COPPA/age declaration; final store-form check |
 | All | Legal form | No entity suffix (for example Ltd) was supplied for First Pavilion Technologies |
 | All | Data protection officer | None appointed (accepted risk, §7); confirm that remains the decision |
-| All | Governing law and forum | Nigeria and the courts of Abeokuta are owner-supplied drafts; counsel review pending (L-54). The Controller Terms now use the same law |
+| All | Governing law and forum | Nigeria and the courts of Abeokuta are owner-supplied drafts; counsel review pending (L-54). The Controller Terms now state the same law, with a `{{LEGAL: …}}` marker to confirm law and forum |
 
 ## 6. Proposed risk allocations and commitments
 
@@ -715,6 +718,7 @@ revision — 2026-11-30
 
 - Version 0.5, draft — pending owner sign-off (ClickUp 17tnw2bhkde), then later counsel review.
 - Basis: DEC-020, DEC-022, migrations 0002/0007/0011, `apps/devices/limits.py` and `services.py`,
-  `DEPLOYMENT.md`, `betaOffer.ts`, and the coordinator's stated Sentry intent (L-59).
+  `DEPLOYMENT.md`, `betaOffer.ts`, and §6e of `docs/ops/DEPLOYMENT.md` on `claude/sentry-reporting`
+  with desktop opt-in per ADR-0011 (L-59).
 - Scope: drafts and generated website pages only. The pages stay in draft mode with `noindex` while
   any placeholder or the DRAFT banner remains. Nothing published, signed, filed or sent.

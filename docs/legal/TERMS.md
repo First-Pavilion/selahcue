@@ -71,8 +71,8 @@ limits) survive termination.
 
 ## 10. Governing law & contact
 
-These Terms are governed by the laws of the Federal Republic of Nigeria, the same governing law the
-owner supplied for the SelahCue Terms of Service (still subject to counsel review, notes L-54).
+These Terms are governed by the laws of the Federal Republic of Nigeria.
+`{{LEGAL: confirm governing law/forum for the Controller (L-54)}}`
 Questions: `support@selahcueapp.com`.
 `{{LEGAL: add dispute-resolution / arbitration / EULA-vs-store-terms precedence clauses as needed;
 note Apple's standard EULA applies unless a custom EULA is provided.}}`

@@ -31,9 +31,9 @@ This summary is part of the policy. The full sections below give the detail.
   organisation name, your country and time zone, and your name if you give it.
 - **Licences, devices and downloads.** Activation registers your device with your account. When
   installers are published, you can download them without signing in.
-- **Error and crash reports.** Our servers and the desktop app send error and crash reports to
-  Sentry, our service provider. We remove personal data and church content from them first. You can
-  turn crash reports off in the desktop app's settings.
+- **Error and crash reports.** Our servers send error reports to Sentry, our service provider. The
+  desktop app sends crash reports only if you turn them on in its settings; they are off unless you
+  do. We configure reporting to remove personal data and church content first.
 - **Website cookies and storage** support sign-in and security. The website loads a font from Google,
   so Google receives your IP address when your browser requests it.
 - **We do not sell your personal data, and we do not show ads.**
@@ -205,12 +205,12 @@ or other church content unless we need it to help you.
 ### 3.7 The desktop app's internet connections
 
 The desktop app does not include advertising, analytics or usage-tracking tools. It includes crash
-reporting, which you can turn off, as described in section 3.12. It uses your microphone or audio
+reporting that is off unless you turn it on, as described in section 3.12. It uses your microphone or audio
 input only when an operator starts live transcription.
 
 The desktop app connects to the internet only to:
 
-- **send crash and error reports**, unless you have turned them off, as described in section 3.12;
+- **send crash reports**, only if you have turned them on, as described in section 3.12;
 - **activate and check in**, as described in section 3.3;
 - **use cloud features** that an administrator has turned on, as described in section 3.8;
 - **download the speech-recognition model.** The first time you use live transcription, the app
@@ -273,17 +273,28 @@ the desktop and website release.
 ### 3.12 Error and crash reports
 
 We use Sentry, a service of Functional Software, Inc., to receive reports of errors in our servers
-and of errors and crashes in the desktop app. Sentry processes these reports on our behalf, as our
-service provider, so that we can find and fix faults.
+and, if you turn crash reporting on, of crashes in the desktop app. Sentry processes these reports
+on our behalf, as our service provider, so that we can find and fix faults.
 
-- **What a report contains.** Technical details of the fault, such as the type of error and its
-  message, where in the software it happened, the software version, and the operating system and
-  platform it ran on.
-- **What we remove first.** Reports are scrubbed of personal data before they are sent. They do not
-  include request bodies, cookies, IP addresses, email addresses, file paths that contain a user name,
-  or service content such as slides, songs, scripture, audio, transcripts or sermon notes.
-- **Your choice.** You can turn crash reports off in the desktop app's settings. Other features keep
-  working when you do.
+- **Desktop crash reports are off unless you turn them on.** The desktop app collects and sends
+  crash reports only if you turn them on in Settings, under Security, **Send crash reports**. They
+  are off unless you do, and you can turn them off again at any time. Turning them off also deletes
+  any reports waiting to be sent. Other features work the same either way.
+- **What a desktop crash report contains.** The kind of crash, which part of the app crashed, the
+  crash message with quoted values, file paths, email addresses, user names and computer names
+  replaced by a marker, where in the software it happened, the operating system family and processor
+  type, the app version and the time of the crash. It contains no install or device identifier.
+- **What a server error report contains.** The type of error and its message, where in our server
+  code it happened, the kind of web request and the page address without its query string, a few
+  technical request headers, and our server software versions.
+- **What we configure reporting to remove.** We configure our reporting to remove personal data
+  before a report is sent, including request bodies, cookies and session tokens, sign-in details,
+  user and account details, email addresses, IP addresses, file paths that contain a user name, and
+  service content such as slides, songs, scripture, service plans, audio, transcripts and sermon
+  notes. Any email address or IP address that still appears in an error message is replaced with a
+  marker.
+- **Connection addresses.** Like any internet service, Sentry receives the network address of the
+  computer or server that sends a report. We configure Sentry not to store it.
 - **Where Sentry stores reports.** `{{SENTRY_HOSTING_REGION}}`
 
 See section 8 for how long we keep these reports.
@@ -331,8 +342,8 @@ to Google. Google handles that data under its own privacy policy.
 - **Our email delivery provider**, which sends account emails (section 3.2).
 - **Deepgram**, which receives audio from your device for cloud transcription, and **OpenAI**, which
   processes transcript text for requested sermon notes (section 3.8).
-- **Sentry** (Functional Software, Inc.), which receives scrubbed error and crash reports from our
-  servers and the desktop app (section 3.12).
+- **Sentry** (Functional Software, Inc.), which receives scrubbed error reports from our servers and,
+  if you turn them on, crash reports from the desktop app (section 3.12).
 - **Google**, when your browser loads the site font (section 4.3).
 - **Professional advisers**, such as lawyers and accountants, under a duty of confidentiality.
 - **Authorities**, when the law requires it or to protect people's safety or our legal rights.

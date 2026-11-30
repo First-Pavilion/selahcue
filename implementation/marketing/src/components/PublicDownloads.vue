@@ -124,8 +124,9 @@ onUnmounted(() => lifetime.abort())
                 <div><dt>Notarization</dt><dd>{{ notarization[artifact.notarization] }}</dd></div>
                 <div v-if="artifact.publisher"><dt>Verified publisher</dt><dd>{{ artifact.publisher }}</dd></div>
               </dl>
-              <p v-if="artifact.app_signature === 'ad_hoc'" class="platform-sub">
+              <p v-if="artifact.app_signature === 'ad_hoc'" class="platform-sub macos-adhoc-note">
                 This app has an ad hoc signature. macOS may warn you when you open it.
+                <router-link :to="INSTALL_HELP">How to install during the beta</router-link>
               </p>
               <p v-if="target === 'windows-x64' && artifact.package_signature === 'unsigned'" class="platform-sub windows-unsigned-note">
                 This installer is unsigned during the beta. Windows SmartScreen may warn you; choose More info,
@@ -167,7 +168,8 @@ onUnmounted(() => lifetime.abort())
   overflow-wrap: anywhere;
 }
 
-.windows-unsigned-note a {
+.windows-unsigned-note a,
+.macos-adhoc-note a {
   color: var(--sc-text);
   text-decoration: underline;
 }

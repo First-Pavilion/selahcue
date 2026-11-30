@@ -148,7 +148,7 @@ export const privacyPolicy: LegalDocument = {
                 "kind": "strong",
                 "children": [{ "kind": "text", "text": "Error and crash reports." }]
               },
-              { "kind": "text", "text": " Our servers and the desktop app send error and crash reports to Sentry, our service provider. We remove personal data and church content from them first. You can turn crash reports off in the desktop app's settings." }
+              { "kind": "text", "text": " Our servers send error reports to Sentry, our service provider. The desktop app sends crash reports only if you turn them on in its settings; they are off unless you do. We configure reporting to remove personal data and church content first." }
             ],
             "children": []
           },
@@ -814,7 +814,7 @@ export const privacyPolicy: LegalDocument = {
                 {
                   "kind": "paragraph",
                   "inline": [
-                    { "kind": "text", "text": "The desktop app does not include advertising, analytics or usage-tracking tools. It includes crash reporting, which you can turn off, as described in section " },
+                    { "kind": "text", "text": "The desktop app does not include advertising, analytics or usage-tracking tools. It includes crash reporting that is off unless you turn it on, as described in section " },
                     { "kind": "ref", "anchor": "s-3-12", "text": "3.12" },
                     { "kind": "text", "text": ". It uses your microphone or audio input only when an operator starts live transcription." }
                   ]
@@ -830,9 +830,9 @@ export const privacyPolicy: LegalDocument = {
                       "inline": [
                         {
                           "kind": "strong",
-                          "children": [{ "kind": "text", "text": "send crash and error reports" }]
+                          "children": [{ "kind": "text", "text": "send crash reports" }]
                         },
-                        { "kind": "text", "text": ", unless you have turned them off, as described in section " },
+                        { "kind": "text", "text": ", only if you have turned them on, as described in section " },
                         { "kind": "ref", "anchor": "s-3-12", "text": "3.12" },
                         { "kind": "text", "text": ";" }
                       ],
@@ -1026,7 +1026,7 @@ export const privacyPolicy: LegalDocument = {
                 {
                   "kind": "paragraph",
                   "inline": [
-                    { "kind": "text", "text": "We use Sentry, a service of Functional Software, Inc., to receive reports of errors in our servers and of errors and crashes in the desktop app. Sentry processes these reports on our behalf, as our service provider, so that we can find and fix faults." }
+                    { "kind": "text", "text": "We use Sentry, a service of Functional Software, Inc., to receive reports of errors in our servers and, if you turn crash reporting on, of crashes in the desktop app. Sentry processes these reports on our behalf, as our service provider, so that we can find and fix faults." }
                   ]
                 },
                 {
@@ -1036,9 +1036,16 @@ export const privacyPolicy: LegalDocument = {
                       "inline": [
                         {
                           "kind": "strong",
-                          "children": [{ "kind": "text", "text": "What a report contains." }]
+                          "children": [
+                            { "kind": "text", "text": "Desktop crash reports are off unless you turn them on." }
+                          ]
                         },
-                        { "kind": "text", "text": " Technical details of the fault, such as the type of error and its message, where in the software it happened, the software version, and the operating system and platform it ran on." }
+                        { "kind": "text", "text": " The desktop app collects and sends crash reports only if you turn them on in Settings, under Security, " },
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "Send crash reports" }]
+                        },
+                        { "kind": "text", "text": ". They are off unless you do, and you can turn them off again at any time. Turning them off also deletes any reports waiting to be sent. Other features work the same either way." }
                       ],
                       "children": []
                     },
@@ -1046,9 +1053,9 @@ export const privacyPolicy: LegalDocument = {
                       "inline": [
                         {
                           "kind": "strong",
-                          "children": [{ "kind": "text", "text": "What we remove first." }]
+                          "children": [{ "kind": "text", "text": "What a desktop crash report contains." }]
                         },
-                        { "kind": "text", "text": " Reports are scrubbed of personal data before they are sent. They do not include request bodies, cookies, IP addresses, email addresses, file paths that contain a user name, or service content such as slides, songs, scripture, audio, transcripts or sermon notes." }
+                        { "kind": "text", "text": " The kind of crash, which part of the app crashed, the crash message with quoted values, file paths, email addresses, user names and computer names replaced by a marker, where in the software it happened, the operating system family and processor type, the app version and the time of the crash. It contains no install or device identifier." }
                       ],
                       "children": []
                     },
@@ -1056,9 +1063,29 @@ export const privacyPolicy: LegalDocument = {
                       "inline": [
                         {
                           "kind": "strong",
-                          "children": [{ "kind": "text", "text": "Your choice." }]
+                          "children": [{ "kind": "text", "text": "What a server error report contains." }]
                         },
-                        { "kind": "text", "text": " You can turn crash reports off in the desktop app's settings. Other features keep working when you do." }
+                        { "kind": "text", "text": " The type of error and its message, where in our server code it happened, the kind of web request and the page address without its query string, a few technical request headers, and our server software versions." }
+                      ],
+                      "children": []
+                    },
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "What we configure reporting to remove." }]
+                        },
+                        { "kind": "text", "text": " We configure our reporting to remove personal data before a report is sent, including request bodies, cookies and session tokens, sign-in details, user and account details, email addresses, IP addresses, file paths that contain a user name, and service content such as slides, songs, scripture, service plans, audio, transcripts and sermon notes. Any email address or IP address that still appears in an error message is replaced with a marker." }
+                      ],
+                      "children": []
+                    },
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
+                          "children": [{ "kind": "text", "text": "Connection addresses." }]
+                        },
+                        { "kind": "text", "text": " Like any internet service, Sentry receives the network address of the computer or server that sends a report. We configure Sentry not to store it." }
                       ],
                       "children": []
                     },
@@ -1306,7 +1333,7 @@ export const privacyPolicy: LegalDocument = {
                 {
                   "inline": [
                     { "kind": "strong", "children": [{ "kind": "text", "text": "Sentry" }] },
-                    { "kind": "text", "text": " (Functional Software, Inc.), which receives scrubbed error and crash reports from our servers and the desktop app (section " },
+                    { "kind": "text", "text": " (Functional Software, Inc.), which receives scrubbed error reports from our servers and, if you turn them on, crash reports from the desktop app (section " },
                     { "kind": "ref", "anchor": "s-3-12", "text": "3.12" },
                     { "kind": "text", "text": ")." }
                   ],

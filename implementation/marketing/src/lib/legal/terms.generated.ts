@@ -792,7 +792,7 @@ export const termsOfService: LegalDocument = {
               "kind": "paragraph",
               "inline": [
                 { "kind": "strong", "children": [{ "kind": "text", "text": "The public beta." }] },
-                { "kind": "text", "text": " While we run the public beta, an organisation that creates its own Account also receives the Beta plan, at no charge, on top of Free. The Beta plan starts when the organisation's Account is created, or when it first activates a Device if the Account was created before the beta started. It ends at the end of 5 May 2027 (00:00 UTC on 6 May 2027), whenever it started." }
+                { "kind": "text", "text": " While we run the public beta, an organisation that creates its own Account also receives the Beta plan, at no charge, on top of Free. The Beta plan starts when the organisation's Account is created, or the next time it activates a Device, if the Account was created before the beta started. It ends at the end of 5 May 2027 (00:00 UTC on 6 May 2027), whenever it started." }
               ],
               "clause": "8.3",
               "anchor": "s-8-3"
@@ -1320,7 +1320,7 @@ export const termsOfService: LegalDocument = {
                 {
                   "inline": [
                     { "kind": "strong", "children": [{ "kind": "text", "text": "Sentry" }] },
-                    { "kind": "text", "text": ", a service of Functional Software, Inc., which receives error and crash reports from our servers and the Desktop Software, as our Privacy Policy explains. You can turn crash reports off in the Desktop Software's settings." }
+                    { "kind": "text", "text": ", a service of Functional Software, Inc., which receives error reports from our servers and, only if you turn crash reports on in the Desktop Software's settings, crash reports from the Desktop Software, as our Privacy Policy explains. Crash reports are off unless you turn them on." }
                   ],
                   "children": []
                 }

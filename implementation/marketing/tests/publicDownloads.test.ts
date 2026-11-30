@@ -269,7 +269,16 @@ describe('the unsigned Windows installer note', () => {
     }
   })
 
-  test('the macOS ad hoc note is still there beside it', () => {
-    assert.match(sfc, /<p v-if="artifact\.app_signature === 'ad_hoc'" class="platform-sub">\s*This app has an ad hoc signature\. macOS may warn you when you open it\.\s*<\/p>/)
+  test('the macOS ad hoc note is still there beside it and links to the same help', () => {
+    assert.match(sfc, /<p v-if="artifact\.app_signature === 'ad_hoc'" class="platform-sub macos-adhoc-note">\s*This app has an ad hoc signature\. macOS may warn you when you open it\.\s*<router-link :to="INSTALL_HELP">How to install during the beta<\/router-link>\s*<\/p>/)
+  })
+
+  test('the Windows condition is false for a verified package, so a signed installer gets no note', () => {
+    // Mirrors the template expression; the rendered case is in `public_downloads_headless.py`.
+    const shows = (target: string, artifact: { package_signature: string }) =>
+      target === 'windows-x64' && artifact.package_signature === 'unsigned'
+    assert.equal(shows('windows-x64', { package_signature: 'verified' }), false)
+    assert.equal(shows('windows-x64', { package_signature: 'unsigned' }), true)
+    assert.equal(shows('ubuntu-24.04-x64', { package_signature: 'unsigned' }), false)
   })
 })

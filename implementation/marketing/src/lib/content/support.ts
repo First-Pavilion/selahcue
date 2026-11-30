@@ -47,7 +47,7 @@ export const supportArticles: readonly KnowledgeArticle[] = [
     body: [
       {
         type: 'p',
-        text: `The SelahCue public beta is free until ${betaOffer.endsOn}. These are the four things to do first.`,
+        text: `The SelahCue public beta is free until the end of ${betaOffer.endsOn}. These are the four things to do first.`,
       },
       { type: 'h2', text: '1. Install SelahCue' },
       {
@@ -165,7 +165,7 @@ export const supportArticles: readonly KnowledgeArticle[] = [
       { type: 'h2', text: 'Ubuntu' },
       {
         type: 'p',
-        text: 'The Ubuntu 24.04 installer is a `.deb` package. In a terminal, in the folder that holds it, run `sudo apt install ./<installer>.deb`.',
+        text: 'The Ubuntu 24.04 installer is a `.deb` package. In a terminal, in the folder that holds it, run `sudo apt install ./<installer>`, using the file name you downloaded.',
       },
       { type: 'h2', text: 'Next' },
       {
