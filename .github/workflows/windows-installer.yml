@@ -3,10 +3,11 @@
 # Kept OUT of the push/PR matrix (workflow_dispatch only) so it never slows normal CI and only runs
 # when someone clicks "Run workflow" on main. Other branches and tags are refused before the job starts.
 #
-# NDI is self-provisioned from PUBLIC sources — no licence-gated developer SDK download needed:
-#   * headers  -> committed under implementation/desktop/vendor/ndi/windows/include
-#   * runtime DLL -> fetched from the public NDI runtime redistributable (ndi.link/NDIRedistV6)
-#   * import .lib -> generated on the runner from the DLL's exports (dumpbin -> .def -> lib)
+# NDI needs no SDK at build time: grafton-ndi 3 loads the runtime at run time, and the packaged
+# output host loads exactly the Processing.NDI.Lib.x64.dll beside its own .exe. This workflow
+# fetches that DLL from the public NDI runtime redistributable (ndi.link/NDIRedistV6), refuses it
+# unless it carries a valid Authenticode signature from an NDI publisher, and after the build
+# checks that the installer ships that same file beside selahcue-output.exe.
 # ---------------------------------------------------------------------------------------
 # RELEASE PROFILE ONLY — NEVER SHIP A DEBUG BUILD.
 #
@@ -90,7 +91,8 @@ jobs:
         with:
           workspaces: |
             implementation/desktop
-      # MSVC dev shell so dumpbin + lib (used to generate the NDI import library) are on PATH.
+      # MSVC dev shell: the Whisper build drives CMake with the Ninja generator, which needs cl.exe
+      # and the MSVC environment on PATH.
       - uses: ilammy/msvc-dev-cmd@v1
       # Interpreter for the shipped-artefact secret scan at the bottom of this job. Pinned, and
       # installed even though windows-latest ships a Python: the runner image's version floats,
@@ -135,23 +137,43 @@ jobs:
           }
           perl -v
 
-      # Self-provision NDI from public sources into a scratch NDI_SDK_DIR (headers + generated
-      # import lib + runtime DLL). grafton-ndi's build.rs reads NDI_SDK_DIR at compile time.
-      - name: Provision NDI (public runtime + generated import lib)
+      # Fetch the NDI runtime DLL from the public redistributable. Nothing here is used at compile
+      # time (grafton-ndi 3 needs no SDK, headers or import library); the DLL is only staged
+      # beside the output host, which loads it by absolute path and trusts it unconditionally.
+      # So it is checked before anything uses it: the redistributable is verified before it is
+      # extracted or (fallback) executed, and the DLL itself before it is staged. Both must have
+      # a VALID Authenticode signature whose signer organisation is in NDI_PUBLISHERS. A pinned
+      # SHA-256 would break on every NDI runtime release, since the URL always serves the latest.
+      # An unexpected signer fails closed and prints the subject it found: if NDI renames its
+      # signing entity, review that subject and add it here.
+      - name: Fetch and verify the NDI runtime
         shell: pwsh
+        env:
+          NDI_PUBLISHERS: "Vizrt NDI AB|NewTek, Inc."
         run: |
           $ErrorActionPreference = "Stop"
-          $sdk = Join-Path $env:RUNNER_TEMP "ndi-sdk"
-          $inc = Join-Path $sdk "include"
-          $lib = Join-Path $sdk "lib\x64"
-          New-Item -ItemType Directory -Force -Path $inc, $lib | Out-Null
+          $allowed = $env:NDI_PUBLISHERS -split '\|'
+          function Assert-NdiSigned([string] $path) {
+            $sig = Get-AuthenticodeSignature -FilePath $path
+            if ($sig.Status -ne 'Valid') {
+              throw "$path is not validly signed ($($sig.Status): $($sig.StatusMessage)); refusing it."
+            }
+            $subject = $sig.SignerCertificate.Subject
+            $org = $null
+            if ($subject -match '(?:^|,\s*)O=(?:"([^"]+)"|([^,]+))') {
+              $org = if ($matches[1]) { $matches[1] } else { $matches[2].Trim() }
+            }
+            if ($allowed -notcontains $org) {
+              throw "$path is signed by '$subject', which is not an allowlisted NDI publisher ($env:NDI_PUBLISHERS)."
+            }
+            Write-Host "$([IO.Path]::GetFileName($path)): valid signature from $subject"
+            return $subject
+          }
 
-          # 1) Headers (committed, identical across platforms).
-          Copy-Item vendor/ndi/windows/include/*.h $inc -Force
-
-          # 2) Runtime DLL from the PUBLIC NDI runtime redistributable.
           $rt = Join-Path $env:RUNNER_TEMP "ndi_runtime.exe"
           Invoke-WebRequest -Uri "https://ndi.link/NDIRedistV6" -OutFile $rt
+          $null = Assert-NdiSigned $rt
+
           $dll = $null
           $extract = Join-Path $env:RUNNER_TEMP "ndi_extract"
           $sevenzip = "C:\Program Files\7-Zip\7z.exe"
@@ -160,27 +182,22 @@ jobs:
             $dll = Get-ChildItem $extract -Recurse -Filter "Processing.NDI.Lib.x64.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
           }
           if (-not $dll) {
-            # Fallback: silent-install the runtime (Inno Setup) and copy the DLL from Program Files.
+            # Fallback: silent-install the (already verified) runtime and copy the DLL from Program Files.
             Start-Process -FilePath $rt -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait
             $dll = Get-ChildItem "C:\Program Files\NDI" -Recurse -Filter "Processing.NDI.Lib.x64.dll" -ErrorAction SilentlyContinue | Select-Object -First 1
           }
           if (-not $dll) { throw "Could not obtain Processing.NDI.Lib.x64.dll from the NDI runtime redistributable." }
-          Copy-Item $dll.FullName (Join-Path $lib "Processing.NDI.Lib.x64.dll") -Force
 
-          # 3) Generate the import library from the DLL's exports (dumpbin -> .def -> lib).
-          Push-Location $lib
-          $exports = dumpbin /nologo /exports "Processing.NDI.Lib.x64.dll"
-          $names = $exports | ForEach-Object {
-            if ($_ -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)') { $matches[1] }
-          } | Where-Object { $_ }
-          if (-not $names) { throw "No exports parsed from the NDI DLL." }
-          (@("EXPORTS") + $names) | Set-Content -Encoding ASCII "Processing.NDI.Lib.x64.def"
-          lib /nologo /def:"Processing.NDI.Lib.x64.def" /machine:x64 /out:"Processing.NDI.Lib.x64.lib"
-          Pop-Location
-          if (-not (Test-Path (Join-Path $lib "Processing.NDI.Lib.x64.lib"))) { throw "Import lib generation failed." }
-
-          "NDI_SDK_DIR=$sdk" | Out-File -FilePath $env:GITHUB_ENV -Append
-          Write-Host "NDI provisioned at $sdk ($($names.Count) exports)"
+          $verified = Join-Path $env:RUNNER_TEMP "ndi-runtime\Processing.NDI.Lib.x64.dll"
+          New-Item -ItemType Directory -Force -Path (Split-Path $verified) | Out-Null
+          Copy-Item $dll.FullName $verified -Force
+          $signer = Assert-NdiSigned $verified
+          $sha = (Get-FileHash -Algorithm SHA256 $verified).Hash.ToLowerInvariant()
+          $version = (Get-Item $verified).VersionInfo.FileVersion
+          @{ file = "Processing.NDI.Lib.x64.dll"; sha256 = $sha; file_version = $version; signer = $signer } |
+            ConvertTo-Json | Set-Content -Encoding utf8 (Join-Path $env:GITHUB_WORKSPACE "ndi-runtime.json")
+          "NDI_RUNTIME_DLL=$verified" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "NDI runtime $version verified, SHA-256 $sha"
 
       - name: Build output window (--features ndi)
         shell: pwsh
@@ -192,7 +209,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path crates/selahcue-operator/binaries | Out-Null
           Copy-Item target/release/selahcue-output.exe `
             crates/selahcue-operator/binaries/selahcue-output-x86_64-pc-windows-msvc.exe -Force
-          Copy-Item (Join-Path $env:NDI_SDK_DIR "lib\x64\Processing.NDI.Lib.x64.dll") `
+          Copy-Item $env:NDI_RUNTIME_DLL `
             crates/selahcue-operator/binaries/Processing.NDI.Lib.x64.dll -Force
 
       - name: Install Tauri CLI v2
@@ -267,6 +284,21 @@ jobs:
           $installers = @(Get-ChildItem crates/selahcue-operator/target/release/bundle/nsis/*-setup.exe -File -ErrorAction SilentlyContinue)
           if ($installers.Count -eq 0) { throw "No NSIS installer was produced; metadata alone must not be published" }
 
+      # The output host loads only the DLL beside it, so check the BUILT installer: one
+      # selahcue-output.exe and one Processing.NDI.Lib.x64.dll, in the same directory, and the
+      # shipped DLL byte-identical to the one verified above. The self-test runs first so a
+      # checker that has stopped biting cannot pass the real installer.
+      - name: NDI runtime ships beside the output host (installer contents)
+        working-directory: ${{ github.workspace }}
+        shell: pwsh
+        run: |
+          python scripts/check_windows_bundle.py --self-test
+          if ($LASTEXITCODE -ne 0) { throw "The installer-contents checker failed its own self-test." }
+          $installer = @(Get-ChildItem implementation/desktop/crates/selahcue-operator/target/release/bundle/nsis/*-setup.exe -File)
+          if ($installer.Count -ne 1) { throw "Expected one NSIS installer, found $($installer.Count)" }
+          python scripts/check_windows_bundle.py --installer $installer[0].FullName --runtime $env:NDI_RUNTIME_DLL --sevenzip "C:\Program Files\7-Zip\7z.exe"
+          if ($LASTEXITCODE -ne 0) { throw "The installer does not ship the verified NDI runtime beside selahcue-output.exe." }
+
       - name: Upload installer artifact
         uses: actions/upload-artifact@v7
         with:
@@ -274,4 +306,5 @@ jobs:
           path: |
             implementation/desktop/crates/selahcue-operator/target/release/bundle/nsis/*-setup.exe
             release-metadata.json
+            ndi-runtime.json
           if-no-files-found: error
