@@ -26,12 +26,24 @@ tauri-build = { version = "2", features = [] }
 # same SQLCipher-encrypted store `selahcue-desktop` now writes by default, or its already-shipped
 # Transcripts viewer (86akcffvt) silently and permanently regresses to "unavailable" for every
 # fresh install with a working OS keychain.
-default = ["read-encrypted-transcripts", "native-account"]
+default = ["read-encrypted-transcripts", "native-account", "auto-update"]
 # Native Platform API activation and entitlement status. Uses only the system
 # credential store and fixed HTTPS API, with no cloud-provider or developer keys.
 # LAUNCH_REACHABILITY: REQUIRED
 # RELEASE: SAFE
 native-account = ["dep:selahcue-licensing", "dep:time", "dep:tauri-plugin-opener", "selahcue-cloud/http", "selahcue-cloud/keyring"]
+# Signed application updates with anti-rollback (FR-155, 86ak0qmza; src/updater.rs). Adds only
+# the real network adapter: the HTTPS transport `native-account` already uses (selahcue-cloud
+# `http`: reqwest over rustls with ring, OS trust store, no redirects). Verification, version
+# policy and the live guard compile in every build; without this feature the About page reports
+# the updater as not in this build. Trust is pinned in src/updater/trust.rs: release keys only in
+# a release build, plus the DEVELOPMENT key in a debug build (see that file for the four controls).
+# LAUNCH_REACHABILITY: REQUIRED — a default feature, so every `make launch`/`make operator`
+# build has it, the same way as `native-account`.
+# RELEASE: SAFE — reads no developer credential and trusts no development key in a release build
+# (`trusted_keys` is `cfg(debug_assertions)`-gated, a const assertion keeps the dev key out of the
+# release list, and `scripts/dev_key_not_in_release.sh --operator` byte-scans the release binary).
+auto-update = ["selahcue-cloud/http"]
 # Read-only access, via the SAME OS-keychain/Argon2id key `selahcue-desktop` acquires, to the
 # at-rest-encrypted store selahcue-desktop now writes by default (86akgrz3b; FR-154). This shell
 # never creates, writes, or migrates that store (`open_transcript_db_at` in main.rs) — it only
@@ -168,6 +180,11 @@ tauri-plugin-opener = { version = "2", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.23"
+# Signed updater (FR-155): the same Ed25519 verifier, digest and version crates already locked in
+# this tree (selahcue-licensing, tauri); no new crate enters Cargo.lock.
+ed25519-dalek = { version = "3.0.0", default-features = false }
+sha2 = "0.11"
+semver = "1"
 tokio = { version = "1", features = ["sync"] }
 # Cross-platform free/total disk space for the Pre-service Check storage readiness (same crate +
 # version the desktop host uses in guard.rs). Read-only volume query; no new native toolchain.
@@ -186,6 +203,9 @@ selahcue-import = { path = "../selahcue-import" }
 # (`open_deck_db`, its own separate path — see that function's doc comment) stays unencrypted;
 # only the shared transcript store this shell reads (never writes) gets the `encryption` feature.
 selahcue-data = { path = "../selahcue-data" }
+# NDI's official runtime: install status for the Screens page, and the user-started download,
+# signature check and visible launch of NDI's own installer (17tnw2bmc7j).
+selahcue-ndi-runtime = { path = "../selahcue-ndi-runtime", features = ["install"] }
 # `encryption` feature deps (FR-154; 86akgrz3b) — same crates/versions as
 # `selahcue-desktop/Cargo.toml`'s twin declarations, for the duplicated `src/keys.rs` module.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"], optional = true }

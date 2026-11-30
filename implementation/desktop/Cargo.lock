@@ -2853,6 +2853,7 @@ dependencies = [
  "selahcue-data",
  "selahcue-engine",
  "selahcue-lan",
+ "selahcue-ndi-runtime",
  "selahcue-present",
  "selahcue-scripture",
  "tokio",
@@ -2933,6 +2934,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "selahcue-ndi-runtime"
+version = "0.1.0"
+dependencies = [
+ "core-foundation 0.10.1",
+ "libc",
+ "security-framework 3.7.0",
+ "ureq",
  "windows-sys 0.61.2",
 ]
 
