@@ -101,6 +101,7 @@ mod sermon_note_caveats;
 /// on an audience output; never applied while anything is live.
 mod updater;
 
+mod crash_reporting;
 /// Developer AI provider keys from the repo-root `.env` (feature `dev-keys`; OFF by default, and
 /// the file read is not compiled in without it). Temporary scaffolding for the developer-key
 /// phase — the module's own docs name what replaces it.
@@ -13070,9 +13071,13 @@ fn main() {
     // FIRST, before any thread exists: export the developer AI provider keys from the repo-root
     // `.env`. A no-op — and no file read at all — in a build without the `dev-keys` feature.
     dev_env::load();
+    // Crash reporting (17tnw2bme8h): a panic writes one scrubbed report to the local spool; nothing
+    // is sent from the hook. `upload_on_startup` (below, in setup) decides whether to send.
+    crash_reporting::install_hook();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            crash_reporting::upload_on_startup();
             #[cfg(feature = "native-account")]
             account::commands::initialize(app.handle(), app.path().app_data_dir().ok());
             // Packaged install: bring up the bundled output window (a sibling binary) BEFORE we
@@ -13346,7 +13351,9 @@ fn main() {
             transcript_merge,
             transcript_generate_notes,
             note_generation_limits,
-            security_status
+            security_status,
+            crash_reporting::crash_reports_status,
+            crash_reporting::set_crash_reports_enabled
         ])
         .run(tauri::generate_context!())
         .expect("run SelahCue operator shell");

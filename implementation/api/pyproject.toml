@@ -41,6 +41,7 @@ dependencies = [
   #   cross-web==0.7.0                  0 advisories exist for this package
   #   cryptography==50.0.2              highest ceiling <50.0.0 (fixed 50.0.0)
   #   celery[redis]==5.6.3              highest ceiling <5.2.2 (fixed 5.2.2)
+  #   sentry-sdk==2.75.0                highest ceiling <1.14.0 (fixed 1.14.0, CVE-2023-28117); 17tnw2bme8h
   #
   # Django needs a third source. Its four 2026-10-06 CVEs (CVE-2026-77050, -84429, -87890, -87975), all fixed in
   # 6.1.2, are in the GitHub Advisory DB with NO version range and in OSV with git-commit ranges only, so a
@@ -54,8 +55,8 @@ dependencies = [
   # 0.87 declares `django>=5.2` with no upper bound, so it is compatible with 6.1.
   "strawberry-graphql-django==0.96.3",
   "strawberry-graphql==0.341.2",
-  "graphql-core==3.3.1",
-  "cross-web==0.7.1",
+  "graphql-core==3.3.2",
+  "cross-web==0.9.0",
   # Ed25519 for the signed offline entitlement envelope (DEC-004). Django ships no
   # asymmetric primitives. 50.0.1 is PyPI's current latest — a wheel-only OpenSSL
   # rebuild on top of 50.0.0, where the advisory ceiling's fix actually lands.
@@ -64,6 +65,10 @@ dependencies = [
   # sweeps (beat). Redis is the broker; see CELERY_BROKER_URL in settings.
   "celery[redis]==5.7.0",
   "gunicorn==27.0.1",
+  # Crash and error reporting (17tnw2bme8h). Imported only when SENTRY_DSN is set; see
+  # selahcue_api/error_reporting.py. 2.75.0 (2026-11-12) is the newest release outside uv's
+  # 14-day exclude-newer window on 2026-11-30; it pulls in urllib3 and certifi.
+  "sentry-sdk==2.75.0",
 ]
 
 [project.optional-dependencies]
@@ -79,7 +84,7 @@ dev = [
   # Exact version from successful CI40945205792: psycopg + psycopg-binary 3.3.6,
   # cp314 wheel, 1976 tests passed. It satisfies the existing CI/Docker >=3.2,<4 bound.
   # Compatibility evidence is not an advisory-free claim; independent security review applies.
-  "psycopg[binary]==3.3.8",
+  "psycopg[binary]==3.3.9",
 ]
 
 [tool.pytest.ini_options]
