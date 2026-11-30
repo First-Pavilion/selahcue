@@ -13,7 +13,7 @@ from selahcue_api.apps.devices.models import DeviceToken
 from selahcue_api.apps.license_keys.selection import aware_utc
 from selahcue_api.apps.throttling.cloud import CloudBudgetDecision, evaluate_cloud_budget
 from selahcue_api.apps.throttling.services import BudgetOutcome
-from selahcue_api.apps.usage.cloud_ai import cloud_ai_enabled
+from selahcue_api.apps.usage.cloud_ai import CloudAiSwitchedOff, cloud_ai_enabled
 from selahcue_api.apps.usage.contracts import (
     CloudContext, ReservationDecision, ReservationRejected, ReservationState as State, SessionRequest, SttReadiness,
 )
@@ -298,6 +298,8 @@ def _provision(context, token, clock):
         }.get(error.code, Code.PROVIDER_UNAVAILABLE)) from None
     except ProviderConfigurationError:
         raise SessionRejected(Code.CLOUD_NOT_ENABLED) from None
+    except CloudAiSwitchedOff:
+        raise SessionRejected(Code.CLOUD_AI_DISABLED) from None
     if isinstance(ready, ProvisioningPending):
         raise SessionRejected(Code.PROVIDER_PROVISIONING, ready.retry_after_seconds)
     if isinstance(ready, CapacityUnavailable):

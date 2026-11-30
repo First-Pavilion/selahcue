@@ -28,19 +28,26 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Exists
 from django.utils import timezone
 
 from selahcue_api.apps.accounts.models import CustomerOrg
 from selahcue_api.apps.audit.services import record_audit_event
 from selahcue_api.apps.usage.models import CloudAiGlobalSwitch, CloudAiOrgSwitch
-from selahcue_api.graphql.context import ActorContext, StaffPermission, require_reason, require_staff_permission
+from selahcue_api.graphql.context import (
+    ActorContext, StaffPermission, has_control_characters, require_reason, require_staff_permission,
+)
 from selahcue_api.graphql.errors import ErrorCode, SafeAPIError
 
 GLOBAL_SWITCH_ID = 1
 AUDIT_ACTION = "cloud_ai.switch.set"
 AUDIT_SURFACE = "operator_cli"
+
+
+class CloudAiSwitchedOff(Exception):
+    """Raised by provisioning (`providers.provisioning.ensure_provider_ready`) inside its
+    transaction, so no provisioning demand is created while cloud AI is off."""
 
 
 class CloudAiState(StrEnum):
@@ -49,15 +56,37 @@ class CloudAiState(StrEnum):
     ORG_OFF = "ORG_OFF"
 
 
+def _shared_read(org_id: int):
+    """PostgreSQL, inside a transaction: the same read, taking FOR SHARE on the global row.
+
+    `set_cloud_ai_switch` takes FOR UPDATE on that row, so the two serialise: a decision that
+    read ON holds the share lock until it commits, and a switch-off waits for it. Once
+    `set_cloud_ai --global off` returns, every decision that saw ON has committed and every
+    later one sees OFF. FOR SHARE does not conflict with itself, so concurrent admissions do
+    not queue on each other. (The per-org row needs no lock: its writer locks the CustomerOrg
+    row, which every reservation and STT decision already holds.)"""
+    switch, org_switch = CloudAiGlobalSwitch._meta.db_table, CloudAiOrgSwitch._meta.db_table
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f'SELECT g."enabled", EXISTS (SELECT 1 FROM "{org_switch}" o '
+            f'WHERE o."org_id" = %s AND o."disabled") FROM "{switch}" g WHERE g."id" = %s FOR SHARE OF g',
+            [org_id, GLOBAL_SWITCH_ID],
+        )
+        return cursor.fetchone()
+
+
 def cloud_ai_state(org_id: int) -> CloudAiState:
     """The switch verdict for one organisation. Fails closed: anything but an explicit
     global `enabled=True` row is GLOBAL_OFF. One query: it runs inside every reservation."""
-    row = (
-        CloudAiGlobalSwitch.objects.filter(pk=GLOBAL_SWITCH_ID)
-        .annotate(org_off=Exists(CloudAiOrgSwitch.objects.filter(org_id=org_id, disabled=True)))
-        .values_list("enabled", "org_off")
-        .first()
-    )
+    if connection.vendor == "postgresql" and connection.in_atomic_block:
+        row = _shared_read(org_id)
+    else:
+        row = (
+            CloudAiGlobalSwitch.objects.filter(pk=GLOBAL_SWITCH_ID)
+            .annotate(org_off=Exists(CloudAiOrgSwitch.objects.filter(org_id=org_id, disabled=True)))
+            .values_list("enabled", "org_off")
+            .first()
+        )
     if row is None or row[0] is not True:
         return CloudAiState.GLOBAL_OFF
     if row[1]:
@@ -100,6 +129,10 @@ def set_cloud_ai_switch(actor: ActorContext | None, data: SetCloudAiSwitchData) 
     """
     staff = require_staff_permission(actor, StaffPermission.MANAGE_CLOUD_AI)
     reason = require_reason(data.reason)
+    # The actor id is printed by `set_cloud_ai --show` and stored in the audit trail; a CLI
+    # actor is free text, so a control character (an ANSI escape, a newline) is refused.
+    if has_control_characters(staff.actor_id) or staff.actor_id != staff.actor_id.strip():
+        raise SafeAPIError(ErrorCode.VALIDATION_FAILED, "The actor id contains a control character.")
     if type(data.enabled) is not bool or data.scope not in tuple(SwitchScope):
         raise SafeAPIError(ErrorCode.VALIDATION_FAILED)
     now = timezone.now()

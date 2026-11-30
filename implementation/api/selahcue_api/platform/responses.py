@@ -23,7 +23,9 @@ _STATUS_BY_CODE = {
     ErrorCode.PROVIDER_PROVISIONING: 409,
     ErrorCode.PROVISIONING_CAPACITY_EXHAUSTED: 503,
     ErrorCode.CLOUD_NOT_ENABLED: 503,
-    ErrorCode.CLOUD_AI_DISABLED: 503,
+    # 403 like POLICY_DENIED, not 503: off is the launch default and a policy, not an outage.
+    # A 5xx would read as error-rate noise and invite automatic retries (PR #481 review).
+    ErrorCode.CLOUD_AI_DISABLED: 403,
     ErrorCode.PROVIDER_UNAVAILABLE: 503,
     ErrorCode.RECONCILIATION_PENDING: 503,
     ErrorCode.POLICY_CHANGED: 409,

@@ -49,6 +49,8 @@ import test_cloud_grant_postgres as grant
 from provider_helpers import cold_provider_cache, provider_mounts  # noqa: F401  (fixtures)
 from test_cloud_grant_postgres import live_org  # noqa: F401  (fixture; NOT its autouse real_postgresql)
 from test_effective_org_plan import NOW, church, context, device, licence
+from test_provider_observations import clock, usage_runtime  # noqa: F401  (fixtures)
+from selahcue_api.apps.accounts.models import CustomerOrg
 from test_provider_provisioning import admitted_pool  # noqa: F401  (fixture)
 
 pytestmark = [pytest.mark.django_db, pytest.mark.cloud_ai_switch_default]
@@ -466,7 +468,7 @@ def test_a_grant_minted_while_the_switch_turns_off_is_discarded_not_sent(live_or
 
 
 @pytest.mark.django_db(transaction=True)
-def test_http_stt_session_replies_503_cloud_ai_disabled(live_org, monkeypatch):
+def test_http_stt_session_replies_403_cloud_ai_disabled(live_org, monkeypatch):
     """The view's own reply, authenticated at the real clock (the fixture's token is dated)."""
     _pg_only()
     _, key, token, _, _ = live_org()
@@ -487,7 +489,8 @@ def test_http_stt_session_replies_503_cloud_ai_disabled(live_org, monkeypatch):
                              content_type="application/json", headers={"Authorization": f"Bearer {raw}"})
 
     reply = post()
-    assert (reply.status_code, reply["Cache-Control"]) == (503, "no-store")
+    # 403 like POLICY_DENIED, never a 5xx: off is the launch default, not an outage.
+    assert (reply.status_code, reply["Cache-Control"]) == (403, "no-store")
     assert reply.json() == {
         "error": {"code": "CLOUD_AI_DISABLED", "message": "Cloud transcription is switched off for now."},
         "surface": "desktop", "operation": "stt_session",
@@ -496,3 +499,244 @@ def test_http_stt_session_replies_503_cloud_ai_disabled(live_org, monkeypatch):
     # reader has no usage coverage, so admission then stops at RECONCILIATION_PENDING.
     set_global(True)
     assert post().json()["error"]["code"] == "RECONCILIATION_PENDING"
+
+
+# --- Provisioning honours the switch (PR #481 review, M1) ----------------------------------
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("how", ["global_off", "org_off"])
+def test_ensure_provider_ready_refuses_inside_its_transaction_and_queues_no_demand(admitted_pool, how):
+    """An admission that passed the switch just before it turned off reaches provisioning;
+    the check inside `ensure_provider_ready`'s transaction stops it creating a demand."""
+    _pg_only()
+    from selahcue_api.apps.providers.models import ProvisioningDemand
+    from selahcue_api.apps.providers.provisioning import ensure_provider_ready
+    from selahcue_api.apps.usage.cloud_ai import CloudAiSwitchedOff
+    from test_provider_provisioning import NOW as PNOW, make_demand
+
+    ctx, token = make_demand()
+    org = CustomerOrg.objects.get(pk=ctx.org_id)
+    _switch_off(org, how)
+    with pytest.raises(CloudAiSwitchedOff):
+        ensure_provider_ready(ctx, authenticated_token_id=token.pk, clock=lambda: PNOW)
+    assert not ProvisioningDemand.objects.filter(org=org).exists()
+    # Control: switched on, the same call queues a demand.
+    set_global(True)
+    set_org(org, True)
+    ensure_provider_ready(ctx, authenticated_token_id=token.pk, clock=lambda: PNOW)
+    assert ProvisioningDemand.objects.filter(org=org).count() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_switch_off_racing_admission_into_provisioning_reaches_the_client_as_cloud_ai_disabled(
+    admitted_pool, monkeypatch,
+):
+    """The admission passed the switch, then it turned off before provisioning ran (the
+    `_provision` call sits outside the admission transaction). The device must get
+    CLOUD_AI_DISABLED, with a DENIED audit row and no demand."""
+    _pg_only()
+    from selahcue_api.apps.providers.models import ProvisioningDemand
+
+    org = church()
+    token, _ = grant.token_for(device(licence(org)))
+    set_global(True)
+    real = sessions.ensure_provider_ready
+
+    def switch_off_first(*args, **kwargs):
+        set_global(False)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(sessions, "ensure_provider_ready", switch_off_first)
+    request = grant.command()
+    assert grant.submit(token, request, grant.deps()) == "CLOUD_AI_DISABLED"
+    assert not ProvisioningDemand.objects.filter(org=org).exists()
+    assert grant.audits(request).get().reason == "CLOUD_AI_DISABLED"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("how", ["global_off", "org_off"])
+def test_a_demand_queued_while_on_provisions_nothing_after_the_switch_turns_off(
+    admitted_pool, provider_mounts, monkeypatch, how,
+):
+    """The worker path: a demand queued while cloud AI was on, then the switch turns off, then
+    the Celery provisioning task runs. It must not create a Deepgram key; the chain is deferred
+    and resumes when the switch is on again (control)."""
+    _pg_only()
+    from selahcue_api.apps.providers.adapters import deepgram_admin
+    from selahcue_api.apps.providers.adapters.contracts import Created
+    from selahcue_api.apps.providers.bootstrap import initialize_provider_runtime
+    from selahcue_api.apps.providers.contracts import ProviderPartialIdentity, SecretBytes
+    from selahcue_api.apps.providers.models import ProviderCredential
+    from selahcue_api.apps.providers.provisioning import ensure_provider_ready, provision_mapping
+    from test_provider_provisioning import NOW as PNOW, make_demand
+
+    set_global(True)
+    ctx, token = make_demand()
+    org = CustomerOrg.objects.get(pk=ctx.org_id)
+    pending = ensure_provider_ready(ctx, authenticated_token_id=token.pk, clock=lambda: PNOW)
+    provider_mounts("provisioner", capable=True, stt=True, provisioning=True)
+    initialize_provider_runtime(entrypoint="operator")
+    created = []
+
+    def create(request, credential):
+        created.append(request.operation)
+        return Created(ProviderPartialIdentity(request.scope, request.project_id, None, "ready-key"),
+                       SecretBytes(b"never-store-plaintext"), None, "test-receipt", PNOW)
+
+    monkeypatch.setattr(deepgram_admin, "mutate", create)
+    _switch_off(org, how)
+    assert provision_mapping(pending.mapping_id, clock=lambda: PNOW).state == "QUEUED"
+    assert created == []
+    assert not ProviderCredential.objects.get(pk=pending.mapping_id).external_api_key_id
+    # Control: switched back on, the next poll creates the key.
+    set_global(True)
+    set_org(org, True)
+    assert provision_mapping(pending.mapping_id, clock=lambda: PNOW + timedelta(seconds=10)).state == "READY"
+    assert len(created) == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_no_replacement_is_allocated_while_cloud_ai_is_off(admitted_pool, provider_mounts, monkeypatch):
+    """`_replacement`: a chain waiting for capacity after a failed key allocates no
+    replacement (a new provider claim) while the switch is off; it does once it is on."""
+    _pg_only()
+    from selahcue_api.apps.providers.adapters import deepgram_admin
+    from selahcue_api.apps.providers.adapters.contracts import CleanupConfirmed, Created
+    from selahcue_api.apps.providers.bootstrap import initialize_provider_runtime
+    from selahcue_api.apps.providers.contracts import AdminOperation, ProviderPartialIdentity
+    from selahcue_api.apps.providers.models import ProviderResourceClaim
+    from selahcue_api.apps.providers.provisioning import ensure_provider_ready, provision_mapping
+    from test_provider_provisioning import NOW as PNOW, make_demand
+
+    set_global(True)
+    ctx, token = make_demand()
+    original = ensure_provider_ready(ctx, authenticated_token_id=token.pk, clock=lambda: PNOW).mapping_id
+    provider_mounts("provisioner", capable=True, stt=True, provisioning=True)
+    initialize_provider_runtime(entrypoint="operator")
+
+    def response(request, credential):
+        identity = ProviderPartialIdentity(request.scope, request.project_id, None,
+                                           request.api_key_id or f"key-{request.mapping_id}")
+        if request.operation == AdminOperation.DG_CREATE_KEY:
+            return Created(identity, None, PNOW + timedelta(days=1), "known-key-receipt", PNOW)
+        return CleanupConfirmed(identity, "confirmed-delete-receipt")
+
+    monkeypatch.setattr(deepgram_admin, "mutate", response)
+    # The same sequence as test_provider_provisioning's replacement test, up to WAITING_CAPACITY.
+    for delay, expected in ((0, "RECOVERY_REQUIRED"), (5, "RECOVERY_REQUIRED"), (6, "WAITING_CAPACITY")):
+        assert provision_mapping(original, clock=lambda: PNOW + timedelta(seconds=delay)).state == expected
+    set_global(False)
+    result = provision_mapping(original, clock=lambda: PNOW + timedelta(seconds=7))
+    assert (result.state, result.mapping_id) == ("WAITING_CAPACITY", original)
+    assert ProviderResourceClaim.objects.count() == 1
+    set_global(True)  # control
+    result = provision_mapping(original, clock=lambda: PNOW + timedelta(seconds=13))
+    assert result.state == "QUEUED" and result.mapping_id != original
+    assert ProviderResourceClaim.objects.count() == 2
+
+
+# --- The switch write serialises with in-flight decisions (PR #481 review, L2) -------------
+
+
+@pytest.mark.django_db(transaction=True)
+def test_switching_off_waits_for_a_decision_that_already_read_on():
+    """A decision transaction that read ON holds FOR SHARE on the global row until it
+    commits, and `set_cloud_ai_switch` (FOR UPDATE) waits for it. So when `--global off`
+    returns, nothing that saw ON is still in flight."""
+    _pg_only()
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+    from threading import Event
+
+    from django.db import connections, transaction
+
+    org = church()
+    set_global(True)
+    reading, release = Event(), Event()
+
+    def decision():
+        try:
+            with transaction.atomic():
+                state = cloud_ai_state(org.pk)
+                reading.set()
+                assert release.wait(10)
+                return state
+        finally:
+            connections.close_all()
+
+    def switch_off():
+        try:
+            return set_global(False)
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        in_flight = pool.submit(decision)
+        assert reading.wait(5)
+        flip = pool.submit(switch_off)
+        try:
+            with pytest.raises(FutureTimeout):
+                flip.result(timeout=1)  # blocked behind the share lock
+        finally:
+            release.set()
+        assert in_flight.result(timeout=10) is CloudAiState.ENABLED
+        flip.result(timeout=10)
+    assert cloud_ai_state(org.pk) is CloudAiState.GLOBAL_OFF
+
+
+# --- Off never strands usage that was admitted while on (PR #481 review, L3) ---------------
+
+
+def test_issued_stt_and_notes_still_settle_release_and_reconcile_while_off(usage_runtime, clock):
+    from django.db import transaction
+
+    from provider_helpers import DEEPGRAM, identity
+    from selahcue_api.apps.usage.contracts import UTCInterval
+    from selahcue_api.apps.usage.reconciliation import reconcile_org, settlement_floor
+    from selahcue_api.apps.usage.services import release_notes_failure, settle_notes_success
+    from test_provider_observations import NOW as RNOW, begin_scan
+    from test_provider_reservation_binding import active_mapping
+    from test_usage_reconciliation import MONDAY, observed, reserve_stt, set_issued
+
+    org = church()
+    install = device(licence(org, "PRO"))  # two notes: FREE allows one a week
+    mapping = active_mapping(org, identity(key="switch-off-settles"))
+    set_global(True)
+    at = RNOW - timedelta(minutes=30)
+    issued = reserve_stt(install, mapping.mapping_id, at)
+    set_issued(issued, at, minted=at + timedelta(seconds=30))
+    settled_note = reserve_notes_job(context(install, "notes", at), uuid4(), DIGEST, at)
+    released_note = reserve_notes_job(context(install, "notes", at), uuid4(), DIGEST, at)
+
+    set_global(False)
+    with transaction.atomic():
+        settle_notes_success(settled_note.reservation_id, at)
+    release_notes_failure(released_note.reservation_id, at)
+    floor = settlement_floor(issued)
+    usage_runtime()
+    clock.value = floor
+    scan = begin_scan(DEEPGRAM, interval=UTCInterval(MONDAY, floor), start=clock())
+    observed(scan, [], clock())
+    assert reconcile_org(org.pk, clock(), clock=clock).settled_reservations == (issued.pk,)
+    states = dict(UsageReservation.objects.filter(org=org).values_list("pk", "state"))
+    assert states == {issued.pk: "SETTLED", settled_note.reservation_id: "SETTLED",
+                      released_note.reservation_id: "RELEASED"}
+    assert cloud_ai_state(org.pk) is CloudAiState.GLOBAL_OFF
+
+
+def test_actor_with_a_control_character_is_refused_before_any_write():
+    for actor_id in ("ops\x1b[2J", "ops\nfake line", " ops"):
+        actor = ActorContext(kind=ActorKind.STAFF, actor_id=actor_id,
+                             staff_permissions=frozenset({StaffPermission.MANAGE_CLOUD_AI}))
+        with pytest.raises(SafeAPIError):
+            set_cloud_ai_switch(actor, SetCloudAiSwitchData(SwitchScope.GLOBAL, True, REASON))
+    assert not CloudAiGlobalSwitch.objects.exists()
+    assert not AuditEvent.objects.filter(action=AUDIT_ACTION).exists()
+
+
+def test_org_change_output_says_inherit_not_on(capsys):
+    org = church()
+    call_command("set_cloud_ai", "--org", str(org.pk), "off", "--actor", "ops-1", "--reason", REASON)
+    assert ": inherit -> off (audit event" in capsys.readouterr().out
+    call_command("set_cloud_ai", "--global", "on", "--actor", "ops-1", "--reason", REASON)
+    assert ": off -> on (audit event" in capsys.readouterr().out

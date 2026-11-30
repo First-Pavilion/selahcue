@@ -37,7 +37,8 @@ _ORG_STATES = {"off": False, "inherit": True}
 
 
 def _org(value: str) -> CustomerOrg:
-    lookup = {"pk": int(value)} if value.isdigit() else {"slug": value}
+    # isascii: str.isdigit() also accepts e.g. "²", which int() then refuses.
+    lookup = {"pk": int(value)} if value.isascii() and value.isdigit() else {"slug": value}
     org = CustomerOrg.objects.filter(**lookup).first()
     if org is None:
         raise CommandError(f"No organisation with id or slug {value!r}.")
@@ -74,9 +75,10 @@ class Command(BaseCommand):
             result = set_cloud_ai_switch(staff_actor(options["actor"], StaffPermission.MANAGE_CLOUD_AI), data)
         except SafeAPIError as error:
             raise CommandError(f"{error.code.value}: {error}") from error
+        words = ("off", "on") if result.scope is SwitchScope.GLOBAL else ("off", "inherit")
         self.stdout.write(self.style.SUCCESS(
             f"cloud AI {result.scope.value} {result.target_id}: "
-            f"{'on' if result.before_enabled else 'off'} -> {'on' if result.after_enabled else 'off'} "
+            f"{words[result.before_enabled]} -> {words[result.after_enabled]} "
             f"(audit event {result.audit_event_id})"
         ))
 
