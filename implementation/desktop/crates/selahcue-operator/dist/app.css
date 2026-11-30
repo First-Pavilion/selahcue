@@ -8687,8 +8687,12 @@
 .pp-optin-btn.set-inert { opacity: 0.55; cursor: not-allowed; }
 .pp-optin-btn.set-inert:hover { background: var(--sc-primary); }
 
-/* About & Licensing — the update-status row's trailing SOON badge + disabled action. */
+/* About & Licensing — the signed-update row (FR-155): status badge + actions, a progress bar
+   while downloading, and the live-guard note. */
 .ab-update-actions { display: flex; gap: 10px; align-items: center; flex: none; }
+.ab-update-main { min-width: 0; }
+.ab-update-progress { display: block; width: 100%; max-width: 320px; height: 6px; margin-top: 8px; accent-color: var(--sc-primary); }
+.ab-update-live { color: var(--sc-warn); }
 
 /* Appearance — the mini stage-output preview (581:346). A static, non-interactive facsimile of
    the real stage output (aria-hidden — it previews nothing live yet, since none of the controls

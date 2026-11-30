@@ -302,6 +302,18 @@ jobs:
             throw "A developer-key signature is present in an artefact this workflow ships, or the scan could not prove it read one. See the step log for the artefact path and the matched string."
           }
 
+      # FR-155 (86ak0qmza): the DEVELOPMENT updater public key must not be in the operator exe
+      # this installer bundles; a release build must trust only the owner's release updater keys.
+      # Same effect-level shape as dev_key_not_in_release.sh, on the exact shipped binary.
+      - name: Development updater key absent from the shipped operator
+        working-directory: ${{ github.workspace }}
+        shell: pwsh
+        run: |
+          python scripts/dev_key_scan.py --updater-release implementation/desktop/crates/selahcue-operator/target/release/selahcue-operator.exe
+          if ($LASTEXITCODE -ne 0) {
+            throw "The development updater key is in the shipped operator, or the scan could not read it."
+          }
+
       - name: Require installer before upload
         shell: pwsh
         run: |

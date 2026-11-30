@@ -2194,6 +2194,20 @@ EXPECTED_MIN_CHECKS = 3257
 # Confirm disabled under focus keeps focus inside the consent dialog, and its control (+2); the
 # download dialog takes focus when it appears (+1).
 EXPECTED_MIN_CHECKS = 3267
+# 3267 -> 3291 (signed auto-update, 86ak0qmza / FR-155, incl. security review round 1; merged
+# after W3 timers and dialogs part 2): measured, 0 new FAIL. +24 net. The two
+# "update check is honestly inert" About checks were retired. Added: no check at startup, idle /
+# unavailable / available / downloading (progress) / verified / installing / rejected / offline
+# states, the dev-key badge, Download and Install disabled while live and sending nothing,
+# re-enabled when cleared, and update state only on the About page. Sleeps are kept at 5 ms so
+# the run stays inside the 90 s virtual-time budget (at 40 ms it overran: NO RESULTS BLOCK).
+# Of these, review round 1 added one: going live between
+# the Install click and the host's re-check cancels the install, and the page follows the host
+# back to VERIFIED with the reason.
+EXPECTED_MIN_CHECKS = 3291
+# 3291 -> 3292 (86ak0qmza security review round 2): measured, 0 new FAIL. +1: a notify-only
+# platform (macOS, Linux) announces the version and the download page with no Download/Install.
+EXPECTED_MIN_CHECKS = 3292
 
 
 def find_chrome():
@@ -3123,6 +3137,41 @@ STUB = _CHAPTER_FIXTURE_SCRIPT + r"""
     // but NOT bundled (loads from an on-disk cache at runtime, feature `download`) and so is the
     // one real `downloadable:true` entry this command ever returns today (Cody's review of PR #68
     // caught the fixture under-counting this at five).
+    // FR-155 signed updater (86ak0qmza; settings-about.js). window.__upd is the fake HOST state;
+    // the real decisions (signature, anti-rollback, live guard) are Rust-tested in src/updater.
+    // The fake mirrors the host's refusals so the page is exercised against them, not around them.
+    if (cmd === "update_status" || cmd === "update_check" || cmd === "update_download" || cmd === "update_install") {
+      var U = window.__upd = window.__upd || {phase:"idle", installed_version:"0.1.0", offered_version:null,
+        size_bytes:null, received_bytes:0, error_code:null, rejected:false,
+        message:"Check for updates when you're ready.", live_blocker:null, development_key:true};
+      var snap = function(extra){ return Promise.resolve(Object.assign({}, U, extra || {})); };
+      if (cmd === "update_check") {
+        Object.assign(U, {error_code:null, rejected:false, received_bytes:0}, window.__updNext ||
+          {phase:"available", offered_version:"0.2.0", size_bytes:1000000, message:"Version 0.2.0 is available (1 MB)."});
+      }
+      if (cmd === "update_download") {
+        if (U.live_blocker) return snap({error_code:"live", message:"Not while live: " + U.live_blocker + "."});
+        U.phase = "downloading"; U.received_bytes = 400000; U.message = "Downloading…";
+        return new Promise(function(res){ setTimeout(function(){
+          Object.assign(U, {phase:"verified", received_bytes:U.size_bytes,
+            message:"Version 0.2.0 is downloaded and verified. Install when nothing is live."});
+          res(Object.assign({}, U));
+        }, 20); });
+      }
+      if (cmd === "update_install") {
+        if (U.live_blocker) return snap({error_code:"live", message:"Not while live: " + U.live_blocker + "."});
+        U.phase = "installing"; U.message = "Preparing to install…";
+        // The host's step 2 re-checks liveness before launching; window.__updFinishLive makes
+        // that re-check find something live, which cancels the install (back to verified).
+        var wentLive = window.__updFinishLive;
+        setTimeout(function(){
+          if (wentLive) Object.assign(U, {phase:"verified", error_code:"live",
+            message:"The update was not installed: " + wentLive + ". It is still ready; install it when nothing is live."});
+          else U.message = "Installing… SelahCue will restart on the new version.";
+        }, 20);
+      }
+      return snap();
+    }
     if (cmd === "list_translations") return Promise.resolve({translations:[
       {code:"KJV", name:"King James Version", downloadable:false, available:true},
       {code:"WEB", name:"World English Bible", downloadable:false, available:true},
@@ -17704,11 +17753,130 @@ DRIVER = r"""
         ok(/Young's Literal Translation/.test(abRows[5].textContent) && !/Public Domain/.test(abRows[5].textContent),
            "Settings/About: the one downloadable (not-yet-installed) translation does NOT get the Public Domain badge its bundled siblings get — the code reads downloadable, not a hardcoded assumption every entry is bundled");
 
-        // Update status: honestly inert — a real, disabled, labelled control, never a fake "UP TO DATE".
-        ok(el("ab-check-update").disabled && el("ab-check-update").getAttribute("aria-disabled") === "true",
-           "Settings/About: 'Check for updates' is a real disabled control (no update mechanism exists yet) — not a live-looking button that would silently no-op");
-        ok(!/UP TO DATE/.test(el("set-page-about").textContent),
-           "Settings/About: no fabricated 'UP TO DATE' status — this build has no update-check mechanism to report one from");
+        // === Signed updates (FR-155, 86ak0qmza): available / downloading / verified / failed /
+        // blocked while live. Driven by the fake host's update_* commands (window.__upd).
+        // try/catch: a throw here must surface as a named FAIL, not as "NO RESULTS BLOCK".
+        try {
+          function _updCalls(cmd){ return window.__calls.filter(function(c){ return c.cmd === cmd; }).length; }
+          function _updReopen(){ window.__resetSettingsAboutForTest(); setSettingsPage("about"); }
+          ok(_updCalls("update_status") >= 1,
+             "Updates: opening About reads the host's update_status (no update check at startup)");
+          ok(_updCalls("update_check") === 0,
+             "Updates: nothing checks for updates until the operator asks (offline-first)");
+          ok(el("ab-update-badge").textContent === "NOT CHECKED" && !el("ab-check-update").disabled,
+             "Updates: idle state reads NOT CHECKED with a live Check button (\"" + el("ab-update-badge").textContent + "\")");
+          ok(!el("ab-update-devkey").hidden,
+             "Updates: a build trusting the DEVELOPMENT updater key says so on the page");
+          ok(!/UP TO DATE/.test(el("ab-update-row").textContent),
+             "Updates: no 'UP TO DATE' claim before a check has actually run");
+
+          // Unavailable (no key/feed configured, or not in this build): honestly inert.
+          window.__upd.phase = "unavailable"; window.__upd.message = "Updates are not configured in this build.";
+          _updReopen(); await sleep(5);
+          ok(el("ab-check-update").disabled && el("ab-check-update").getAttribute("aria-disabled") === "true" &&
+             el("ab-update-badge").textContent === "UNAVAILABLE",
+             "Updates: an unconfigured build shows UNAVAILABLE with a disabled, aria-disabled Check button");
+          window.__upd.phase = "idle";
+          _updReopen(); await sleep(5);
+
+          // Available.
+          el("ab-check-update").click(); await sleep(5);
+          ok(_updCalls("update_check") === 1, "Updates: Check calls update_check exactly once");
+          ok(el("ab-update-badge").textContent === "AVAILABLE" && el("ab-update-row").getAttribute("data-update-phase") === "available",
+             "Updates: a verified newer version reads AVAILABLE");
+          ok(!el("ab-download-update").hidden && !el("ab-download-update").disabled && /0\.2\.0/.test(el("ab-download-update").textContent),
+             "Updates: Download is offered and names the version (\"" + el("ab-download-update").textContent + "\")");
+          ok(el("ab-install-update").hidden, "Updates: Install is not offered before the download verified");
+
+          // Blocked while live: download refused in the page AND by the (fake) host.
+          window.__upd.live_blocker = "scripture is on the audience output";
+          _updReopen(); await sleep(5);
+          ok(el("ab-download-update").disabled && !el("ab-update-live").hidden && /Not while live/.test(el("ab-update-live").textContent),
+             "Updates: while live, Download is disabled and the page says why (\"" + el("ab-update-live").textContent.slice(0, 60) + "\")");
+          el("ab-download-update").click(); await sleep(5);
+          ok(_updCalls("update_download") === 0, "Updates: a disabled Download sends nothing to the host while live");
+          window.__upd.live_blocker = null;
+          _updReopen(); await sleep(5);
+          ok(!el("ab-download-update").disabled && el("ab-update-live").hidden,
+             "Updates: clearing the output re-enables Download (positive control for the live guard)");
+
+          // Downloading -> verified.
+          el("ab-download-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "DOWNLOADING" && !el("ab-update-progress").hidden && el("ab-update-progress").value === 40,
+             "Updates: downloading shows DOWNLOADING with real progress (" + el("ab-update-progress").value + "%)");
+          ok(el("ab-check-update").disabled, "Updates: Check is disabled while a download runs");
+          await sleep(40);
+          ok(el("ab-update-badge").textContent === "VERIFIED" && el("ab-update-progress").hidden,
+             "Updates: a downloaded file whose hash matched the signed value reads VERIFIED");
+          ok(!el("ab-install-update").hidden && !el("ab-install-update").disabled && el("ab-download-update").hidden,
+             "Updates: Install is offered only once verified");
+
+          // Install blocked while live, then allowed.
+          window.__upd.live_blocker = "a plan item is on the audience output";
+          _updReopen(); await sleep(5);
+          ok(el("ab-install-update").disabled && /plan item/.test(el("ab-update-live").textContent),
+             "Updates: Install is disabled while a plan item is live — the app never restarts mid-service");
+          el("ab-install-update").click(); await sleep(5);
+          ok(_updCalls("update_install") === 0, "Updates: a disabled Install sends nothing to the host");
+          window.__upd.live_blocker = null;
+          _updReopen(); await sleep(5);
+          el("ab-install-update").click(); await sleep(5);
+          ok(_updCalls("update_install") === 1 && el("ab-update-badge").textContent === "INSTALLING",
+             "Updates: with nothing live, Install hands off to the host and reads INSTALLING");
+
+          // Something went live between the click and the host's re-check: the install is
+          // cancelled (no exit), and the page follows the host back to VERIFIED and says why.
+          window.__upd.phase = "verified";
+          window.__updFinishLive = "a timer is running";
+          _updReopen(); await sleep(5);
+          el("ab-install-update").click(); await sleep(90);
+          ok(el("ab-update-badge").textContent === "VERIFIED" && /not installed: a timer is running/.test(el("ab-update-msg").textContent) &&
+             !el("ab-install-update").hidden,
+             "Updates: going live before the installer starts cancels the install and the page says so (\"" + el("ab-update-msg").textContent.slice(0, 60) + "\")");
+          window.__updFinishLive = null;
+
+          // Failed: a rejected (bad signature) feed is a visible security failure, not silence.
+          window.__upd.phase = "idle";
+          window.__updNext = {phase:"failed", offered_version:null, size_bytes:null, rejected:true,
+            error_code:"bad_signature", message:"The update's signature did not verify. Nothing was installed."};
+          _updReopen(); await sleep(5);
+          el("ab-check-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "REJECTED" && el("ab-update-badge").classList.contains("pp-badge-danger") &&
+             /signature did not verify/.test(el("ab-update-msg").textContent),
+             "Updates: a bad signature reads REJECTED and says nothing was installed");
+          ok(el("ab-download-update").hidden && el("ab-install-update").hidden,
+             "Updates: a rejected update offers neither Download nor Install");
+          ok(el("ab-update-msg").getAttribute("role") === "status",
+             "Updates: status changes are announced to assistive tech");
+          window.__updNext = {phase:"failed", offered_version:null, size_bytes:null, rejected:false,
+            error_code:"offline", message:"Couldn't reach the update service. SelahCue works normally offline."};
+          el("ab-check-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "FAILED" && !el("ab-check-update").disabled,
+             "Updates: offline is an ordinary, retryable FAILED, not a security rejection");
+
+          // Notify-only platforms (macOS, Linux): an available update is announced with where to
+          // get it, and the page offers neither Download nor Install.
+          window.__updNext = {phase:"available", offered_version:"0.2.0", size_bytes:1000000, notify_only:true,
+            download_page:"https://selahcue.example/download", rejected:false, error_code:null,
+            message:"Version 0.2.0 is available. Download it from the SelahCue download page and install it when nothing is live."};
+          el("ab-check-update").click(); await sleep(5);
+          ok(el("ab-update-badge").textContent === "AVAILABLE" && el("ab-download-update").hidden && el("ab-install-update").hidden &&
+             /selahcue\.example\/download/.test(el("ab-update-msg").textContent),
+             "Updates: a notify-only platform announces the version and the download page, with no Download or Install");
+          window.__updNext = null;
+          window.__upd.notify_only = false;
+
+          // Operator-only: every update element lives inside the Settings page, none elsewhere.
+          var updEls = document.querySelectorAll('[id^="ab-update"], #ab-check-update, #ab-download-update, #ab-install-update');
+          ok(updEls.length >= 8 && Array.prototype.every.call(updEls, function(n){ return !!n.closest("#set-page-about"); }),
+             "Updates: update state renders only on the operator's About page (" + updEls.length + " elements)");
+          window.__updNext = null;
+          window.__upd = null;
+        } catch (updErr) {
+          ok(false, "Updates: the update-state block threw (" + updErr + ")");
+          window.__updNext = null;
+          window.__upd = null;
+        }
 
         // DPA row: driven by the REAL providers_view().any_cloud_enabled — flips with real state,
         // never a static "SHOWN WITH CLOUD" pill regardless of whether cloud is actually on. This

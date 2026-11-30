@@ -97,6 +97,10 @@ mod notes_export_tests;
 /// Requested-but-empty caveats on the persisted sermon-note draft (86akmfn54).
 mod sermon_note_caveats;
 
+/// Signed application updates with anti-rollback (FR-155, 86ak0qmza). Operator-only state: never
+/// on an audience output; never applied while anything is live.
+mod updater;
+
 /// Developer AI provider keys from the repo-root `.env` (feature `dev-keys`; OFF by default, and
 /// the file read is not compiled in without it). Temporary scaffolding for the developer-key
 /// phase — the module's own docs name what replaces it.
@@ -13141,6 +13145,8 @@ fn main() {
             } else {
                 selahcue_lan::LinkStatus::local()
             };
+            // FR-155: no network I/O here; checks run only when the operator asks.
+            app.manage(updater::commands::build(app));
             app.manage(AppState {
                 backend,
                 deck: Mutex::new(ws),
@@ -13164,6 +13170,10 @@ fn main() {
             let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
+            updater::commands::update_status,
+            updater::commands::update_check,
+            updater::commands::update_download,
+            updater::commands::update_install,
             #[cfg(feature = "native-account")]
             account::commands::account_view,
             #[cfg(feature = "native-account")]
