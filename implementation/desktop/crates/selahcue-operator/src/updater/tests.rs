@@ -1475,6 +1475,18 @@ fn the_ratchet_write_is_durable_and_a_damaged_ratchet_fails_closed() {
             Err(UpdateError::RatchetUnreadable)
         );
     }
+    // A ratchet that exists but cannot even be OPENED fails closed too, not "no floor". A
+    // self-referencing symlink makes open() fail with ELOOP, as root as well (unlike a mode bit).
+    #[cfg(unix)]
+    {
+        let looped = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink("ratchet.json", looped.path().join("ratchet.json")).unwrap();
+        assert_eq!(
+            load_ratchet(looped.path()),
+            Err(UpdateError::RatchetUnreadable),
+            "an unopenable ratchet must not read as absent"
+        );
+    }
     // And through the state machine: no offer, and the feed is never fetched.
     let key = fresh_key();
     let r = rig(
