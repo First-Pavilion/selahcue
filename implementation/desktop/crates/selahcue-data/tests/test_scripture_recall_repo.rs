@@ -262,7 +262,7 @@ fn a_v25_database_upgrades_in_place_with_empty_history_and_favourites() {
             "INSERT INTO deck (name, deck_json) VALUES ('Kept', '{\"id\":7}');
              DROP TABLE scripture_history;
              DROP TABLE scripture_favourite;
-             DROP TABLE transcript_gap;
+             DROP TABLE transcript_gap; ALTER TABLE session_state DROP COLUMN timers; ALTER TABLE autosave_slot DROP COLUMN timers;
              PRAGMA user_version = 25;",
         )
         .unwrap();

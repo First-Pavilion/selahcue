@@ -4,8 +4,9 @@ SelahCue's optional **NDI output** (Screens page → "NDI OUTPUT") broadcasts a 
 feed as an NDI source. It is compiled only under `--features ndi` on `selahcue-desktop`, via the
 [`grafton-ndi`](https://crates.io/crates/grafton-ndi) crate. Since grafton-ndi 3 nothing is linked
 at build time: the crate ships its own NDI 6.4 declarations and **loads the NDI runtime (`libndi`)
-with dlopen when the first sender starts**. The headers below still gate `make ndi-preflight` and
-the dev targets.
+with dlopen when the first sender starts**. The build reads no SDK file and needs no
+`NDI_SDK_DIR`; only the runtime library matters, and it is what `make ndi-preflight` and the
+dev targets' NDI auto-detection check for.
 
 At run time the packaged output host loads its **bundled** runtime by absolute path (beside the
 `.exe` on Windows, `Contents/Frameworks/libndi.dylib` on macOS) and does not search. Anywhere else
@@ -16,21 +17,20 @@ dev targets set `NDI_RUNTIME_DIR_V6` to this tree. NDI Tools' own installer may 
 variable, which a dev run would then prefer. A load failure is logged once as
 `[ndi] NDI output unavailable, runtime did not load: …` and NDI stays off.
 
-To keep the build **self-contained** — no reliance on a system-installed SDK or another app's copy
-— the SDK lives here, and the build points `grafton-ndi` at it with the `NDI_SDK_DIR` environment
-variable. The `make output-ndi` / `make launch-ndi` targets set `NDI_SDK_DIR` to this directory
-automatically (see the root `Makefile` and `make ndi-preflight`).
+To keep dev runs **self-contained** (no reliance on a system-installed runtime or another app's
+copy) the runtime lives here. The dev targets point grafton-ndi at it with `NDI_RUNTIME_DIR_V6`
+(see the root `Makefile` and `make ndi-preflight`).
 
-## Layout (what the build expects)
+## Layout (what the dev targets expect)
 
-Per OS, `grafton-ndi`'s `build.rs` looks under `NDI_SDK_DIR` for `include/Processing.NDI.Lib.h`
-and a platform library:
+The file that must exist per OS is the runtime grafton-ndi loads. The headers that
+`fetch_ndi_sdk.sh` also copies are kept for reference and are not read by the build:
 
 ```
 implementation/desktop/vendor/ndi/
-  macos/    include/Processing.NDI.Lib.h (+ the other Processing.NDI.*.h)   lib/libndi.dylib
-  linux/    include/Processing.NDI.Lib.h                                    lib/x86_64-linux-gnu/libndi.so
-  windows/  include/Processing.NDI.Lib.h                                    lib/x64/Processing.NDI.Lib.x64.lib (+ .dll)
+  macos/    lib/libndi.dylib
+  linux/    lib/x86_64-linux-gnu/libndi.so.6  (a link to libndi.so, made by fetch_ndi_sdk.sh)
+  windows/  lib/x64/Processing.NDI.Lib.x64.dll
 ```
 
 ## Populating it
@@ -46,7 +46,7 @@ scripts/fetch_ndi_sdk.sh /path/to/NDI\ SDK\ for\ macOS
 Then build/run with NDI on:
 
 ```
-make ndi-preflight                  # verifies this dir is populated for your OS
+make ndi-preflight                  # verifies the runtime for your OS is here
 make output-ndi                     # output window with NDI transmission (or: make launch-ndi)
 ```
 
@@ -61,15 +61,18 @@ make output-ndi                     # output window with NDI transmission (or: m
    not rename the library; redistribution terms apply). Product/legal must approve bundling the
    runtime in a released SelahCue build.
 
-## Packaging into a shipped app (follow-up, owned by the release pipeline)
+## Packaging into a shipped app
 
-For a distributed build, the runtime (`libndi.dylib` / `libndi.so` / `Processing.NDI.Lib.x64.dll`)
-must travel **inside** the app bundle and be found at run time:
+The packaged output host loads only the runtime bundled with it, and each installer build checks
+the built artefact, not just its configuration:
 
-- **macOS (.app):** copy `libndi.dylib` into `Contents/Frameworks/` and add an `@executable_path/
-  ../Frameworks` rpath (the dylib's install name is `@rpath/libndi.dylib`).
-- **Windows:** ship `Processing.NDI.Lib.x64.dll` next to the `.exe`.
-- **Linux:** ship `libndi.so` and set an `$ORIGIN` rpath.
-
-For local dev, `make output-ndi` sets the loader path to this `vendor/ndi/<os>/lib` directory so the
-runtime is found without a system install.
+- **macOS (.app):** `libndi.dylib` in `Contents/Frameworks/` and the sidecar linked with an
+  `@executable_path/../Frameworks` rpath (the dylib's install name is `@rpath/libndi.dylib`).
+  `scripts/build_macos_installer.py` refuses a bundle whose dylib is missing or differs from this
+  tree's, or whose sidecar slices lack that rpath.
+- **Windows:** `Processing.NDI.Lib.x64.dll` next to `selahcue-output.exe`. The installer workflow
+  downloads it from the public NDI redistributable, refuses it without a valid Authenticode
+  signature from an NDI publisher, records its SHA-256 in `ndi-runtime.json`, and
+  `scripts/check_windows_bundle.py` checks the built NSIS installer ships that same file beside
+  the output host.
+- **Linux:** ship `libndi.so.6` and set an `$ORIGIN` rpath (not yet covered by a check).

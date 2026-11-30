@@ -334,13 +334,12 @@
         let bigText = "–:––";
         if (!t) {
           // no timer
-        } else if (t.time_up) {
-          bigText = "TIME UP";
-          big.classList.add("up");
         } else {
-          const secs = t.remaining_secs != null ? t.remaining_secs : t.elapsed_secs;
-          bigText = fmtClock(secs);
-          if (t.warn) big.classList.add("warn");
+          // What the stage shows for the selected timer, per its TIME UP behaviour (W3).
+          const sel = Array.isArray(view.timers) ? view.timers.find((x) => x.selected) : null;
+          const r = timerReadout(t, sel);
+          bigText = r.text;
+          if (r.cls) big.classList.add(r.cls);
         }
         big.textContent = bigText;
         // Topbar timer chip mirrors the readout (hidden when no timer is active).
@@ -363,6 +362,7 @@
         }
 
         renderOutputs(view);
+        if (window.__syncTimers) window.__syncTimers(view);
 
         // The live-adjust + pause/reset buttons act on an active timer only.
         const hasTimer = !!view.timer;
@@ -3511,6 +3511,25 @@
         return Math.floor(secs / 60) + ":" + String(secs % 60).padStart(2, "0");
       }
 
+      // A timer's readout exactly as the stage draws it (selahcue-present `with_time_up` +
+      // `timer_readout`). The wire's `time_up` is the raw countdown state, true at zero for every
+      // behaviour, so the behaviour decides the words: show_message -> the timer's message (red),
+      // hold_at_zero -> "0:00" (amber, as the stage's warn ink), count_over -> "-M:SS" over (red,
+      // steady). `entry` is the timer's collection entry (null for a pre-W3 host: message mode).
+      function timerReadout(t, entry) {
+        if (!t.time_up) {
+          const secs = t.remaining_secs != null ? t.remaining_secs : t.elapsed_secs;
+          return { text: fmtClock(secs), cls: t.warn ? "warn" : "" };
+        }
+        const behaviour = (entry && entry.time_up_behaviour) || "show_message";
+        if (behaviour === "hold_at_zero") return { text: "0:00", cls: "warn" };
+        if (behaviour === "count_over") {
+          const over = t.total_secs != null ? Math.max(0, t.elapsed_secs - t.total_secs) : 0;
+          return { text: "-" + fmtClock(over), cls: "up" };
+        }
+        return { text: (entry && entry.time_up_message) || "TIME UP", cls: "up" };
+      }
+
       async function act(fn) {
         try {
           // Any explicit action invalidates the render cache (e.g. a cancelled
@@ -3674,6 +3693,236 @@
       document.getElementById("timer-10").onclick = () =>
         act(() => invoke("start_timer", { seconds: 600 }));
       document.getElementById("timer-stop").onclick = () => act(() => invoke("stop_timer"));
+
+      // --- W3 timers: up to 8 named timers (selahcue_lan::protocol::MAX_TIMERS) ---
+      // The host owns the list (view.timers); this only renders it and sends the five
+      // timer-collection commands through the one `timer_command` entry point. The SELECTED
+      // timer is the one the controls below (start / pause / ±1:00 / reset / stop) and the stage
+      // output act on. Naming, TIME UP and removal use pmPrompt / pmConfirm, the console's one
+      // dialog pattern (WKWebView implements neither prompt() nor confirm()).
+      (function wireTimers() {
+        const MAX_TIMERS = 8; // selahcue_lan::protocol::MAX_TIMERS
+        const MAX_NAME = 40; // MAX_TIMER_NAME_LEN
+        const MAX_MSG = 24; // MAX_TIME_UP_MESSAGE_LEN
+        const list = document.getElementById("timer-list");
+        const addBtn = document.getElementById("timer-add");
+        const reason = document.getElementById("timer-add-reason");
+        const count = document.getElementById("timer-count");
+        if (!list || !addBtn || !reason || !count) return;
+        const BEHAVIOURS = [
+          ["show_message", "Show the message", "The message pulses calmly on stage, with how far over."],
+          ["hold_at_zero", "Hold at 0:00", "The readout stops at 0:00. No message, no pulse."],
+          ["count_over", "Count over", "The readout keeps counting past zero as −0:32. No pulse."],
+        ];
+        let timers = [];
+        let lastShape = null;
+        const send = (command) => act(() => invoke("timer_command", { command }));
+        const chars = (s) => Array.from(s).length;
+        const hasControl = (s) => /[\u0000-\u001f\u007f-\u009f]/.test(s);
+        const nameProblem = (v, allowBlank) => {
+          const t = v.trim();
+          if (!t && !allowBlank) return "Enter a name for this timer.";
+          if (chars(t) > MAX_NAME) return "Use " + MAX_NAME + " characters or fewer.";
+          if (hasControl(t)) return "Remove the special characters from the name.";
+          return null;
+        };
+        const msgProblem = (v) => {
+          const t = v.trim();
+          if (chars(t) > MAX_MSG) return "Use " + MAX_MSG + " characters or fewer.";
+          if (hasControl(t)) return "Remove the special characters from the message.";
+          return null;
+        };
+        const readout = (t) => {
+          const s = t.state;
+          if (!s) return { text: "Idle", cls: "" };
+          const r = timerReadout(s, t);
+          return { text: r.text + (s.paused && !s.time_up ? " paused" : ""), cls: r.cls };
+        };
+        const tool = (t, role, text, label, fn) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "timer-tool";
+          b.id = "timer-" + role + "-" + t.id;
+          b.dataset.timerId = String(t.id);
+          b.dataset.role = role;
+          b.textContent = text;
+          b.setAttribute("aria-label", label);
+          b.onclick = fn;
+          return b;
+        };
+        const rename = (t) =>
+          pmPrompt({
+            title: "Rename timer",
+            label: "Timer name",
+            value: t.name,
+            confirmLabel: "Rename",
+            validate: (v) => nameProblem(v, false),
+            onConfirm: (v) => {
+              const n = v.trim();
+              if (n !== t.name) send({ cmd: "rename_timer", timer_id: t.id, name: n });
+            },
+          });
+        const configure = (t) => {
+          let chosen = t.time_up_behaviour || "show_message";
+          pmPrompt({
+            title: "TIME UP for “" + t.name + "”",
+            label: "TIME UP message",
+            value: t.time_up_message,
+            confirmLabel: "Save",
+            describe:
+              "What the stage output shows when this timer reaches 0:00. Up to " + MAX_MSG +
+              " characters; leave it blank for TIME UP. The audience output never shows a timer.",
+            body: (el) => {
+              const fs = document.createElement("fieldset");
+              fs.className = "timer-behaviour";
+              const lg = document.createElement("legend");
+              lg.textContent = "At 0:00";
+              fs.appendChild(lg);
+              BEHAVIOURS.forEach(([value, text, hint]) => {
+                const lab = document.createElement("label");
+                const r = document.createElement("input");
+                r.type = "radio";
+                r.name = "timer-behaviour";
+                r.value = value;
+                r.checked = value === chosen;
+                r.onchange = () => { if (r.checked) chosen = value; };
+                lab.appendChild(r);
+                lab.appendChild(document.createTextNode(" " + text + " — " + hint));
+                fs.appendChild(lab);
+              });
+              el.appendChild(fs);
+            },
+            validate: msgProblem,
+            onConfirm: (v) =>
+              send({
+                cmd: "configure_timer",
+                timer_id: t.id,
+                time_up_message: v.trim(),
+                time_up_behaviour: chosen,
+              }),
+          });
+        };
+        // Which timer takes over when the selected one is removed — the host's rule
+        // (selahcue-app timers.rs `successor`): the first idle timer (no countdown set), else
+        // the first remaining one. Mirrored here only to say so in the confirm.
+        const successor = (t) => {
+          const rest = timers.filter((x) => x.id !== t.id);
+          return rest.find((x) => !x.state) || rest[0] || null;
+        };
+        const remove = (t) => {
+          const warnings = [];
+          if (t.state && t.state.running) warnings.push("This timer is running.");
+          let body = "The timer and its TIME UP settings are removed. The other timers are not affected.";
+          if (t.selected) {
+            const next = successor(t);
+            if (next) {
+              body =
+                "The timer and its TIME UP settings are removed. “" + next.name +
+                "” takes over the stage output and the Start, Pause, ±1:00 and Stop controls" +
+                " (including a connected phone's).";
+              if (next.state && next.state.running) {
+                warnings.push("“" + next.name + "” is running: its countdown will show on stage.");
+              }
+            } else if (t.state) {
+              warnings.push("This timer is on the stage output; no timer will be shown.");
+            }
+          }
+          pmConfirm({
+            title: "Remove “" + t.name + "”?",
+            body,
+            warning: warnings.join(" "),
+            confirmLabel: "Remove",
+            onConfirm: () => send({ cmd: "remove_timer", timer_id: t.id }),
+          });
+        };
+        const build = () => {
+          // Rebuilding drops the row buttons; put keyboard focus back on the same control
+          // (WCAG 2.4.3) so a 1 s poll never steals it.
+          const a = document.activeElement;
+          const keep = a && list.contains(a) && a.id ? a.id : null;
+          list.textContent = "";
+          timers.forEach((t) => {
+            const li = document.createElement("li");
+            li.className = "timer-item";
+            li.dataset.name = "timer-" + t.id;
+            const pick = document.createElement("button");
+            pick.type = "button";
+            pick.className = "timer-pick";
+            pick.id = "timer-pick-" + t.id;
+            pick.dataset.timerId = String(t.id);
+            pick.dataset.role = "pick";
+            pick.setAttribute("aria-pressed", t.selected ? "true" : "false");
+            const nm = document.createElement("span");
+            nm.className = "timer-name";
+            nm.textContent = t.name;
+            const val = document.createElement("span");
+            val.className = "timer-val";
+            pick.appendChild(nm);
+            pick.appendChild(val);
+            pick.onclick = () => {
+              if (!t.selected) send({ cmd: "select_timer", timer_id: t.id });
+            };
+            li.appendChild(pick);
+            li.appendChild(tool(t, "rename", "✏", "Rename " + t.name, () => rename(t)));
+            li.appendChild(tool(t, "timeup", "⚑", "TIME UP settings for " + t.name, () => configure(t)));
+            li.appendChild(tool(t, "remove", "✕", "Remove " + t.name, () => remove(t)));
+            list.appendChild(li);
+          });
+          if (keep) {
+            const back = document.getElementById(keep);
+            if (back) back.focus();
+          }
+        };
+        const refresh = () => {
+          timers.forEach((t) => {
+            const pick = document.getElementById("timer-pick-" + t.id);
+            if (!pick) return;
+            const val = pick.querySelector(".timer-val");
+            const r = readout(t);
+            const text = r.text;
+            if (val.textContent !== text) val.textContent = text;
+            val.classList.toggle("up", r.cls === "up");
+            val.classList.toggle("warn", r.cls === "warn");
+            pick.setAttribute(
+              "aria-label",
+              t.name + ", " + text + (t.selected ? ", selected, on the stage output" : ", select")
+            );
+          });
+        };
+        window.__syncTimers = (view) => {
+          timers = Array.isArray(view.timers) ? view.timers : [];
+          const shape = JSON.stringify(
+            timers.map((t) => [t.id, t.name, t.time_up_message, t.time_up_behaviour, t.selected])
+          );
+          if (shape !== lastShape) {
+            lastShape = shape;
+            build();
+          }
+          refresh();
+          const full = timers.length >= MAX_TIMERS;
+          // aria-disabled (not disabled) keeps the control focusable, so a keyboard or screen
+          // reader user reaches it and hears why it does nothing (the reason is its description).
+          addBtn.setAttribute("aria-disabled", full ? "true" : "false");
+          addBtn.classList.toggle("is-disabled", full);
+          reason.hidden = !full;
+          reason.textContent = full
+            ? "All " + MAX_TIMERS + " timers are in use. Remove one to add another."
+            : "";
+          count.textContent = timers.length ? timers.length + " of " + MAX_TIMERS : "";
+        };
+        addBtn.onclick = () => {
+          if (timers.length >= MAX_TIMERS) return;
+          pmPrompt({
+            title: "Add timer",
+            label: "Timer name",
+            value: "",
+            confirmLabel: "Add",
+            describe: "Leave it blank for a numbered name. The new timer starts idle; select it to show it on stage.",
+            validate: (v) => nameProblem(v, true),
+            onConfirm: (v) => send({ cmd: "create_timer", name: v.trim() }),
+          });
+        };
+      })();
 
       // --- Timer | Stage sub-tabs + the stage theme picker / message composer (stage-only) ---
       (function wireStageTab() {

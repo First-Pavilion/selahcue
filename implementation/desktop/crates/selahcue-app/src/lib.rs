@@ -14,6 +14,7 @@ mod operator;
 mod operator_reply;
 pub mod scripture_recall_store;
 pub mod sermon_note_store;
+mod timers;
 pub mod transcript_editor;
 pub mod transcript_pump;
 pub mod transcript_sink;
@@ -27,8 +28,8 @@ pub use controller::{
 };
 pub use keymap::{CanonicalAction, KeyPress, Keymap};
 pub use operator::{
-    bundle_import_chunks, BundleImportRefused, ItemView, OperatorShell, OperatorView, RecallLists,
-    RecallRefused,
+    bundle_import_chunks, is_timer_collection_command, BundleImportRefused, ItemView,
+    OperatorShell, OperatorView, RecallLists, RecallRefused,
 };
 pub use scripture_recall_store::{
     FavouriteAdded, MemoryScriptureRecallStore, RecallEntry, ScriptureRecallStore,
