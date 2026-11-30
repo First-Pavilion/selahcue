@@ -761,6 +761,7 @@ fn transcript_and_detection_view_fields_are_additive() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view }).unwrap(),
@@ -1079,6 +1080,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view }).unwrap(),
@@ -1131,6 +1133,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view: held }).unwrap(),
@@ -1181,6 +1184,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     let healthy_json = to_json(&ServerMessage::OperatorState { view: healthy }).unwrap();
     assert_eq!(
@@ -1247,6 +1251,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view }).unwrap(),
@@ -1303,6 +1308,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view: themed }).unwrap(),
@@ -1350,6 +1356,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view: library }).unwrap(),
@@ -1403,6 +1410,7 @@ fn wire_fixtures_are_stable_for_cross_language_clients() {
         viewer: None,
         publish: None,
         plan_templates: vec![],
+        timers: vec![],
     };
     assert_eq!(
         to_json(&ServerMessage::OperatorState { view: screens }).unwrap(),
@@ -2745,4 +2753,84 @@ fn merge_transcripts_wire_is_stable() {
     );
     assert_eq!(from_json::<ServerMessage>(&json).unwrap(), reply);
     assert_eq!(reply.kind(), "transcripts_merged");
+}
+
+/// The timer-collection commands and view (W3) have pinned wire shapes, and the legacy timer
+/// commands and an operator view with no timers stay byte-identical (the Dart controller is
+/// unchanged: `timers` is skip-if-empty and `state` is skip-if-none).
+#[test]
+fn timer_collection_wire_shapes_are_pinned_and_additive() {
+    use selahcue_lan::protocol::{TimeUpBehaviour, TimerEntryView, TimerSnapshot};
+    let cases = [
+        (
+            Command::CreateTimer {
+                name: "Sermon".into(),
+            },
+            r#"{"cmd":"create_timer","name":"Sermon"}"#,
+        ),
+        (
+            Command::RemoveTimer { timer_id: 3 },
+            r#"{"cmd":"remove_timer","timer_id":3}"#,
+        ),
+        (
+            Command::SelectTimer { timer_id: 2 },
+            r#"{"cmd":"select_timer","timer_id":2}"#,
+        ),
+        (
+            Command::RenameTimer {
+                timer_id: 2,
+                name: "Talk".into(),
+            },
+            r#"{"cmd":"rename_timer","timer_id":2,"name":"Talk"}"#,
+        ),
+        (
+            Command::ConfigureTimer {
+                timer_id: 2,
+                time_up_message: "Wrap up".into(),
+                time_up_behaviour: TimeUpBehaviour::HoldAtZero,
+            },
+            r#"{"cmd":"configure_timer","timer_id":2,"time_up_message":"Wrap up","time_up_behaviour":"hold_at_zero"}"#,
+        ),
+    ];
+    for (cmd, json) in cases {
+        assert_eq!(to_json(&cmd).unwrap(), json);
+        assert_eq!(from_json::<Command>(json).unwrap(), cmd);
+    }
+    for (b, s) in [
+        (TimeUpBehaviour::ShowMessage, "\"show_message\""),
+        (TimeUpBehaviour::HoldAtZero, "\"hold_at_zero\""),
+        (TimeUpBehaviour::CountOver, "\"count_over\""),
+    ] {
+        assert_eq!(to_json(&b).unwrap(), s);
+    }
+    assert_eq!(TimeUpBehaviour::default(), TimeUpBehaviour::ShowMessage);
+
+    let idle = TimerEntryView {
+        id: 1,
+        name: "Sermon".into(),
+        time_up_message: "TIME UP".into(),
+        time_up_behaviour: TimeUpBehaviour::ShowMessage,
+        selected: true,
+        state: None,
+    };
+    let j = to_json(&idle).unwrap();
+    assert_eq!(
+        j,
+        r#"{"id":1,"name":"Sermon","time_up_message":"TIME UP","time_up_behaviour":"show_message","selected":true}"#
+    );
+    assert_eq!(from_json::<TimerEntryView>(&j).unwrap(), idle);
+    let running = TimerEntryView {
+        state: Some(TimerSnapshot {
+            remaining_secs: Some(10),
+            elapsed_secs: 50,
+            time_up: false,
+            warn: true,
+            running: true,
+            paused: false,
+            total_secs: Some(60),
+        }),
+        ..idle
+    };
+    let j = to_json(&running).unwrap();
+    assert_eq!(from_json::<TimerEntryView>(&j).unwrap(), running);
 }

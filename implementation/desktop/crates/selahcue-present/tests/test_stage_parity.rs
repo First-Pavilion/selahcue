@@ -65,6 +65,7 @@ fn running() -> TimerView {
         warn: false,
         progress: 0.5,
         overrun_secs: 0,
+        ..TimerView::default()
     }
 }
 
@@ -81,6 +82,7 @@ fn timed_up_by(overrun: u32) -> TimerView {
         warn: false,
         progress: 0.0,
         overrun_secs: overrun,
+        ..TimerView::default()
     }
 }
 

@@ -149,6 +149,9 @@ pub struct OperatorView {
     pub viewer: Option<ViewerView>,
     /// The starter templates this host offers (FR-005), in picker order.
     pub plan_templates: Vec<PlanTemplateView>,
+    /// Every timer the host holds (at most `MAX_TIMERS`), in creation order (W3). `timer`
+    /// above is the selected one's countdown.
+    pub timers: Vec<selahcue_lan::protocol::TimerEntryView>,
 }
 
 /// Stamp a view built by the IN-PROCESS console with the console's own identity.
@@ -164,6 +167,20 @@ pub struct OperatorView {
 fn console_view(mut view: OperatorView) -> OperatorView {
     view.viewer = Some(ViewerView::for_role(Role::Operator));
     view
+}
+
+/// Whether `command` is one of the five timer-collection commands (W3) the operator shell's
+/// single `timer_command` entry point accepts. The legacy timer commands keep their own entry
+/// points and are not in this set.
+pub fn is_timer_collection_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::CreateTimer { .. }
+            | Command::RemoveTimer { .. }
+            | Command::SelectTimer { .. }
+            | Command::RenameTimer { .. }
+            | Command::ConfigureTimer { .. }
+    )
 }
 
 /// Scripture history (newest first) and favourites (operator order), as the host listed them
@@ -398,6 +415,17 @@ impl OperatorShell {
     /// Resume a paused countdown from its banked elapsed.
     pub fn resume_timer(&self) -> OperatorView {
         self.act(&Command::ResumeTimer)
+    }
+
+    /// Apply one timer-collection command (W3: create / remove / select / rename / configure).
+    /// Any other command is ignored and the current view returned, so this can never become a
+    /// general command channel.
+    pub fn timer_command(&self, command: &Command) -> OperatorView {
+        if is_timer_collection_command(command) {
+            self.act(command)
+        } else {
+            self.view()
+        }
     }
 
     /// Append a plan item (Operator-only via RBAC on the remote path).
@@ -1112,6 +1140,7 @@ impl From<OperatorView> for OperatorStateView {
             publish: v.publish,
             viewer: v.viewer,
             plan_templates: v.plan_templates,
+            timers: v.timers,
         }
     }
 }
@@ -1155,6 +1184,7 @@ impl From<OperatorStateView> for OperatorView {
             // client knows would replace the host's verdict with a guess.
             viewer: v.viewer,
             plan_templates: v.plan_templates,
+            timers: v.timers,
         }
     }
 }
@@ -1361,6 +1391,19 @@ impl RemoteOperator {
     /// Resume the host's paused countdown from its banked elapsed.
     pub async fn resume_timer(&mut self) -> Result<OperatorView, selahcue_lan::TransportError> {
         self.act(Command::ResumeTimer).await
+    }
+
+    /// Send one timer-collection command (W3) to the host. Any other command is not sent and
+    /// the host's current view is returned.
+    pub async fn timer_command(
+        &mut self,
+        command: Command,
+    ) -> Result<OperatorView, selahcue_lan::TransportError> {
+        if is_timer_collection_command(&command) {
+            self.act(command).await
+        } else {
+            self.request_state().await
+        }
     }
 
     /// Append a plan item on the host (requires the Operator role).
