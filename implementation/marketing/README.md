@@ -7,9 +7,10 @@ app using `vue-router` in history mode. It builds to static files served by ngin
 
 ## Commands
 
-Run from `implementation/marketing`. Run `npm ci` first. Use Node 22.18 or newer (`package.json` says so
-in `engines`): `npm test` runs `.ts` files directly, and Node only strips types by default from 22.18.0.
-CI runs Node 22.
+Run from `implementation/marketing`. Run `npm ci` first. Use Node 22.22 or newer (`package.json` says so
+in `engines`). Two things set that floor: `npm test` runs `.ts` files directly, and Node only strips
+types by default from 22.18.0; and vue-router 5.5.2 depends on chokidar 6, which requires Node 22.22.
+CI runs the latest Node 22.
 
 | Command | What it does |
 |---|---|
