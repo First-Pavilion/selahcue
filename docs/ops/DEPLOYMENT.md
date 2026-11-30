@@ -13,7 +13,7 @@ obtain each one.
 
 | What | Needed for | Who supplies | State |
 |------|-----------|--------------|-------|
-| Apple Developer ID (6 secrets) | Future Developer ID signing and notarization | Owner | Waived for this release |
+| Apple Developer ID (6 secrets) | Future Developer ID signing and notarization | Owner | Waived for the public beta (DEC-022) |
 | macOS NDI SDK (`libndi.dylib`) | Mac NDI build dependency | Owner | Stage the licensed universal SDK locally |
 | Windows NDI runtime | NDI broadcast in the Windows build | — | **Self-provisioning in CI**; nothing to do |
 | Windows code-signing cert | Authenticode signing | Owner | Record the final package's observed signature status |
@@ -28,7 +28,7 @@ separate scoped credentials held by the release operator.
 
 ## 1. Apple Developer ID — macOS signing and notarization
 
-For the current release the owner waived Apple Developer ID and notarization. Inspect the final
+For the public beta the owner waived Apple Developer ID and notarization (DEC-022, 2026-11-30). Inspect the final
 package and disclose **ad-hoc signed application, unsigned DMG, no Apple Developer ID signature or notarization**.
 Record Gatekeeper behaviour and the native and Rosetta coverage.
 [macOS package inspection](../delivery/evidence/public-release-macos-20261114.md)
@@ -188,8 +188,8 @@ a build failure, so verify each value before setting it.
 ## 5. Windows code signing
 
 Record actual Authenticode status on the final NSIS package and the installed binaries.
-Test SmartScreen behaviour with a browser-downloaded package on clean Windows. An unsigned
-public package requires the owner's Windows signing decision and matching disclosure.
+Test SmartScreen behaviour with a browser-downloaded package on clean Windows. The public beta
+ships unsigned (owner decision DEC-022, 2026-11-30); disclose it on the download and support pages.
 [Windows package acceptance](../../DEPLOYMENT.md#final-packages)
 
 ---
