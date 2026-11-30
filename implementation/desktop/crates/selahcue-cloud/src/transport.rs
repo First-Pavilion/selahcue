@@ -612,6 +612,121 @@ impl HttpTransport for ReqwestTransport {
     }
 }
 
+/// Stream at most `cap` bytes from `r` into `w`, refusing a body larger than `cap` and giving up
+/// at `deadline` (checked before every read and after every chunk, for the reason
+/// [`read_capped`] documents). Holds one 64 KiB chunk in memory, whatever the body size.
+///
+/// Free of `reqwest` so it compiles and is tested in the default build. Errors are fixed text.
+pub fn copy_capped(
+    r: impl std::io::Read,
+    w: &mut dyn std::io::Write,
+    cap: u64,
+    deadline: Option<std::time::Instant>,
+) -> Result<u64, TransportError> {
+    use std::io::Read;
+    let expired = |d: Option<std::time::Instant>| d.is_some_and(|d| std::time::Instant::now() >= d);
+    let mut limited = r.take(cap.saturating_add(1));
+    let mut chunk = vec![0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        if expired(deadline) {
+            return Err(TransportError("timed out reading the download".to_string()));
+        }
+        let n = limited
+            .read(&mut chunk)
+            .map_err(|_| TransportError("the download was interrupted".to_string()))?;
+        if n == 0 {
+            return Ok(total);
+        }
+        total += n as u64;
+        if total > cap {
+            return Err(TransportError(format!(
+                "download exceeded the {cap}-byte cap"
+            )));
+        }
+        w.write_all(&chunk[..n])
+            .map_err(|_| TransportError("the download could not be written".to_string()))?;
+    }
+}
+
+#[cfg(feature = "http")]
+impl ReqwestTransport {
+    /// GET `url` and stream its body into `sink`, for large binary downloads (the signed updater,
+    /// FR-155). Same posture as every other request on this client: HTTPS only, ring, the OS
+    /// trust store, and **no redirect is followed** (a 3xx is refused like any other non-2xx).
+    /// The body is never buffered whole: [`copy_capped`] holds one chunk. `budget` replaces the
+    /// client's 60 s request timeout for this one request and bounds the body read as well.
+    pub fn download_to(
+        &self,
+        url: &str,
+        sink: &mut dyn std::io::Write,
+        max_bytes: u64,
+        budget: std::time::Duration,
+    ) -> Result<u64, TransportError> {
+        self.require_request_url(url)?;
+        let resp = self
+            .client
+            .get(url)
+            .timeout(budget)
+            .send()
+            .map_err(|e| reqwest_transport_error(&e, HttpFailurePhase::Send))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            return Err(TransportError(format!(
+                "download refused: HTTP status {status}"
+            )));
+        }
+        copy_capped(
+            resp,
+            sink,
+            max_bytes,
+            Some(std::time::Instant::now() + budget),
+        )
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod copy_capped_tests {
+    use super::*;
+
+    #[test]
+    fn copies_a_body_at_or_under_the_cap_and_refuses_one_byte_over() {
+        let body = vec![7u8; 200_000];
+        let mut out = Vec::new();
+        assert_eq!(copy_capped(&body[..], &mut out, 200_000, None), Ok(200_000));
+        assert_eq!(out, body);
+        let mut out = Vec::new();
+        let err = copy_capped(&body[..], &mut out, 199_999, None).unwrap_err();
+        assert!(err.0.contains("cap"), "{err}");
+        assert!(out.len() as u64 <= 199_999, "never writes past the cap");
+    }
+
+    #[test]
+    fn an_expired_deadline_stops_before_reading() {
+        let body = [1u8; 10];
+        let mut out = Vec::new();
+        let past = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        assert!(copy_capped(&body[..], &mut out, 10, Some(past)).is_err());
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_failing_sink_is_an_error_not_a_short_success() {
+        struct Broken;
+        impl std::io::Write for Broken {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk full"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let body = [1u8; 10];
+        assert!(copy_capped(&body[..], &mut Broken, 10, None).is_err());
+    }
+}
+
 #[cfg(all(test, feature = "http"))]
 mod failure_classifier_tests {
     use super::*;
