@@ -209,9 +209,8 @@ pub(crate) fn render_with_limits(
     if !warnings.is_empty() {
         return Err(ExportError::InvalidDraft);
     }
-    let font_ref = harfrust::FontRef::new(FONT).map_err(|_| ExportError::InvalidDraft)?;
-    let shaper_data = harfrust::ShaperData::new(&font_ref);
-    let face = shaper_data.shaper(&font_ref).build();
+    let shaping_font = harfrust::Font::new(FONT, 0).ok_or(ExportError::InvalidDraft)?;
+    let face = harfrust::ShaperFont::new(&shaping_font);
     let mut doc = PdfDocument::new("Saved sermon notes");
     let handle = PdfFontHandle::External(doc.add_font(&font));
     let mut layout = Layout {
@@ -334,7 +333,7 @@ struct Cluster {
 }
 struct Layout<'a> {
     font: &'a ParsedFont,
-    face: harfrust::Shaper<'a>,
+    face: harfrust::ShaperFont<'a, 'a>,
     handle: PdfFontHandle,
     pages: Vec<PdfPage>,
     ops: Vec<Op>,
@@ -354,10 +353,11 @@ impl Layout<'_> {
         {
             return Err(ExportError::InvalidDraft);
         }
-        let mut buffer = harfrust::UnicodeBuffer::new();
-        buffer.push_str(text);
-        buffer.guess_segment_properties();
-        let shaped = self.face.shape(buffer, harfrust::ShapeOptions::default());
+        let mut shaped = harfrust::Buffer::new();
+        shaped.push_str(text);
+        shaped.guess_segment_properties();
+        harfrust::shape(&self.face, &mut shaped, harfrust::ShapeOptions::default())
+            .map_err(|_| ExportError::InvalidDraft)?;
         let scale = size / self.face.units_per_em() as f32;
         let mut x = 0.0;
         let mut glyphs = Vec::new();
@@ -492,5 +492,67 @@ impl Layout<'_> {
         }
         self.y -= 6.0;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod shaping_regression_tests {
+    use super::*;
+
+    /// Shape `text` through the real export `Layout` and return (glyph id, x, y) per glyph plus
+    /// the cluster width, rounded to 1/1000 pt so the pin is exact but float-noise free.
+    fn shaped(text: &str, size: f32) -> (Vec<(u16, i64, i64)>, i64) {
+        let mut warnings = Vec::new();
+        let font = ParsedFont::from_bytes(FONT, 0, &mut warnings).expect("bundled font parses");
+        let shaping_font = harfrust::Font::new(FONT, 0).expect("font");
+        let face = harfrust::ShaperFont::new(&shaping_font);
+        let mut doc = PdfDocument::new("shaping regression");
+        let handle = PdfFontHandle::External(doc.add_font(&font));
+        let layout = Layout {
+            font: &font,
+            face,
+            handle,
+            pages: Vec::new(),
+            ops: Vec::new(),
+            y: 790.0,
+            max_pages: 1,
+            unicode: std::collections::BTreeMap::new(),
+        };
+        let c = layout.cluster(text, size).expect("shapes");
+        let r = |v: f32| (v * 1000.0).round() as i64;
+        (
+            c.glyphs.iter().map(|g| (g.gid, r(g.x), r(g.y))).collect(),
+            r(c.width),
+        )
+    }
+
+    /// Pinned from harfrust 0.13.3 (the version before 17tnw2bm4bf) and re-checked identical on
+    /// 0.16.1: a shaper upgrade that moves glyph ids, advances or mark composition fails here
+    /// instead of silently changing every exported PDF. Values are 1/1000 pt at 10 pt.
+    #[test]
+    fn shaping_output_is_pinned_across_harfrust_upgrades() {
+        // NFD and NFC "café" both land on the precomposed é glyph (171).
+        let cafe = (
+            vec![(70, 0, 0), (68, 4800, 0), (73, 10410, 0), (171, 13850, 0)],
+            19490,
+        );
+        assert_eq!(shaped("cafe\u{301}", 10.0), cafe);
+        assert_eq!(shaped("caf\u{e9}", 10.0), cafe);
+        assert_eq!(
+            shaped("Page 1", 10.0),
+            (
+                vec![
+                    (51, 0, 0),
+                    (68, 6050, 0),
+                    (74, 11660, 0),
+                    (72, 17810, 0),
+                    (3, 23450, 0),
+                    (20, 26050, 0)
+                ],
+                31770
+            )
+        );
+        assert_eq!(shaped("A", 10.0), (vec![(36, 0, 0)], 6390));
+        assert_eq!(shaped("Wo", 10.0), (vec![(58, 0, 0), (82, 9100, 0)], 15150));
     }
 }

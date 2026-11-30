@@ -2,8 +2,19 @@
 
 SelahCue's optional **NDI output** (Screens page → "NDI OUTPUT") broadcasts a composed audience
 feed as an NDI source. It is compiled only under `--features ndi` on `selahcue-desktop`, via the
-[`grafton-ndi`](https://crates.io/crates/grafton-ndi) crate, which at **build time** needs the NDI
-SDK **headers + import library** and at **run time** needs the NDI runtime (`libndi`).
+[`grafton-ndi`](https://crates.io/crates/grafton-ndi) crate. Since grafton-ndi 3 nothing is linked
+at build time: the crate ships its own NDI 6.4 declarations and **loads the NDI runtime (`libndi`)
+with dlopen when the first sender starts**. The headers below still gate `make ndi-preflight` and
+the dev targets.
+
+At run time the packaged output host loads its **bundled** runtime by absolute path (beside the
+`.exe` on Windows, `Contents/Frameworks/libndi.dylib` on macOS) and does not search. Anywhere else
+(a dev build in `target/`) grafton-ndi searches: the executable's directory, then
+`NDI_RUNTIME_DIR_V6`, then `PATH`+System32 (Windows), `@rpath`/`DYLD_LIBRARY_PATH` (macOS) or the
+native loader path (Linux, which needs the `libndi.so.6` name; `fetch_ndi_sdk.sh` links it). The
+dev targets set `NDI_RUNTIME_DIR_V6` to this tree. NDI Tools' own installer may also set that
+variable, which a dev run would then prefer. A load failure is logged once as
+`[ndi] NDI output unavailable, runtime did not load: …` and NDI stays off.
 
 To keep the build **self-contained** — no reliance on a system-installed SDK or another app's copy
 — the SDK lives here, and the build points `grafton-ndi` at it with the `NDI_SDK_DIR` environment
