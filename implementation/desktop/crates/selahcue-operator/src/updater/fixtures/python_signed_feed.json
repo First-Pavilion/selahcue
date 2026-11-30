@@ -1,6 +1,6 @@
 {
   "note": "TEST ONLY. Signed by a throwaway key generated once by scripts/installer_publication/update_feed.py.sign and then deleted; never trusted by any build. Pins the Python publisher and the Rust verifier to one wire format.",
-  "public_key_hex": "4a48ae162bc1a1ecfdb915d20d7fb5744116f64c6a99f24b5e821585ee2214d1",
+  "public_key_hex": "4dc9284d2939012cff6fbe21b2fcd02284ac43e0edcd4eee7b6442fadb268637",
   "installer_text": "python-signed test installer\n",
-  "feed": "{\"format\":\"selahcue-update-feed/1\",\"key_id\":\"5ec3878b\",\"payload\":\"eyJjaGFubmVsIjoiYmV0YSIsIm1pbl92ZXJzaW9uIjoiMC4xLjAiLCJyZWxlYXNlX2lkIjoieGxhbmctZml4dHVyZSIsInNjaGVtYSI6MSwidGFyZ2V0cyI6eyJ1YnVudHUtMjQuMDQteDY0Ijp7ImZpbGVuYW1lIjoiU2VsYWhDdWUuZGViIiwic2hhMjU2IjoiMDEwMDdiNjZkY2I2NmQ0MWYwZjMxZDBiMDEzOTI2NjZkNDIzZTliYzdlNjY2ZWU5OGEyZjJjNjhhMzQ0ZDRmOSIsInNpemVfYnl0ZXMiOjI5LCJ1cmwiOiJodHRwczovL2Rvd25sb2Fkcy5zZWxhaGN1ZS5leGFtcGxlL1NlbGFoQ3VlLmRlYiJ9fSwidmVyc2lvbiI6IjAuMi4wIn0K\",\"signature\":\"7XwG25eMQDWfmMCH73/iP9+5mTn4hTUebiYQd7iY0sPkXijXQl3IaDBRdXrrbFXRM1InPqiekpmQ+EecEgHaAA==\"}\n"
+  "feed": "{\"format\":\"selahcue-update-feed/1\",\"key_id\":\"9252cebf\",\"payload\":\"eyJjaGFubmVsIjoiYmV0YSIsImlzc3VlZF9hdCI6IjIwMjYtMTEtMzBUMTI6MDA6MDBaIiwibWluX3ZlcnNpb24iOiIwLjEuMCIsInJlbGVhc2VfaWQiOiJ4bGFuZy1maXh0dXJlIiwic2NoZW1hIjoxLCJ0YXJnZXRzIjp7InVidW50dS0yNC4wNC14NjQiOnsiZmlsZW5hbWUiOiJTZWxhaEN1ZS5kZWIiLCJzaGEyNTYiOiIwMTAwN2I2NmRjYjY2ZDQxZjBmMzFkMGIwMTM5MjY2NmQ0MjNlOWJjN2U2NjZlZTk4YTJmMmM2OGEzNDRkNGY5Iiwic2l6ZV9ieXRlcyI6MjksInVybCI6Imh0dHBzOi8vZG93bmxvYWRzLnNlbGFoY3VlLmV4YW1wbGUvU2VsYWhDdWUuZGViIn19LCJ2ZXJzaW9uIjoiMC4yLjAifQo=\",\"signature\":\"0sH4J18ZjCIJf4ofPF9LR8OvQnsxzx/2OViWzGCE+8+vZ99L6OHH4cfFFqrwUb8xx8ExJRqVJSr7x8tspyFcCw==\"}\n"
 }

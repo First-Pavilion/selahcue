@@ -17,6 +17,7 @@ build anyway, and refusing here keeps one from ever being published.
 """
 
 import base64
+from datetime import datetime, timezone
 import errno
 import hashlib
 import os
@@ -32,7 +33,8 @@ from .prepare import _absolute, _directory, _read, _write_atomic
 
 FEED_FORMAT = "selahcue-update-feed/1"
 SIGNING_DOMAIN = b"selahcue-update-feed/1\n"
-CHANNEL = "beta"
+# Feeds are re-signed at least this often; the client refuses one older than 14 days.
+_ISSUED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _TRUST_RS = (Path(__file__).absolute().parents[2]
              / "implementation/desktop/crates/selahcue-operator/src/updater/trust.rs")
 # DER SubjectPublicKeyInfo prefix of an Ed25519 public key (RFC 8410).
@@ -55,6 +57,36 @@ def operator_keys(trust_rs: Path = _TRUST_RS) -> tuple[tuple[bytes, ...], bytes]
     release = tuple(_key_array(m) for m in re.findall(r"\[(.*?)\]", rel.group(1), re.S))
     require(all(len(k) == 32 for k in release), "Operator release updater key is malformed")
     return release, dev_key
+
+
+def operator_channel(trust_rs: Path = _TRUST_RS) -> str:
+    """The channel the operator accepts (`UPDATE_CHANNEL` in trust.rs), so the two cannot drift."""
+    m = re.search(r'pub const UPDATE_CHANNEL: &str = "([a-z0-9-]{1,32})";', trust_rs.read_text(encoding="utf-8"))
+    require(m is not None, "Cannot read the operator's update channel")
+    return m.group(1)
+
+
+def _identifier_key(part: str) -> tuple:
+    # SemVer 11.4.1-3: numeric identifiers compare numerically and sort below alphanumeric ones.
+    return (0, int(part), "") if part.isdigit() else (1, 0, part)
+
+
+def semver_compare(a: str, b: str) -> int:
+    """SemVer 2.0.0 section 11 precedence of two build-metadata-free versions: -1, 0 or 1."""
+    def split(text: str):
+        core, dash, pre = text.partition("-")
+        return tuple(int(p) for p in core.split(".")), (pre.split(".") if dash else [])
+
+    (core_a, pre_a), (core_b, pre_b) = split(a), split(b)
+    if core_a != core_b:
+        return -1 if core_a < core_b else 1
+    if not pre_a or not pre_b:  # 11.3: a release ranks above any pre-release of it
+        return (len(pre_b) > 0) - (len(pre_a) > 0) if (pre_a or pre_b) else 0
+    for x, y in zip(pre_a, pre_b):
+        kx, ky = _identifier_key(x), _identifier_key(y)
+        if kx != ky:
+            return -1 if kx < ky else 1
+    return (len(pre_a) > len(pre_b)) - (len(pre_a) < len(pre_b))  # 11.4.4
 
 
 def key_id(public_key: bytes) -> str:
@@ -115,18 +147,13 @@ def verify(public_key: bytes, message: bytes, signature: bytes) -> bool:
     return True
 
 
-def _payload(prepared, observations, min_version: str) -> bytes:
+def _payload(prepared, observations, min_version: str, channel: str, issued_at: str) -> bytes:
     # Build metadata has no precedence in SemVer, so the client refuses it in the feed; the signed
     # version is the packaged version without it (the client strips it from its own version too).
     version = prepared.input.version.partition("+")[0]
     require(semver(min_version) == min_version and "+" not in min_version,
             "Minimum version must be a plain semantic version")
-
-    def key(text: str) -> tuple:
-        core, _, pre = text.partition("-")
-        return tuple(int(p) for p in core.split(".")), (pre == "", pre)
-
-    require(key(min_version) <= key(version), "Minimum version cannot be above the released version")
+    require(semver_compare(min_version, version) <= 0, "Minimum version cannot be above the released version")
     objects = {obj.id: obj for obj in prepared.public_plan.objects}
     observed = {obj.id: obj for obj in observations}
     targets = {}
@@ -140,17 +167,24 @@ def _payload(prepared, observations, min_version: str) -> bytes:
         }
     return canonical_bytes({
         "schema": 1,
-        "channel": CHANNEL,
+        "channel": channel,
         "version": version,
         "min_version": min_version,
         "release_id": prepared.input.release_id,
+        "issued_at": issued_at,
         "targets": targets,
     })
 
 
 def emit_update_feed(release_dir: Path, verification_path: Path, signing_key_path: Path, min_version: str,
-                     out_path: Path, *, keys: tuple[tuple[bytes, ...], bytes] | None = None) -> Path:
-    """Write the signed feed atomically. `keys` overrides the trust.rs keys for tests only."""
+                     out_path: Path, *, keys: tuple[tuple[bytes, ...], bytes] | None = None,
+                     issued_at: str | None = None) -> Path:
+    """Write the signed feed atomically, stamped with the signing time (`issued_at`).
+
+    The operator refuses a feed issued more than 14 days ago (freeze-attack protection), so the
+    owner re-signs and republishes the current feed at least every 14 days, even with no new
+    release. `keys` and `issued_at` are overridable for tests only.
+    """
     out = _absolute(out_path)
     require(bool(out.name) and tuple(part.casefold() for part in out.parts[-3:])
             not in (("public", "releases", "current.json"), ("public", "releases", "update.json")),
@@ -163,7 +197,9 @@ def emit_update_feed(release_dir: Path, verification_path: Path, signing_key_pat
             "Updater signing key is not a release key of this operator build (add it to trust.rs first)")
 
     prepared, observations = verified_release(release_dir, verification_path)
-    payload = _payload(prepared, observations, min_version)
+    stamp = issued_at or datetime.now(timezone.utc).strftime(_ISSUED_AT_FORMAT)
+    require(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", stamp) is not None, "issued_at must be UTC seconds")
+    payload = _payload(prepared, observations, min_version, operator_channel(), stamp)
     message = SIGNING_DOMAIN + payload
     signature = sign(signing_key, message)
     require(verify(public_key, message, signature), "Updater signature did not verify after signing")

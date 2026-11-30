@@ -358,6 +358,11 @@ class UpdateFeedTests(PublisherTests):
             self.assertFalse(update_feed.verify(public, bytes(flipped), signature))
             body = json.loads(payload)
             self.assertEqual(body["min_version"], "0.1.0")
+            self.assertEqual(body["channel"], update_feed.operator_channel())
+            # Freeze-attack protection: every feed carries its signing time, in strict UTC form.
+            from datetime import datetime, timezone
+            issued = datetime.strptime(body["issued_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            self.assertLess(abs((datetime.now(timezone.utc) - issued).total_seconds()), 300)
             self.assertEqual(sorted(body["targets"]),
                              ["macos-arm64", "macos-x64", "ubuntu-24.04-x64", "windows-x64"])
             verified = {row["url"]: row for row in json.loads(independent.read_bytes())["objects"]}
@@ -365,9 +370,38 @@ class UpdateFeedTests(PublisherTests):
                 self.assertEqual((row["size_bytes"], row["sha256"]),
                                  (verified[row["url"]]["observed_size_bytes"],
                                   verified[row["url"]]["observed_sha256"]))
-            # Deterministic: re-emitting is byte-identical and accepted.
+            # Re-emitting at the same signing time is byte-identical and accepted; a later stamp
+            # differs and is refused rather than silently overwriting the candidate.
             self.assertEqual(update_feed.emit_update_feed(fixture.output, independent, key, "0.1.0", out,
-                                                          keys=((public,), dev)), out)
+                                                          keys=((public,), dev), issued_at=body["issued_at"]), out)
+            with self.assertRaisesRegex(PublicationError, "differs"):
+                update_feed.emit_update_feed(fixture.output, independent, key, "0.1.0", out,
+                                             keys=((public,), dev), issued_at="2099-01-01T00:00:00Z")
+
+    def test_semver_precedence_follows_section_11(self):
+        update_feed = self.load_module("installer_publication.update_feed")
+        chain = ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2",
+                 "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0-rc.9", "1.0.0-rc.10", "1.0.0", "1.0.1", "1.10.0", "2.0.0"]
+        for lower, higher in zip(chain, chain[1:]):
+            with self.subTest(lower=lower, higher=higher):
+                self.assertEqual(update_feed.semver_compare(lower, higher), -1)
+                self.assertEqual(update_feed.semver_compare(higher, lower), 1)
+        self.assertEqual(update_feed.semver_compare("1.0.0-rc.10", "1.0.0-rc.10"), 0)
+
+    def test_minimum_version_uses_semver_precedence(self):
+        update_feed = self.load_module("installer_publication.update_feed")
+        with TemporaryDirectory() as directory:
+            fixture, independent, _ = self.completed_release(Path(directory))
+            key = self.new_key(directory)
+            keys = ((update_feed.public_key_of(key),), b"\x01" * 32)
+            out = independent.with_name("update.candidate.json")
+            # The fixture packages 1.2.3-rc.1, so a floor of rc.10 is above it and is refused. (The
+            # rc.9 < rc.10 case that string order gets wrong is pinned in the test above.)
+            with self.assertRaisesRegex(PublicationError, "above the released version"):
+                update_feed.emit_update_feed(fixture.output, independent, key, "1.2.3-rc.10", out, keys=keys)
+            self.assertFalse(out.exists())
+            update_feed.emit_update_feed(fixture.output, independent, key, "1.2.3-rc.1", out, keys=keys)
+            self.assertTrue(out.exists())
 
     def test_development_and_unlisted_keys_are_refused_and_nothing_is_written(self):
         update_feed = self.load_module("installer_publication.update_feed")
