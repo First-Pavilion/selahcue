@@ -93,7 +93,41 @@ def scan_updater_key(trust_rs: pathlib.Path, release_bins, debug_bins) -> None:
     print(f"== updater dev key scan: OK == (present in debug, absent from {len(release_bins)} release operator(s))")
 
 
+def scan_shipped_release(trust_rs: pathlib.Path, release_bins: list[pathlib.Path]) -> None:
+    """`--updater-release`: the DEVELOPMENT updater key must be absent from the exact release
+    executable(s) a packaging workflow ships (windows-installer.yml runs this on the exe it
+    bundles). That workflow builds no debug operator, so the positive control is synthetic: the
+    same parse and the same byte search must find the key planted in a scratch blob, and every
+    target must be a real, non-trivial file. A scan that cannot see the key fails closed."""
+    import tempfile
+
+    key = updater_dev_key(trust_rs)
+    with tempfile.TemporaryDirectory() as d:
+        planted = pathlib.Path(d) / "planted.bin"
+        planted.write_bytes(b"\x00" * 4096 + key + b"\xff" * 4096)
+        if key not in planted.read_bytes():
+            sys.exit("DEV KEY SCAN FAILED: the positive control could not find a planted updater key")
+    if not release_bins:
+        sys.exit("DEV KEY SCAN FAILED: no release executable was given to scan")
+    for p in release_bins:
+        if not p.is_file() or p.stat().st_size < 1_000_000:
+            sys.exit(f"DEV KEY SCAN FAILED: {p} is not a built release executable (missing or too small)")
+        if key in p.read_bytes():
+            sys.exit(
+                f"DEV KEY SCAN FAILED: the DEVELOPMENT updater key is present in the shipped {p}. "
+                "A release build must trust only the owner's release updater keys."
+            )
+    print(f"== updater dev key scan (shipped): OK == (absent from {len(release_bins)} release executable(s))")
+
+
 def main() -> None:
+    if len(sys.argv) >= 2 and sys.argv[1] == "--updater-release":
+        root = pathlib.Path(__file__).resolve().parents[1]
+        scan_shipped_release(
+            root / "implementation/desktop/crates/selahcue-licensing/src/trust.rs",
+            [pathlib.Path(a) for a in sys.argv[2:]],
+        )
+        return
     trust_rs, release_json, debug_json = (pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3])
 
     # The key bytes come from trust.rs, so the scan follows the constant instead of

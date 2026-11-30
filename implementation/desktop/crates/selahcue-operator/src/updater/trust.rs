@@ -64,8 +64,17 @@ pub const DEV_UPDATE_PUBLIC_KEY: [u8; PUBLIC_KEY_BYTES] = [
     0x8e, 0x5a, 0xbd, 0x27, 0xdc, 0x75, 0xf2, 0x84, 0xba, 0x35, 0x1b, 0x82, 0xee, 0x11, 0x00, 0x6d,
 ];
 
+/// The one place the development key is materialised in a binary: debug builds only.
+#[cfg(debug_assertions)]
+static DEV_UPDATE_PUBLIC_KEY_IN_IMAGE: [u8; PUBLIC_KEY_BYTES] = DEV_UPDATE_PUBLIC_KEY;
+
 /// The development feed override is read from this variable in DEBUG builds only.
 pub const DEV_FEED_URL_ENV: &str = "SELAHCUE_UPDATE_FEED_URL";
+
+/// The release channel this build follows. A signed feed for any other channel is refused and
+/// never raises the anti-rollback ratchet. The publisher reads this constant from this file
+/// (`scripts/installer_publication/update_feed.py`), so the two cannot drift.
+pub const UPDATE_CHANNEL: &str = "beta";
 
 const fn same_key(a: &[u8; PUBLIC_KEY_BYTES], b: &[u8; PUBLIC_KEY_BYTES]) -> bool {
     let mut i = 0;
@@ -181,7 +190,10 @@ pub fn trusted_keys() -> UpdateTrust {
         .collect();
     #[cfg(debug_assertions)]
     {
-        keys.push((DEV_UPDATE_PUBLIC_KEY, true));
+        // Read through a `static` (not the `const`), so the 32 bytes exist contiguously in the
+        // debug image. The byte scan's positive control depends on it: a `const` copied into
+        // the Vec can be lowered to immediate stores that a byte search never sees.
+        keys.push((*std::hint::black_box(&DEV_UPDATE_PUBLIC_KEY_IN_IMAGE), true));
     }
     UpdateTrust::from_keys(&keys)
 }
