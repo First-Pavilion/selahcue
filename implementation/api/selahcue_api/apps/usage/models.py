@@ -815,7 +815,7 @@ class UsageRecentMember(_ObservationRow):
         indexes = [_index("recent_plan_members", "plan", "id")]
 
 
-# --- Cloud AI server-side switch (17tnw2bmdc9, DEC-022) -----------------------------------
+# --- Cloud AI server-side switch (17tnw2bmdc9, DEC-023) -----------------------------------
 #
 # Database rows, not settings, so staff can turn cloud AI on or off without a redeploy. The
 # production default is OFF by construction: no migration creates a global row, and a missing

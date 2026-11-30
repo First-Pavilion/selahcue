@@ -9,7 +9,7 @@
 
 The global switch wins: with it off, nobody gets cloud AI, whatever an org row says. An org
 can only be switched OFF (or back to `inherit`); there is no per-org force-on. 17tnw2bmdc9,
-DEC-022. Changes take effect on the next STT session or renewal request, with no redeploy.
+DEC-023. Changes take effect on the next STT session or renewal request, with no redeploy.
 
 As with the catalogue commands, `--actor` is self-asserted: shell access to this box is the
 real authentication. It is what lands in the audit trail (`AuditEvent`, action

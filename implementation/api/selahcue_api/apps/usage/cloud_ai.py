@@ -1,4 +1,4 @@
-"""The server-side cloud AI switch (17tnw2bmdc9, DEC-022).
+"""The server-side cloud AI switch (17tnw2bmdc9, DEC-023).
 
 Installers ship with cloud AI compiled in, and the server decides whether any church may use
 it. Staff turn it on for everyone, or take it away from one organisation, without a new
