@@ -218,6 +218,23 @@ routing guard** "never routes to the main PA by default").
 > frame). The limit/failure modals at `351:124` remain superseded — the Transcripts page's existing inline
 > error-panel treatment (`pp-gen-err`/`pp-gen-info` swaps) covers those cases without a separate modal, per
 > `TRANSCRIPTS-2.0-HANDOFF.md` §5.
+>
+> **AMENDED (2026-11-29, owner decision, ClickUp `17tnw2bm4bd`) — consent and regeneration are dialogs again.** This
+> overrides the "no longer launches as a pop-up/modal" hosting above for two of the flow's steps, on the
+> Transcripts page: the **Consent** step ("Review before sending": the exact text to be sent, who it goes to, the
+> truncation and existing-notes notices, Cancel / "Confirm — send to …") and the **regeneration accept/discard**
+> decision ("A new draft has been generated.": "Keep my current notes" / "Use this draft", which used to be an
+> inline banner above the new draft) are modal dialogs in the console's one dialog pattern (COMPONENT-SPECS §1.2:
+> the shared scrim that stops 56px above the emergency bar, header and ×, focus trapped and returned, plain live
+> keys held back, the emergency chords still pierce). Nothing else changed: the same text is sent, the consent
+> wording is identical, nothing leaves the device until Confirm, Confirm stays disabled when the pilot blocks notes,
+> and the saved notes change only on "Use this draft". Esc, × and the backdrop mean Cancel on the consent step. On
+> the decision dialog, which shows a read-only preview of the new draft, Esc and × ("Decide later") only close it:
+> the regeneration stays pending, the new draft stays drawn behind it, and **Review new draft** reopens it. A
+> refusal stays inline in the dialog with both buttons reachable (and also on the page, so "Decide later" never
+> hides it; the dialog cannot be closed while Use/Keep is in flight). The decision dialog never opens by itself over
+> another surface: a draft that lands while the operator is on the Live Console waits until Transcripts is shown. The Generating and Notes-ready states remain the
+> inline `.tr-gen` panel.
 
 **SelahCue AI — sermon notes (platform-managed, no keys).** Per owner decision (2026-08-01), non-technical
 operators must never see providers, tokens, keys, or external billing in the normal path. The AI Sermon Notes

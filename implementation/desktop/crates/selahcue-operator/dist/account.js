@@ -325,6 +325,36 @@
   let lastSource = null;
   let lastStage = null;
   let returnFocus = null;
+  // 17tnw2bm4bd (owner, 2026-11-29; overrides A0–A8's "no overlay, scrim, or focus trap"): the setup
+  // card is a DIALOG, both on first run and when opened from Settings › Account. #account-first-run
+  // is its scrim (moved to <body>, outside the console) and the card is the dialog; while it is up
+  // it is on the shared dialog stack (app.js scDialogOpen), so the `.pm-confirm-back` sentinel
+  // keeps B, Esc Esc, Enter and the arrows from reaching Live from a focused card control (they
+  // used to), the scrim stops 56px above the emergency bar, Tab stays inside, and Esc (or the ×)
+  // does what the card's own dismiss button says ("Skip — set up later", "Continue offline",
+  // "Back to Account"). Only the Ctrl/Cmd+Shift emergency chords pierce.
+  let dialogHandle = null;
+  const closeX = $("account-close");
+  document.body.append(firstRun);
+  firstRun.removeAttribute("aria-label"); // a scrim, not a page region; the card names itself
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-modal", "true");
+  card.classList.add("sc-dlg", "sc-dlg-md");
+  for (const heading of card.querySelectorAll("[data-account-view] > h2")) {
+    heading.id = "account-view-title-" + heading.parentElement.dataset.accountView;
+  }
+  function dismissFromKeyboard() {
+    const dismiss = $("account-dismiss");
+    if (dismiss && !dismiss.hidden && !dismiss.disabled) dismiss.click();
+  }
+  function syncDialog(open) {
+    if (open && !dialogHandle && typeof window.scDialogOpen === "function") {
+      dialogHandle = window.scDialogOpen({ back: firstRun, dlg: card, onEscape: dismissFromKeyboard });
+    } else if (!open && dialogHandle) {
+      window.scDialogRelease(dialogHandle);
+      dialogHandle = null;
+    }
+  }
 
   function put(id, value) {
     const element = $(id);
@@ -417,16 +447,16 @@
       enrollmentKey.value = "";
       if (stage === "signIn" && formError === "reauthentication_required") $("account-email").value = "";
     }
-    if (locationChanged && source) {
-      (source === "startup" ? firstRun : $("account-settings-setup")).append(card);
-    }
-    firstRun.hidden = source !== "startup";
-    firstRun.parentElement.classList.toggle("account-first-run-open", source === "startup");
+    // Release BEFORE hiding: the sentinel class sets display, which would defeat [hidden].
+    if (!source) syncDialog(false);
+    firstRun.hidden = !source;
     card.hidden = !source;
+    if (source) syncDialog(true);
     card.classList.toggle("account-card-pending", stage === "pending");
     for (const item of card.querySelectorAll("[data-account-view]")) {
       item.hidden = item.dataset.accountView !== stage;
     }
+    card.setAttribute("aria-labelledby", "account-view-title-" + stage);
     if (stage === "enroll" && (locationChanged || stageChanged)) {
       $("account-device-display-name").value = view.display_name || "";
     }
@@ -459,6 +489,8 @@
     const dismiss = $("account-dismiss");
     dismiss.textContent = source === "settings" ? "Back to Account" :
       showRetry ? "Continue offline" : "Skip — set up later";
+    // The shared dialog × does exactly what the dismiss button says.
+    closeX.setAttribute("aria-label", dismiss.textContent);
     dismiss.classList.toggle("account-action-secondary", showRetry);
     $("account-skip-retry").hidden = !state.skipError;
     const skipMessage = state.skipError ? "Setup was closed, but SelahCue couldn’t remember your choice." :
@@ -490,6 +522,12 @@
       } else if (feedback.top < bounds.top) {
         region.scrollTop += Math.floor(feedback.top - bounds.top);
       }
+    }
+    // A modal dialog takes focus when it opens, including the first-run one that opens without a
+    // focus request: otherwise focus stays on the console behind the scrim.
+    if (source && locationChanged && !card.contains(document.activeElement)) {
+      const heading = card.querySelector("[data-account-view]:not([hidden]) h2");
+      if (heading) heading.focus({ preventScroll: true });
     }
     lastStage = stage;
     lastSource = source;
@@ -529,6 +567,7 @@
   });
 
   $("account-dismiss").onclick = () => account.dismiss();
+  closeX.onclick = () => $("account-dismiss").click();
   $("account-skip-retry").onclick = () => account.dismiss();
   $("account-card-retry").onclick = () => account.retry();
   $("account-start-setup").onclick = () => account.openSettings();
