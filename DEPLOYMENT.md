@@ -140,6 +140,25 @@ The default production Compose only maps the two beat scheduling inputs for prov
 
 Use role-scoped read-only mounts at absolute paths from trusted directories. The configuration loader requires regular files, owner-only access and no final symlink. Verify ownership and readability as the actual process user, UID 65534 in the included API-image services. Verify workload and provider policies together, including queue ownership, tenant attribution, weekly quota and reset in the account time zone, concurrent admission, outages, revocation and abuse limits. [Provider configuration and policy](deployments.md#provider-process-configuration)
 
+### Cloud AI switch (server-side, no redeploy)
+
+Cloud AI is **off** for every church until staff turn it on, independently of the deployment flags above ([DEC-023](docs/decisions/DECISION-LOG.md)). The switch is a database row, not an environment variable, so it changes without a redeploy or a new desktop build. A fresh database has no row, and no row means off. Run the command in the API container as staff; `--actor` and `--reason` are required and every change writes an `AuditEvent` (action `cloud_ai.switch.set`) with the state before and after.
+
+```sh
+python manage.py set_cloud_ai --show
+python manage.py set_cloud_ai --global on  --actor <staff-id> --reason "<why, 8+ characters>"
+python manage.py set_cloud_ai --global off --actor <staff-id> --reason "<why>"
+python manage.py set_cloud_ai --org <org-slug-or-id> off     --actor <staff-id> --reason "<why>"
+python manage.py set_cloud_ai --org <org-slug-or-id> inherit --actor <staff-id> --reason "<why>"
+python manage.py set_cloud_ai --org <org-slug-or-id>
+```
+
+- **Global off wins.** A per-org row can only switch one church off (`off`) or return it to the global state (`inherit`). There is no per-org force-on while the global switch is off.
+- **What off does.** `POST /v1/stt/session` refuses new sessions and renewals with `403 CLOUD_AI_DISABLED` ("Cloud transcription is switched off for now."). It is a 403, like `POLICY_DENIED`, so the launch default does not show up as a 5xx error rate or invite retries. It creates no usage reservation, mints no Deepgram credential and creates no provider project or key: admission refuses before provisioning, and the provisioning worker defers any demand already queued (revocation and cleanup still run). The switch command waits for any session decision that has already read the switch as on, so once `--global off` returns, no further credential is sent; one minted while it ran is discarded. `GET /v1/quota` reports `status: "cloud_ai_disabled"` and `remaining: 0` for both meters, with no policy versions. The same check guards the only code path that creates a usage reservation, so any future notes route is covered too.
+- **What off does not do.** The server cannot cut a Deepgram connection the desktop already opened: Deepgram checks the credential only when the socket opens. The renewal is refused, so a client that honours `authorized_until` stops when its authorised time ends: at most two slices (about ten minutes), because a renewal made early in a slice authorises the next slice too. The desktop does not call `/v1/stt/session` yet, so this depends on the Phase 2 client doing so.
+- **Release evidence for `cloud_ai: "server_disabled"`.** The publisher's `cloud-ai-server-disabled` gate needs retained evidence that the switch is off for this release. Capture it on the production API container, as staff, after the final deploy and before publishing: run `python manage.py set_cloud_ai --show` (read-only) and keep its full output with the UTC time, the API host and the deployed release tag or image digest. The output must start `global: off`. It also lists every org switched off and, when the switch was ever set, who last changed it, when and why. If the switch was ever changed, also keep the latest `AuditEvent` rows with action `cloud_ai.switch.set` (id, time, actor, reason, before/after). Any `global: on`, or a `cloud_ai.switch.set` event after the capture and before publication, invalidates the evidence: capture it again.
+- **Order with the deployment flags.** On a deployment with no STT runtime (`SELAHCUE_CLOUD_STT_ENABLED` off or incomplete), admission answers `CLOUD_NOT_ENABLED` before the switch is read. Turning the switch on never enables a runtime the deployment does not have.
+
 Enabling notes on the web role, or starting a notes worker, refuses with `PCFG_NOTES_RUNTIME_UNAVAILABLE`. The current API has no public notes execution route, and quota exposes no notes policy. The requested server-side notes design still needs implementation and integrated qualification. Verify consent, selected transcript transfer, temporary content disposal, restricted credential custody, native validation and acknowledgement, allowance accounting, and the **USD 0.25 per note** ceiling including the allowed retry. Measure abuse exposure separately. Keep notes unavailable until the reviewed implementation and evidence exist.
 
 ## Package and publish

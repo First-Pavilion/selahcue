@@ -16,6 +16,7 @@ from selahcue_api.apps.providers.stt_audit import wire_time
 from selahcue_api.apps.providers.stt_policy import STT_MINT_POLICY, get_stt_policy_versions
 from selahcue_api.apps.throttling.cloud import evaluate_cloud_budget
 from selahcue_api.apps.throttling.services import BudgetOutcome
+from selahcue_api.apps.usage.cloud_ai import cloud_ai_enabled
 from selahcue_api.apps.usage.contracts import SessionRequest
 from selahcue_api.apps.usage.readiness import read_stt_readiness
 from selahcue_api.apps.usage.services import remaining
@@ -138,9 +139,22 @@ def stt_session(request):
         return _error("stt_session", ErrorCode.INTERNAL)
 
 
+# The quota status reported for both meters while the server-side cloud AI switch is off
+# (17tnw2bmdc9). `remaining` is reported as 0 and no policy metadata is offered, so a client
+# that reads only the numbers cannot mistake a switched-off service for a usable allowance;
+# limit/settled/held/carried_debt stay the account's real figures for the week.
+CLOUD_AI_DISABLED_STATUS = "cloud_ai_disabled"
+
+
 def _quota_envelope(token, at):
     org = token.device.customer
     stt, notes = remaining(org, at)
+    if not cloud_ai_enabled(org.pk):
+        return QuotaEnvelope(
+            replace(stt, remaining=0, status=CLOUD_AI_DISABLED_STATUS),
+            replace(notes, remaining=0, status=CLOUD_AI_DISABLED_STATUS),
+            CloudPolicies(None, None),
+        )
     mapping_id = ProviderCredential.objects.filter(
         org=org, provider="deepgram", state="ACTIVE",
     ).values_list("pk", flat=True).first()

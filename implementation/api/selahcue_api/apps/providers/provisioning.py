@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from selahcue_api.apps.accounts.models import CustomerOrg
 from selahcue_api.apps.devices.cloud_eligibility import CloudEligibilityFacts, cloud_eligibility
+from selahcue_api.apps.usage.cloud_ai import CloudAiSwitchedOff, cloud_ai_enabled
 from selahcue_api.apps.devices.models import Device, DeviceToken
 from selahcue_api.apps.license_keys.models import AppLicenseKey
 from selahcue_api.apps.license_keys.selection import aware_utc
@@ -227,6 +228,10 @@ def ensure_provider_ready(context: CloudContext, *, authenticated_token_id: int,
         ineligible = _eligibility(original, context.meter, at)
         if ineligible:
             _refuse(ineligible)
+        # The cloud AI switch (17tnw2bmdc9), read under the org lock this transaction holds:
+        # an admission that passed the switch before it turned off creates no demand here.
+        if not cloud_ai_enabled(org.pk):
+            raise CloudAiSwitchedOff
         if provider not in config.requested_public_providers:
             return CapacityUnavailable(Capacity.DISABLED)
         if owner is not None:
@@ -455,7 +460,10 @@ def _replacement(chain, config, at):
     if ineligible == Error.INELIGIBLE:
         _chain_change(chain, at, ChainState.FAILED, ineligible)
         return _result(chain)
-    if ineligible or chain.pool.provider not in config.requested_public_providers:
+    if (
+        ineligible or chain.pool.provider not in config.requested_public_providers
+        or not cloud_ai_enabled(chain.demand.org_id)  # 17tnw2bmdc9: no replacement while off
+    ):
         _next_provision(chain, at, due=at + POLL)
         return _result(chain)
     choice = _choose_pool(config, chain.budget, chain.pools, chain.pool.provider, at)
@@ -526,7 +534,9 @@ def _provision_mapping(mapping_id, *, clock, outbox_id, enough_time):
                     _next_provision(chain, at)
                 return _result(chain)
             refusal = eligibility
-            if scope.provider not in config.requested_public_providers:
+            # 17tnw2bmdc9: a demand queued while cloud AI was on creates nothing once it is
+            # off; the chain is deferred, not failed, and resumes when the switch is on again.
+            if scope.provider not in config.requested_public_providers or not cloud_ai_enabled(chain.demand.org_id):
                 refusal = Capacity.DISABLED
             allowance = next((row for row in chain.allowances if row.stage_id == stage.pk and row.state == AllowanceState.HELD), None)
             refusal = refusal or capacity_refusal(

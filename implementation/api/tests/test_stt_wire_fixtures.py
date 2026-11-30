@@ -106,6 +106,11 @@ def test_quota_fixtures_keep_both_meters_and_policy_metadata():
         for meter in ("stt", "notes"):
             quota = body[meter]
             assert quota["meter"] == meter
-            assert quota["remaining"] == max(0, quota["limit"] - quota["settled"] - quota["held"] - quota["carried_debt"])
+            if quota["status"] == "cloud_ai_disabled":
+                # The server-side switch is off (17tnw2bmdc9): no allowance and no policy to consent to.
+                assert quota["remaining"] == 0 and body["policies"]["stt"] is None
+            else:
+                assert quota["remaining"] == max(
+                    0, quota["limit"] - quota["settled"] - quota["held"] - quota["carried_debt"])
             assert datetime.fromisoformat(quota["as_of"]) < datetime.fromisoformat(quota["resets_at"])
-    assert states == {"current_observed", "stale", "not_initialized"}
+    assert states == {"current_observed", "stale", "not_initialized", "cloud_ai_disabled"}

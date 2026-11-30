@@ -91,7 +91,9 @@ def test_query_cost_includes_plan_resolution_without_read_locks(plan, stt_count,
         for query in reads
         for clause in lock_clauses
     )
-    assert (len(reads), len(writes)) == (7, 15)
+    # 16 writes: one of them is the cloud AI switch read at the reservation choke point
+    # (17tnw2bmdc9), a single query by design.
+    assert (len(reads), len(writes)) == (7, 16)
 
 
 @pytest.mark.django_db

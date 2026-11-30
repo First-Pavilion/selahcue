@@ -16,6 +16,7 @@ from selahcue_api.apps.devices.models import Device, DeviceStatus
 from selahcue_api.apps.license_keys.models import AppLicenseKey
 from selahcue_api.apps.license_keys.selection import ACTIVATABLE_KEY_STATUSES
 from selahcue_api.apps.providers.models import ProviderCredential
+from selahcue_api.apps.usage.cloud_ai import cloud_ai_enabled
 from selahcue_api.apps.usage.contracts import (
     CloudContext, DeliveryCreditResult, QuotaSnapshot, ReservationDecision,
     ReservationRejected, ReservationState, SessionRequest,
@@ -275,6 +276,13 @@ def _balance(week, plan, meter, *, excluding=None, virtual_upgrade=False):
 
 
 def _reserve_from_snapshot(context, key, request_hash, now, org, license_key, week, plan, previous):
+    # The cloud AI switch choke point (17tnw2bmdc9): the ONLY place a usage reservation is
+    # created, for every meter, and no provider credential is minted without one. Read under
+    # the caller's org row lock. `tests/test_cloud_ai_switch.py` pins that this stays the sole
+    # `UsageReservation.objects.create` call site. Raised, not returned, so the caller's
+    # transaction also rolls back any week this refused attempt opened.
+    if not cloud_ai_enabled(org.pk):
+        raise ReservationRejected("CLOUD_AI_DISABLED")
     is_stt = context.meter == "stt"
     units = STT_SLICE_SECONDS if is_stt else 1
     ttl = STT_RESERVED_TTL_SECONDS if is_stt else NOTES_RESERVED_TTL_SECONDS

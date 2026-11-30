@@ -142,6 +142,49 @@ def _restore_catalogue_reference_data(request, _catalogue_reference_snapshot):
 
 
 @pytest.fixture(autouse=True)
+def _cloud_ai_switched_on_for_existing_suites(request):
+    """Turn the server-side cloud AI switch ON for every database test (17tnw2bmdc9).
+
+    The third thing a module-local fixture cannot do. The switch defaults to OFF (no global
+    row), and it guards the one function that creates a usage reservation, so every suite
+    written before it existed — STT admission, notes and STT ledgers, reconciliation — would
+    otherwise be testing "cloud AI is off" instead of what it names.
+
+    `tests/test_cloud_ai_switch.py` opts out with `@pytest.mark.cloud_ai_switch_default` and
+    owns the switch itself, including the proof that a fresh database is OFF. Writes the real
+    row through the ORM rather than patching the predicate, so the production read path is the
+    one every suite exercises.
+    """
+    marker = request.node.get_closest_marker("django_db")
+    if marker is None or request.node.get_closest_marker("cloud_ai_switch_default") is not None:
+        return
+    from django.db import DatabaseError, connection, transaction
+    from django.utils import timezone
+
+    from selahcue_api.apps.usage.models import CloudAiGlobalSwitch
+
+    try:
+        with transaction.atomic():
+            CloudAiGlobalSwitch.objects.update_or_create(pk=1, defaults={
+                "enabled": True, "changed_at": timezone.now(), "changed_by_actor_id": "pytest",
+                "reason": "test suite default",
+            })
+    except DatabaseError:  # ProgrammingError on PostgreSQL, OperationalError on SQLite
+        # Only legitimate when a migration test has rolled the schema back below
+        # `selahcue_usage` (test_migration_remove_org_device_limit.py does): there is no switch
+        # table, and no reservation code can run against that schema either.
+        if CloudAiGlobalSwitch._meta.db_table in connection.introspection.table_names():
+            raise
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "cloud_ai_switch_default: leave the cloud AI switch at its real default (no row, OFF).",
+    )
+
+
+@pytest.fixture(autouse=True)
 def _cold_cache_circuit(monkeypatch):
     """Process circuit survives DB/cache rollback; isolate outage tests globally."""
     monkeypatch.setattr(throttle_services, "CACHE_CIRCUIT", CacheCircuit())
