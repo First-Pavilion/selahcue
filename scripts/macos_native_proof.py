@@ -53,8 +53,23 @@ BINARY = WORK / 'cargo-target/debug/coverage-native-golden'
 BUILDER = O / 'native-golden/build_pinned.py'
 SCRATCH_LOCK = O / 'native-golden/Cargo.lock'
 OWNER_LOCK = S / 'implementation/desktop/Cargo.lock'
-LOCK_SHA256 = 'a78dcb39e5e302086a11c214800ab6875a07d4d7413ce428e1e0d068ab3c0718'
+LOCK_SHA256 = '0f2437b6f9e52d7639c1ba10a3ed25ec7f7b7fbe5235d3af1275b609fab9046a'
 OWNER_LOCK_SHA256 = '684937aa63ab251c37fd84d1cb863e0c0c8ff8e938df4c2cdce9871b5a0e9e97'
+# Owner decision 2026-12-01 (RUSTSEC-2026-0592): the scratch lock moved url
+# 2.5.8 -> 2.5.9 (form_urlencoded 1.2.2 -> 1.2.3 is url 2.5.9's floor) while the
+# frozen owner lock at NORMATIVE keeps the vulnerable pair. These two exact
+# substitutions are the ONLY registry tuples the scratch lock may hold that the
+# owner lock does not; each must be present on both sides.
+OWNER_LOCK_REPINS = {
+    ('url', '2.5.8', 'registry+https://github.com/rust-lang/crates.io-index',
+     'ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed'):
+    ('url', '2.5.9', 'registry+https://github.com/rust-lang/crates.io-index',
+     'f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a'),
+    ('form_urlencoded', '1.2.2', 'registry+https://github.com/rust-lang/crates.io-index',
+     'cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf'):
+    ('form_urlencoded', '1.2.3', 'registry+https://github.com/rust-lang/crates.io-index',
+     'afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e'),
+}
 FEATURES = {'coverage-native-golden': [], 'selahcue-cloud': ['openai'],
             'selahcue-core': [], 'selahcue-scripture': []}
 SCOPE = ('implementation/desktop/crates/selahcue-core',
@@ -383,6 +398,14 @@ def tuples(raw):
     require(all(p[2]=='registry+https://github.com/rust-lang/crates.io-index' and
                 re.fullmatch('[0-9a-f]{64}',p[3]) for p in rows), 'nonpublic registry tuple')
     return sorted(rows)
+
+
+def owner_repinned(scratch, owner):
+    """Owner tuples after the exact OWNER_LOCK_REPINS substitutions; both sides must hold each."""
+    scratch, owner = set(map(tuple, scratch)), set(map(tuple, owner))
+    require(set(OWNER_LOCK_REPINS) <= owner and set(OWNER_LOCK_REPINS.values()) <= scratch and
+            not set(OWNER_LOCK_REPINS) & scratch, 'owner lock re-pin identity')
+    return {OWNER_LOCK_REPINS.get(row, row) for row in owner}
 
 
 def verify_registry(root, expected):
@@ -858,7 +881,8 @@ class ProofRun:
         raw=regular(SCRATCH_LOCK)
         require(sha256(raw).hexdigest()==LOCK_SHA256,'scratch lock drift')
         expected=tuples(raw)
-        require(len(expected)==56 and set(map(tuple,expected))<=set(map(tuple,tuples(regular(OWNER_LOCK)))),
+        owner=tuples(regular(OWNER_LOCK))
+        require(len(expected)==56 and set(map(tuple,expected))<=owner_repinned(expected,owner),
                 '56 owner-subset registry tuples')
         return expected
 

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "inputs_sha256": "a4892c1c8d3975690100102defb4093fe10cdaa4a39507d456eb69e933350788",
+  "inputs_sha256": "54828346d6b42a4ec67528bb8872bd068d672604cd840c62053ca67d1dddfff4",
   "historical": {
     "matrix_input": "bb4d75ea9bd6d18b42b5bc24eddfe1f4378f947aea6d572172828a9f226432d9",
     "matrix_output": "5c0aa4104a2e34dfdbad2e7d7a72dc9b1926de887c6a1b82ff1828ceef56b75f",
@@ -146,6 +146,6 @@
   "comparator": {
     "path": "scripts/macos_native_fixtures.py",
     "bytes": 31563,
-    "sha256": "8a5ff4f27da232f0d1dee6dc74f1d741f2eb58f8c24d77f5d4e6709d37c4d0eb"
+    "sha256": "a424d3430b7661ca4d22779969ff07a7bdb6799abcfa3fc8b71d7f7196d6cad1"
   }
 }
