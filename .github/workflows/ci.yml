@@ -1382,7 +1382,7 @@ jobs:
         run: python3 scripts/operator_headless.py
       # W8 (17tnw2bmxd7): bounded-memory gate for the same dist/ under a soak-shaped drive —
       # thousands of host updates in virtual time; DOM nodes, global listeners, timers and the
-      # JS heap must stay flat. About 10 s of wall clock, same job, no new runner.
+      # JS heap must stay flat. About 20 s of wall clock on CI, same job, no new runner.
       - name: Webview soak bounded-memory check (Linux, headless Chrome)
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         working-directory: ${{ github.workspace }}

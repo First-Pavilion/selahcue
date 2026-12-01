@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Bounded-memory gate for the operator webview under a soak-shaped drive (W8, 17tnw2bmxd7).
 
-WHY THIS EXISTS. The W8 container soak of the installed Ubuntu .deb (scripts/soak.py on the
-w8-soak-linux-acceptance branch) drives the app over the LAN protocol about every 10 s: next/prev
+WHY THIS EXISTS. The W8 container soak of the installed Ubuntu .deb (scripts/soak.py, on main since
+PR #484) drives the app over the LAN protocol about every 10 s: next/prev
 slides, scripture, timers, clear/blackout, theme and stage changes. Over 5h15m the operator's
 WebKitGTK web content process grew about +9.9 MiB/h after warm-up, while the operator's Rust
 process and the output host stayed flat. The operator UI sees that drive only through its own 1 Hz
 `view` poll (plus `detection_health` and `link_status`) and the `render_console` readback it
-requests whenever a render-affecting field changes, so this gate reproduces exactly that: the real
+requests whenever a render-affecting field changes, so this gate reproduces that shape: the real
 `dist/index.html` + `dist/*.js`, a mock host whose `view` follows the same command cycle as
 soak.py, the app's own poll timers, and many thousands of updates in Chrome's virtual time.
 
@@ -38,9 +38,18 @@ host, run in a real WebKitGTK 2.52 webview under Xvfb at 8x speed for 30 min eac
   * WEBKIT_DISABLE_COMPOSITING_MODE=1: about 57 MiB total instead of ~270, and +0.6 +- 0.5 MiB per
     1000 steps, i.e. flat for the identical JS workload;
   * compositing on, NO driven updates at all (1 Hz poll only): still +11 MiB/h of wall clock.
-On the live soak process the growth (10.5 MiB/h) sat in glibc malloc arenas of non-main threads,
-not in the main-thread heap where the JS engine and the DOM live. So the growth is in WebKitGTK's
-GL compositing path, not in this UI; this gate keeps the UI side of that statement true.
+The compositing-off A/B is the evidence: the same JS workload is flat without accelerated
+compositing. Conclusion, and no more than that: the growth is in WebKitGTK's accelerated-compositing
+path on software GL. It is NOT proven GPU-independent (no run on a real GPU), and it is not fixed:
+installed apps on GPU-less Linux still grow ~10 MiB/h until a mitigation lands (W8 follow-up
+17tnw2bmxd7; e.g. WEBKIT_DISABLE_COMPOSITING_MODE=1 when GL is software). The harness and data of
+that A/B are not in the repo. This gate keeps only the UI side of the statement true.
+
+LIMITS. The mock host answers `invoke` synchronously, so the slow-host / overlapping-poll path
+is not exercised; readback frames are capped at 160 px wide (the app asks for up to 640 px);
+SOAK-2 counts listeners only on window/document/documentElement/body (a per-render listener on a
+persistent element is caught through the heap bound). The heap bound's detection floor is about
+40 bytes per poll (1 MiB minus the ~230 KB engine residue, over ~20k polls).
 
 Exit codes: 0 pass, 1 a check FAILed, 2 infra (Chrome crashed/timed out/no results), 3 Chrome
 missing under SELAHCUE_HEADLESS_REQUIRE=1. A missing Chrome without REQUIRE is a LOUD skip (0).
