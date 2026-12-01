@@ -1380,6 +1380,15 @@ jobs:
         env:
           SELAHCUE_HEADLESS_REQUIRE: "1"
         run: python3 scripts/operator_headless.py
+      # W8 (17tnw2bmxd7): bounded-memory gate for the same dist/ under a soak-shaped drive —
+      # thousands of host updates in virtual time; DOM nodes, global listeners, timers and the
+      # JS heap must stay flat. About 10 s of wall clock, same job, no new runner.
+      - name: Webview soak bounded-memory check (Linux, headless Chrome)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          SELAHCUE_HEADLESS_REQUIRE: "1"
+        run: python3 scripts/operator_soak_headless.py
       # Engine-fidelity smoke (audit #10): the Blink gate above covers browser-portable DOM/JS
       # logic; this boot-smokes the SAME dist/ on WebKit (Playwright's WebKit = the JavaScript
       # Core/WebCore core Tauri ships on — WebKitGTK/WKWebView), catching an engine-specific JS

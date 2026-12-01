@@ -312,7 +312,7 @@ AUDIT_SKIPPED_NOTE = except the RustSec audit, which was SKIPPED (AUDIT=skip)
 # The short flags are the FIRST word of MAKEFLAGS (no leading dash); a first word that starts with a
 # dash is a long option such as --no-print-directory, whose letters (print, directory) must not match.
 CI_ERRORS_IGNORED := $(findstring i,$(filter-out -%,$(firstword $(MAKEFLAGS))))
-.PHONY: help launch run run-release launch-release output-release output output-ndi ndi-preflight operator operator-headless stt-preflight release-ai-guard stage-operator-binaries verify-stage-operator-binaries-create-only remote timer stop-timer demo mobile mobile-test marketing-install marketing-check api-install api-check up down ci nfr build build-output build-operator test test-stt-real-model check clippy audit fmt clean
+.PHONY: help launch run run-release launch-release output-release output output-ndi ndi-preflight operator operator-headless operator-soak-headless stt-preflight release-ai-guard stage-operator-binaries verify-stage-operator-binaries-create-only remote timer stop-timer demo mobile mobile-test marketing-install marketing-check api-install api-check up down ci nfr build build-output build-operator test test-stt-real-model check clippy audit fmt clean
 
 # Recursive-make calls that must NOT get GNU Make's special "$(MAKE) literal text" handling
 # (documented in the GNU Make manual, "How the MAKE Variable Works": a recipe LINE containing
@@ -620,6 +620,9 @@ operator: stt-preflight release-ai-guard stage-operator-binaries ## Run only the
 
 operator-headless: ## Run the committed operator-webview behavioural check (headless Chrome; skips if Chrome absent)
 	python3 scripts/operator_headless.py
+
+operator-soak-headless: ## Bounded-memory gate: the operator webview under a soak-shaped drive (headless Chrome; skips if Chrome absent)
+	python3 scripts/operator_soak_headless.py
 
 remote: ## Send one command to a running output window (e.g. make remote CMD=go-live, or CMD=timer SECS=300)
 	@test -n "$(ENDPOINT)" && test -f "$(ENDPOINT)" || \
@@ -1027,6 +1030,7 @@ ci: ## Local CI gate: Rust, Flutter, marketing, Django API on SQLite, then the R
 	# the first place, so getting the wording right here is not cosmetic.
 	$(CARGO) test $(OP) --release --features stt -- --ignored a_real_cold_start_backlog_no_longer_trips_the_notice
 	python3 scripts/operator_headless.py
+	python3 scripts/operator_soak_headless.py
 	cd $(MOBILE) && $(FLUTTER) analyze && $(FLUTTER) test
 	# 17tnw2b9ax3: the RustSec advisory audit (cargo audit in every Cargo.lock root), deliberately the
 	# LAST gate: make stops at the first failing line, so a new advisory can never hide an earlier
