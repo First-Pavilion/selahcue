@@ -643,6 +643,12 @@ jobs:
         if: runner.os != 'Windows'
         working-directory: ${{ github.workspace }}
         run: python3 scripts/check_nfr_token_leak.py --self-test
+      # 17tnw2bmxd7: the soak harness's growth maths, report rules and blank detection (offline, display-free, every
+      # mutant must turn it red). Same placement and `if:` as the step above.
+      - name: Soak harness self-test
+        if: runner.os != 'Windows'
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/soak.py --self-test
       # 17tnw2b9ax3: the logic of `make audit` (scripts/cargo_audit_all.sh), run against a stub `cargo` in
       # throwaway git repos: offline, no cargo-audit, no advisory database. It proves the local audit cannot
       # print PASS for a root it did not check. (The audit itself needs the network and is not run here: the

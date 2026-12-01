@@ -1,0 +1,182 @@
+{
+  "app": "/usr/bin/selahcue-operator",
+  "steps": [
+    {
+      "step": "select first item",
+      "pass": true,
+      "replies": [
+        "ack"
+      ],
+      "error": null,
+      "verdict": "ok",
+      "detail": 0.00926,
+      "mean_luma": 10.6,
+      "blackout": false
+    },
+    {
+      "step": "go live (present a slide)",
+      "pass": true,
+      "replies": [
+        "ack"
+      ],
+      "error": null,
+      "verdict": "ok",
+      "detail": 0.03762,
+      "mean_luma": 12.6,
+      "blackout": false
+    },
+    {
+      "step": "next slide + go live",
+      "pass": true,
+      "replies": [
+        "ack",
+        "ack"
+      ],
+      "error": null,
+      "verdict": "ok",
+      "detail": 0.03356,
+      "mean_luma": 12.3,
+      "blackout": false
+    },
+    {
+      "step": "stage output template",
+      "pass": true,
+      "replies": [
+        "ack"
+      ],
+      "error": null,
+      "verdict": "ok",
+      "detail": 0.03356,
+      "mean_luma": 12.3,
+      "blackout": false
+    },
+    {
+      "step": "blackout on",
+      "pass": true,
+      "replies": [
+        "ack"
+      ],
+      "error": null,
+      "verdict": "ok",
+      "detail": 0.0,
+      "mean_luma": 0.0,
+      "blackout": true
+    },
+    {
+      "step": "blackout off",
+      "pass": true,
+      "replies": [
+        "ack"
+      ],
+      "error": null,
+      "verdict": "ok",
+      "detail": 0.03356,
+      "mean_luma": 12.3,
+      "blackout": false
+    },
+    {
+      "step": "clear (detector positive control: must read as blank)",
+      "pass": true,
+      "replies": [
+        "ack"
+      ],
+      "error": null,
+      "verdict": "unintended_blank",
+      "detail": 0.0,
+      "mean_luma": 0.0,
+      "blackout": false
+    },
+    {
+      "step": "restore",
+      "pass": true,
+      "replies": [
+        "ack"
+      ],
+      "error": null,
+      "verdict": "ok",
+      "detail": 0.03356,
+      "mean_luma": 12.3,
+      "blackout": false
+    }
+  ],
+  "control_role": "operator",
+  "outputs": [
+    {
+      "role": "main",
+      "display": "screen",
+      "width": 800,
+      "height": 600,
+      "assigned": false,
+      "fps": 0,
+      "dropped_frames": 0,
+      "signal": "healthy"
+    },
+    {
+      "role": "stage",
+      "display": "screen",
+      "width": 800,
+      "height": 600,
+      "assigned": false,
+      "fps": 0,
+      "dropped_frames": 0,
+      "signal": "healthy"
+    }
+  ],
+  "displays": [
+    {
+      "key": "screen|3840x1080",
+      "name": "screen",
+      "width": 3840,
+      "height": 1080
+    }
+  ],
+  "screens": [
+    {
+      "screen": "main",
+      "role": "main",
+      "enabled": true
+    },
+    {
+      "screen": "stage",
+      "role": "stage",
+      "enabled": true
+    }
+  ],
+  "seconds_to_first_slide_after_connect": 3.32,
+  "processes": [
+    {
+      "role": "operator",
+      "name": "selahcue-operator",
+      "rss": 206995456,
+      "private": 74526720,
+      "threads": 29,
+      "fds": 43
+    },
+    {
+      "role": "webview-network",
+      "name": "WebKitNetworkProcess",
+      "rss": 49295360,
+      "private": 10186752,
+      "threads": 11,
+      "fds": 21
+    },
+    {
+      "role": "webview-content",
+      "name": "WebKitWebProcess",
+      "rss": 453341184,
+      "private": 323784704,
+      "threads": 34,
+      "fds": 28
+    },
+    {
+      "role": "output",
+      "name": "selahcue-output",
+      "rss": 407642112,
+      "private": 336429056,
+      "threads": 41,
+      "fds": 36
+    }
+  ],
+  "second_output_reported": true,
+  "pass": true
+}
