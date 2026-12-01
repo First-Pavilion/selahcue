@@ -5,8 +5,8 @@
     {
       "path": "payloads/native-golden/build_pinned.py",
       "destination": "/private/tmp/selahcue-provider-spike-20261114/notes-coverage-v1-offline/native-golden/build_pinned.py",
-      "bytes": 8731,
-      "sha256": "9330b76280f088fa49d1260e485c76ea6d5d144d3b25535fb4bcc4f73ed51484"
+      "bytes": 10076,
+      "sha256": "8a0bdd450dcc926ba4e9c0f57bb9d1c9eda231d4485e461820153ec8df2571e9"
     },
     {
       "path": "payloads/native-golden/src/main.rs",
@@ -42,7 +42,7 @@
       "path": "payloads/native-golden/Cargo.lock",
       "destination": "/private/tmp/selahcue-provider-spike-20261114/notes-coverage-v1-offline/native-golden/Cargo.lock",
       "bytes": 13676,
-      "sha256": "a78dcb39e5e302086a11c214800ab6875a07d4d7413ce428e1e0d068ab3c0718"
+      "sha256": "0f2437b6f9e52d7639c1ba10a3ed25ec7f7b7fbe5235d3af1275b609fab9046a"
     },
     {
       "path": "payloads/coverage_contract.py",
@@ -225,6 +225,13 @@
       "source": "E/recovery/finite-fixture-recovery/root-disposition.md",
       "bytes": 1937,
       "sha256": "0c60a7c3041ca027c05d5dd0eb2c28a631364d31defbfeb1484531acc7071913",
+      "inert": true
+    },
+    {
+      "path": "provenance/REPIN-2026-12-01.md",
+      "source": "repo/2026-12-01 owner re-pin note (RUSTSEC-2026-0592)",
+      "bytes": 1457,
+      "sha256": "332395e2418bc41cee46be901af98ceabe0d3b09ca215fb6917bf2dc927303a4",
       "inert": true
     }
   ],
