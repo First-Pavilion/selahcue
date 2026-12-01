@@ -877,8 +877,8 @@ ci: ## Local CI gate: Rust, Flutter, marketing, Django API on SQLite, then the R
 	# short/missing token fails rather than passing vacuously.
 	python3 scripts/check_nfr_token_leak.py --self-test
 	# 17tnw2bmxd7: the 12-hour soak harness (METRIC-003 growth maths, METRIC-001 blank detection). Its
-	# self-test is offline and display-free, and it runs ten mutants that each must turn it red. The soak
-	# itself (hours, a real app, a display) is run by hand: docs/delivery/evidence/soak-runbook.md.
+	# self-test is offline and display-free, and every mutant (function and source-level) must turn it
+	# red. The soak itself (hours, a real app, a display) is run by hand: docs/delivery/evidence/soak-runbook.md.
 	python3 scripts/soak.py --self-test
 	# 17tnw2b9ax3: the logic of `make audit` (scripts/cargo_audit_all.sh), tested offline against a stub
 	# `cargo` in throwaway git repos: a vulnerable root fails but every root still runs, and each way

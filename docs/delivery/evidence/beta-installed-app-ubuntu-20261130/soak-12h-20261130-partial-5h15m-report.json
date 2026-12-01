@@ -1,0 +1,288 @@
+{
+  "schema": "selahcue-soak/1",
+  "verdict": "fail",
+  "metric_003": "fail",
+  "metric_001": "pass",
+  "reasons_fail": [
+    "webview-content: growth 8.59% >= 5.0%",
+    "webview-content: fitted growth 11.15% >= 5.0% (steady leak)"
+  ],
+  "reasons_inconclusive": [
+    "continuous span 18930s is shorter than the requested 43200s"
+  ],
+  "requested_duration_s": 43200.0,
+  "continuous_span_s": 18930.0,
+  "total_elapsed_s": 18930.0,
+  "segments": 1,
+  "window_s": 3600.0,
+  "window_definition": "PRD hour windows",
+  "role_floor_mib": 32,
+  "gated_roles": [
+    "total",
+    "operator",
+    "output",
+    "webview-content"
+  ],
+  "primary_metric": "private",
+  "samples": 632,
+  "memory": {
+    "total": {
+      "rss": {
+        "growth_pct": 2.628386708122174,
+        "fitted_growth_pct": 3.2081103554460464,
+        "slope_bytes_per_hour": 9374067.0580561,
+        "first": 636923904,
+        "last": 1282805760,
+        "max": 1292468224,
+        "second_median": 1244280832.0
+      },
+      "private": {
+        "growth_pct": 3.7539757727632823,
+        "fitted_growth_pct": 4.581893476904848,
+        "slope_bytes_per_hour": 9373926.454492396,
+        "first": 396423168,
+        "last": 909721600,
+        "max": 919384064,
+        "second_median": 871196672.0
+      },
+      "fds": {
+        "first": 111,
+        "last": 134,
+        "max": 138,
+        "leak": false
+      },
+      "threads": {
+        "first": 86,
+        "last": 109,
+        "max": 111,
+        "leak": false
+      },
+      "gated_metric": "private",
+      "gated_metric_label": "private",
+      "full_series": true,
+      "gated": true
+    },
+    "operator": {
+      "rss": {
+        "growth_pct": 0.0019644821625019646,
+        "fitted_growth_pct": 0.0031010061767454944,
+        "slope_bytes_per_hour": 1518.3602842723246,
+        "first": 171319296,
+        "last": 208515072,
+        "max": 208523264,
+        "second_median": 208502784.0
+      },
+      "private": {
+        "growth_pct": 0.005404821100421576,
+        "fitted_growth_pct": 0.008510222697593621,
+        "slope_bytes_per_hour": 1514.5370275002574,
+        "first": 71450624,
+        "last": 75796480,
+        "max": 75804672,
+        "second_median": 75784192.0
+      },
+      "fds": {
+        "first": 41,
+        "last": 49,
+        "max": 49,
+        "leak": false
+      },
+      "threads": {
+        "first": 28,
+        "last": 27,
+        "max": 28,
+        "leak": false
+      },
+      "gated_metric": "private",
+      "gated_metric_label": "private",
+      "full_series": true,
+      "gated": true
+    },
+    "output": {
+      "rss": {
+        "growth_pct": 0.0008951189165480634,
+        "fitted_growth_pct": -0.8636346585948402,
+        "slope_bytes_per_hour": -928046.2526178459,
+        "first": 373121024,
+        "last": 465891328,
+        "max": 481984512,
+        "second_median": 457592832.0
+      },
+      "private": {
+        "growth_pct": 0.0,
+        "fitted_growth_pct": -1.0231340309422798,
+        "slope_bytes_per_hour": -928084.5511037868,
+        "first": 305737728,
+        "last": 394567680,
+        "max": 410660864,
+        "second_median": 386273280.0
+      },
+      "fds": {
+        "first": 36,
+        "last": 36,
+        "max": 40,
+        "leak": false
+      },
+      "threads": {
+        "first": 41,
+        "last": 41,
+        "max": 41,
+        "leak": false
+      },
+      "gated_metric": "private",
+      "gated_metric_label": "private",
+      "full_series": true,
+      "gated": true
+    },
+    "webview-content": {
+      "rss": {
+        "growth_pct": 6.457343653396151,
+        "fitted_growth_pct": 8.380874329950155,
+        "slope_bytes_per_hour": 10300594.950389674,
+        "first": 44613632,
+        "last": 558964736,
+        "max": 568647680,
+        "second_median": 523374592.0
+      },
+      "private": {
+        "growth_pct": 8.587635303913405,
+        "fitted_growth_pct": 11.145636352739373,
+        "slope_bytes_per_hour": 10300496.468568683,
+        "first": 8409088,
+        "last": 429133824,
+        "max": 438816768,
+        "second_median": 393543680.0
+      },
+      "fds": {
+        "first": 13,
+        "last": 28,
+        "max": 28,
+        "leak": false
+      },
+      "threads": {
+        "first": 6,
+        "last": 32,
+        "max": 34,
+        "leak": false
+      },
+      "gated_metric": "private",
+      "gated_metric_label": "private",
+      "full_series": true,
+      "gated": true
+    },
+    "webview-network": {
+      "rss": {
+        "growth_pct": 0.0,
+        "fitted_growth_pct": 0.0,
+        "slope_bytes_per_hour": 0.0,
+        "first": 47869952,
+        "last": 49434624,
+        "max": 49434624,
+        "second_median": 49434624.0
+      },
+      "private": {
+        "growth_pct": 0.0,
+        "fitted_growth_pct": 0.0,
+        "slope_bytes_per_hour": 0.0,
+        "first": 10825728,
+        "last": 10223616,
+        "max": 10825728,
+        "second_median": 10223616.0
+      },
+      "fds": {
+        "first": 21,
+        "last": 21,
+        "max": 21,
+        "leak": false
+      },
+      "threads": {
+        "first": 11,
+        "last": 9,
+        "max": 11,
+        "leak": false
+      },
+      "gated_metric": "private",
+      "gated_metric_label": "private",
+      "full_series": true,
+      "gated": false,
+      "not_gated_reason": "not gated: second-window median 9.8 MiB is under the 32 MiB floor"
+    }
+  },
+  "output_checks": {
+    "checks": 2414,
+    "content_checks": 2303,
+    "violations": 0,
+    "blackout_failures": 0,
+    "detector_controls": 55,
+    "detector_controls_detected": 55
+  },
+  "steps": 1893,
+  "step_errors": 0,
+  "step_error_examples": [],
+  "control_unreachable": 0,
+  "control_lost": false,
+  "late_samples": 0,
+  "harness_errors": [],
+  "events": [
+    {
+      "type": "event",
+      "event": "app_launched",
+      "segment": 0,
+      "pid": 23525,
+      "t": 1796064882.983
+    },
+    {
+      "type": "event",
+      "event": "control_connected",
+      "segment": 0,
+      "role": "operator",
+      "t": 1796064883.988
+    },
+    {
+      "type": "event",
+      "event": "plan_ready",
+      "items": [
+        {
+          "id": 1,
+          "kind": "song",
+          "slides": 4
+        },
+        {
+          "id": 2,
+          "kind": "scripture",
+          "slides": 3
+        },
+        {
+          "id": 3,
+          "kind": "announcement",
+          "slides": 1
+        },
+        {
+          "id": 4,
+          "kind": "announcement",
+          "slides": 1
+        },
+        {
+          "id": 5,
+          "kind": "song",
+          "slides": 3
+        },
+        {
+          "id": 6,
+          "kind": "media",
+          "slides": 1
+        }
+      ],
+      "t": 1796064883.994
+    }
+  ],
+  "host": {
+    "system": "Linux",
+    "release": "6.18.44-fc-v880",
+    "machine": "x86_64",
+    "python": "3.13.18",
+    "cpus": 4
+  },
+  "app": "/usr/bin/selahcue-operator",
+  "started": "2026-11-30T18:54:42+0000"
+}

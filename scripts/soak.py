@@ -18,9 +18,10 @@ Typical use (see docs/delivery/evidence/soak-runbook.md):
 What it measures
 ----------------
 * Memory, every --interval seconds, for every SelahCue process (the operator, the output host and
-  the webview helpers the operator owns): resident set, private bytes (Linux: Private_Clean +
-  Private_Dirty from smaps_rollup; Windows: PrivateUsage; macOS: physical footprint from vmmap),
-  open file descriptors / handles and threads.
+  the webview helpers the operator owns): resident set, private bytes and open file descriptors /
+  handles and threads. "Private" is Linux Private_Clean + Private_Dirty + Swap from smaps_rollup
+  (PSS is recorded beside it), Windows PrivateUsage, macOS ri_phys_footprint from proc_pid_rusage
+  (no task port, nothing paused). Each report names the metric it gated per process.
 * Growth, per the ticket's definition of METRIC-003: (median of the LAST window - median of the
   SECOND window) / median of the SECOND window. The window is one hour for a run of 12 hours or
   longer; a shorter run scales it to duration/12 so the same shape (skip a warm-up window, compare
@@ -29,25 +30,34 @@ What it measures
 * A least-squares slope over everything after the warm-up window, and the growth that slope implies
   over the measured span ("fitted growth"). A slow, steady leak that the two medians happen to
   miss still fails here.
+* Both are gated for the total AND for every process role with a full series whose second-window
+  median is at least ROLE_FLOOR_MIB (a leaking webview helper must not hide inside a flat total);
+  handle and thread counts are gated per role too.
 * METRIC-001: after each step that should leave content on air, the harness reads the host's
-  State (blackout flag) and the host's composited Live frame (GetConsoleThumbnails: the same
-  pixels the operator's Live monitor shows) and counts a violation if the frame is blank. Clear
-  and blackout are the only steps allowed to leave the output blank.
+  State (blackout flag) and then polls the host's composited Live frame (GetConsoleThumbnails: the
+  same pixels the operator's Live monitor shows) at --watch-hz for --watch-s seconds, and counts a
+  violation if ANY polled frame is blank. Clear and blackout are the only steps allowed to leave
+  the output blank.
+* Robustness: a step or check that cannot reach the control surface is recorded as
+  `control_unreachable`; --max-control-failures consecutive ones end the run as a FAIL (a hang or
+  a lost connection), and the report is always rebuilt from the checkpoint, whatever stopped the
+  run.
 
-Exit status: 0 every target met; 1 a target failed; 2 usage or harness error; 3 inconclusive
-(run shorter than asked, or the app restarted so there is no continuous series).
+Exit status: 0 every target met; 1 a target failed; 2 usage error, or a harness error with no
+failing target; 3 inconclusive (run shorter than asked, the app restarted so there is no continuous
+series, or evidence is missing).
 """
 from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
 import hashlib
 import hmac
 import json
 import os
 import platform
 import re
-import shutil
 import signal
 import socket
 import ssl
@@ -75,6 +85,16 @@ BLANK_DETAIL_FRACTION = 0.003  # below this share of detail pixels the frame is 
 BLACK_MEAN = 10            # mean luminance below this, with no detail, is black
 MAX_EVIDENCE_PNGS = 25
 PROCESS_PREFIXES = ("selahcue-operator", "selahcue-output", "SelahCue Operator")
+MIB = 1024 * 1024
+# A process role is gated for growth only when its second-window median is at least this big: a
+# 10 MiB helper moving by 600 KiB is noise, not a leak, and must not fail a 12-hour run. The total
+# is always gated, and handle/thread counts are gated for every role regardless of size.
+ROLE_FLOOR_MIB = 32
+# A role counts as having a full series when it has a value in at least this share of the samples
+# after the warm-up window (one missed sample, e.g. a process mid-exec, is tolerated).
+FULL_SERIES_SHARE = 0.95
+# Consecutive control-surface failures (a step, a check or the periodic watch) that end the run.
+MAX_CONTROL_FAILURES = 6
 
 
 class HarnessError(RuntimeError):
@@ -162,6 +182,49 @@ def count_leak(series, span_s, window_s):
     return median(last) > median(second) * COUNT_LEAK_RATIO + COUNT_LEAK_SLACK
 
 
+def next_deadline(deadline, interval, now):
+    """The next periodic deadline after `deadline`. A loop stalled past one or more deadlines (a
+    slow step, a hung control call) resumes one interval from NOW instead of firing a burst of
+    back-to-back catch-up samples that would bunch the series."""
+    deadline += interval
+    return now + interval if deadline <= now else deadline
+
+
+def lost_processes(known, procs):
+    """[(role, pid)] for every process seen before (`known`: {pid: role}) and absent now.
+
+    Every role is tracked, not only the operator and the output: a webview helper that dies is a
+    crash too (the operator console goes blank or reloads)."""
+    current = {p["pid"] for p in procs}
+    return sorted((role, pid) for pid, role in known.items() if pid not in current)
+
+
+def select_processes(rows, root_pid=None):
+    """{pid: name} of the processes to measure, from [(pid, ppid, name)].
+
+    With `root_pid` (we launched the app): that process and all its descendants. Without it
+    (attach mode): every process whose executable name is a SelahCue one, plus all their
+    descendants, so the webview helpers the operator spawns (WebKitWebProcess, msedgewebview2)
+    are measured too, while another application's helpers of the same name are not."""
+    children, names = {}, {}
+    for pid, ppid, name in rows:
+        children.setdefault(ppid, []).append(pid)
+        names[pid] = name
+    if root_pid:
+        roots = [root_pid] if root_pid in names else []
+    else:
+        roots = [pid for pid, _, name in rows if os.path.basename(name).startswith(PROCESS_PREFIXES)]
+    chosen = {}
+    stack = list(roots)
+    while stack:
+        pid = stack.pop()
+        if pid in chosen:
+            continue
+        chosen[pid] = names[pid]
+        stack.extend(children.get(pid, []))
+    return chosen
+
+
 def luminance(r, g, b):
     return (299 * r + 587 * g + 114 * b) // 1000
 
@@ -210,6 +273,21 @@ def classify_check(expect, stats, blackout_flag):
     if expect == "black":
         return "ok" if (blackout_flag and is_black(stats)) else "blackout_not_black"
     return "ok"
+
+
+def aggregate_frames(expect, frames, blackout_flag):
+    """Verdict over every frame polled after one step: the WORST frame decides.
+
+    `frames` is a list of frame_stats dicts in poll order. A single blank frame among many with
+    content is an unintended blank (a brief black flash), and a single visible frame during a
+    blackout is a blackout failure. Returns (verdict, index of the deciding frame)."""
+    if not frames:
+        raise ValueError("no frame to judge")
+    for index, stats in enumerate(frames):
+        verdict = classify_check(expect, stats, blackout_flag)
+        if verdict != "ok":
+            return verdict, index
+    return "ok", 0
 
 
 METRIC_001_VERDICTS = ("unintended_blank", "unexpected_blackout")
@@ -264,6 +342,34 @@ def series_from(samples, key, role=None):
     return out
 
 
+def full_series(series, window_s):
+    """True when the series has a value in (nearly) every sample after the warm-up window."""
+    after = [v for t, v in series if t >= window_s]
+    return bool(after) and sum(1 for v in after if v is not None) >= FULL_SERIES_SHARE * len(after)
+
+
+def gated_roles(memory):
+    """The memory blocks whose growth decides METRIC-003: the total, plus every process role with a
+    full series whose second-window median (of the gated metric) is at least ROLE_FLOOR_MIB."""
+    roles = ["total"]
+    for role, block in memory.items():
+        if role == "total" or not block["full_series"]:
+            continue
+        second = block[block["gated_metric"]]["second_median"]
+        if second is not None and second >= ROLE_FLOOR_MIB * MIB:
+            roles.append(role)
+    return roles
+
+
+def ungated_reason(block):
+    if not block["full_series"]:
+        return "not gated: the process is missing from part of the series"
+    second = block[block["gated_metric"]]["second_median"]
+    if second is None:
+        return "not gated: no second-window value"
+    return f"not gated: second-window median {second / MIB:.1f} MiB is under the {ROLE_FLOOR_MIB} MiB floor"
+
+
 def build_report(records):
     meta = records[0]
     samples = [r for r in records if r.get("type") == "sample"]
@@ -274,6 +380,7 @@ def build_report(records):
     last_segment = segments[-1]
     seg_samples = [s for s in samples if s.get("segment", 0) == last_segment]
     requested = float(meta["duration_s"])
+    interval = float(meta.get("interval_s", 30.0))
     span = seg_samples[-1]["elapsed"] if seg_samples else 0.0
     total_elapsed = sum(max((s["elapsed"] for s in samples if s.get("segment", 0) == seg), default=0.0)
                         for seg in segments)
@@ -283,16 +390,20 @@ def build_report(records):
 
     def metric_block(role):
         block = {}
-        for key in ("rss", "private"):
+        for key in ("rss", "private", "pss"):
             series = series_from(seg_samples, key, role)
-            fitted, slope = fitted_growth_pct(series, span, window)
             values = [v for _, v in series if v is not None]
+            if key == "pss" and not values:
+                continue
+            fitted, slope = fitted_growth_pct(series, span, window)
+            second = window_values(series, window, 2 * window)
             block[key] = {
                 "growth_pct": growth_pct(series, span, window),
                 "fitted_growth_pct": fitted,
                 "slope_bytes_per_hour": None if slope is None else slope * 3600.0,
                 "first": values[0] if values else None, "last": values[-1] if values else None,
                 "max": max(values) if values else None,
+                "second_median": median(second) if second else None,
             }
         for key in ("fds", "threads"):
             series = series_from(seg_samples, key, role)
@@ -300,26 +411,40 @@ def build_report(records):
             block[key] = {"first": values[0] if values else None, "last": values[-1] if values else None,
                           "max": max(values) if values else None,
                           "leak": count_leak(series, span, window)}
+        # Private bytes when the platform gave them, RSS otherwise; the report says which.
+        gated = primary if block[primary]["growth_pct"] is not None or block["rss"]["growth_pct"] is None else "rss"
+        sources = sorted({p.get("private_source") for s in seg_samples for p in s.get("procs", [])
+                          if (role is None or p.get("role") == role) and p.get("private_source")})
+        block["gated_metric"] = gated
+        block["gated_metric_label"] = gated + (f" ({', '.join(sources)})" if gated == "private" and sources else "")
+        block["full_series"] = full_series(series_from(seg_samples, gated, role), window)
         return block
 
     memory = {"total": metric_block(None)}
     for role in roles:
         memory[role] = metric_block(role)
+    gated = gated_roles(memory)
+    for role, block in memory.items():
+        block["gated"] = role in gated
+        if not block["gated"]:
+            block["not_gated_reason"] = ungated_reason(block)
 
     check_summary = summarize_checks(checks)
     controls = [r for r in records if r.get("type") == "control"]
     check_summary["detector_controls"] = len(controls)
     check_summary["detector_controls_detected"] = sum(1 for r in controls if r.get("detected"))
     crashes = [e for e in events if e.get("event") == "process_lost"]
-    restarts = [e for e in events if e.get("event") == "app_launched" and e.get("segment", 0) > 0]
-    step_errors = [s for s in steps if not s.get("ok")]
+    unreachable = [e for e in events if e.get("event") == "control_unreachable"]
+    control_lost = [e for e in events if e.get("event") == "control_lost"]
+    harness_errors = [e for e in events if e.get("event") == "harness_error"]
+    late = [e for e in events if e.get("event") == "sample_late"]
+    step_errors = [s for s in steps if not s.get("ok") and not s.get("unreachable")]
 
     reasons_fail, reasons_inconclusive = [], []
     metric3 = "pass"
     growth_fail = []
-    gated = ["total"] + [r for r in ("operator", "output") if r in memory]
     for role in gated:
-        block = memory[role][primary] if memory[role][primary]["growth_pct"] is not None else memory[role]["rss"]
+        block = memory[role][memory[role]["gated_metric"]]
         g, fg = block["growth_pct"], block["fitted_growth_pct"]
         if g is None:
             metric3 = "inconclusive"
@@ -329,9 +454,13 @@ def build_report(records):
             growth_fail.append(f"{role}: growth {g:.2f}% >= {GROWTH_TARGET_PCT}%")
         if fg is not None and fg >= GROWTH_TARGET_PCT:
             growth_fail.append(f"{role}: fitted growth {fg:.2f}% >= {GROWTH_TARGET_PCT}% (steady leak)")
+    for role, block in memory.items():
+        if role != "total" and not block["full_series"]:
+            continue
         for key in ("fds", "threads"):
-            if memory[role][key]["leak"]:
-                growth_fail.append(f"{role}: {key} count grew between the second and last windows")
+            if block[key]["leak"]:
+                growth_fail.append(f"{role}: {key} count grew between the second and last windows "
+                                   f"({block[key]['first']} -> {block[key]['last']})")
     # METRIC-003 is defined over 12 hours. A shorter run uses windows scaled to duration/12, whose
     # "second window" can still sit inside warm-up (caches, fonts, the scripture index filling), so
     # its numbers are indicative only and never decide the metric either way.
@@ -343,9 +472,13 @@ def build_report(records):
     elif growth_fail:
         metric3 = "fail"
         reasons_fail.extend(growth_fail)
-    if metric3 == "pass" and span + window * 0.5 < requested:
-        metric3 = "inconclusive"
+    # Complete means the series reaches the requested duration, give or take two sampling intervals.
+    # A failure measured on a partial series still stands (the leak is already there); the shortfall
+    # is listed either way so nobody mistakes a partial run for a complete one.
+    if span < requested - 2 * interval:
         reasons_inconclusive.append(f"continuous span {span:.0f}s is shorter than the requested {requested:.0f}s")
+        if metric3 == "pass":
+            metric3 = "inconclusive"
     if len(segments) > 1:
         reasons_inconclusive.append("the app was relaunched during the run; growth uses the last continuous segment only")
         if metric3 == "pass":
@@ -356,20 +489,39 @@ def build_report(records):
         metric1 = "fail"
         reasons_fail.append(f"{check_summary['violations']} unintended output blank(s)")
     if check_summary["content_checks"] == 0:
-        metric1 = "inconclusive"
+        metric1 = "inconclusive" if metric1 == "pass" else metric1
         reasons_inconclusive.append("no content check ran, so the absence of blanks proves nothing")
-    if controls and check_summary["detector_controls_detected"] < len(controls):
+    if not controls:
+        metric1 = "inconclusive" if metric1 == "pass" else metric1
+        reasons_inconclusive.append("no detector positive control (a cleared output read as blank) ran, so the "
+                                    "blank detector was never shown to see the real frame")
+    elif check_summary["detector_controls_detected"] < len(controls):
         metric1 = "inconclusive" if metric1 == "pass" else metric1
         reasons_inconclusive.append("a cleared output was not seen as blank: the blank detector is not reading the real frame")
     if crashes:
         metric1 = metric3 = "fail"
-        reasons_fail.append(f"{len(crashes)} SelahCue process(es) disappeared during the run")
+        lost = ", ".join(sorted({f"{e.get('role')} (pid {e.get('pid')})" for e in crashes}))
+        reasons_fail.append(f"{len(crashes)} SelahCue process(es) disappeared during the run: {lost}")
     if check_summary["blackout_failures"]:
         reasons_fail.append(f"{check_summary['blackout_failures']} blackout step(s) left the output visible")
+    if step_errors:
+        first = step_errors[0]
+        reasons_fail.append(f"{len(step_errors)} step(s) refused or answered unexpectedly by the app "
+                            f"(first: {first.get('step')}: {first.get('error')})")
+    if control_lost:
+        reasons_fail.append(f"the control surface stopped answering ({control_lost[0].get('consecutive')} consecutive "
+                            "failures): a hang or a lost connection")
+    elif unreachable:
+        reasons_inconclusive.append(f"{len(unreachable)} step(s) or check(s) could not reach the control surface, "
+                                    "so their output was not checked")
+    for error in harness_errors:
+        reasons_inconclusive.append(f"the harness stopped on an error: {error.get('error')}")
+    if any(e.get("event") == "stopped" for e in events):
+        reasons_inconclusive.append("interrupted; continue with --resume")
 
     if reasons_fail:
         verdict = "fail"
-    elif metric1 == "inconclusive" or metric3 == "inconclusive":
+    elif metric1 == "inconclusive" or metric3 == "inconclusive" or reasons_inconclusive:
         verdict = "inconclusive"
     else:
         verdict = "pass"
@@ -381,41 +533,54 @@ def build_report(records):
         "segments": len(segments), "window_s": window,
         "window_definition": ("PRD hour windows" if window == 3600.0 else
                               f"scaled: duration/12 = {window:.1f}s (run shorter than 12 h)"),
+        "role_floor_mib": ROLE_FLOOR_MIB, "gated_roles": gated,
         "primary_metric": primary, "samples": len(seg_samples), "memory": memory,
         "output_checks": check_summary, "steps": len(steps), "step_errors": len(step_errors),
         "step_error_examples": [{"step": s.get("step"), "error": s.get("error")} for s in step_errors[:10]],
+        "control_unreachable": len(unreachable), "control_lost": bool(control_lost),
+        "late_samples": len(late), "harness_errors": [e.get("error") for e in harness_errors],
         "events": [e for e in events if e.get("event") not in ("sample_skipped",)][:200],
         "host": meta.get("host"), "app": meta.get("app"), "started": meta.get("started"),
     }
 
 
 def exit_code_for(report):
+    """0 pass, 1 fail, 3 inconclusive; 2 when the harness itself stopped on an error and nothing
+    failed (a failing target still exits 1, so a harness error never hides a real failure)."""
+    if report.get("harness_errors") and report["verdict"] != "fail":
+        return 2
     return {"pass": 0, "fail": 1, "inconclusive": 3}[report["verdict"]]
 
 
 def human_summary(report):
-    mib = 1024 * 1024
     lines = [f"verdict: {report['verdict'].upper()}  METRIC-003: {report['metric_003']}  "
              f"METRIC-001: {report['metric_001']}",
              f"continuous span {report['continuous_span_s']:.0f}s of {report['requested_duration_s']:.0f}s "
              f"requested; window {report['window_s']:.1f}s ({report['window_definition']}); "
-             f"{report['samples']} samples; {report['segments']} segment(s)"]
+             f"{report['samples']} samples; {report['segments']} segment(s); "
+             f"per-role growth gated at a second-window median >= {report.get('role_floor_mib', ROLE_FLOOR_MIB)} MiB"]
     for role, block in report["memory"].items():
-        for key in ("private", "rss"):
-            b = block[key]
-            if b["last"] is None:
+        status = (f"GATED on {block.get('gated_metric_label', block.get('gated_metric'))}" if block.get("gated")
+                  else block.get("not_gated_reason", "not gated"))
+        lines.append(f"  {role:16s} {status}")
+        for key in ("private", "rss", "pss"):
+            b = block.get(key)
+            if not b or b["last"] is None:
                 continue
             g = "n/a" if b["growth_pct"] is None else f"{b['growth_pct']:+.2f}%"
             fg = "n/a" if b["fitted_growth_pct"] is None else f"{b['fitted_growth_pct']:+.2f}%"
-            slope = "n/a" if b["slope_bytes_per_hour"] is None else f"{b['slope_bytes_per_hour'] / mib:+.2f} MiB/h"
-            lines.append(f"  {role:16s} {key:8s} first {b['first'] / mib:8.1f} MiB  last {b['last'] / mib:8.1f} MiB  "
+            slope = "n/a" if b["slope_bytes_per_hour"] is None else f"{b['slope_bytes_per_hour'] / MIB:+.2f} MiB/h"
+            mark = "*" if block.get("gated") and key == block.get("gated_metric") else " "
+            lines.append(f"  {role:16s}{mark}{key:8s} first {b['first'] / MIB:8.1f} MiB  last {b['last'] / MIB:8.1f} MiB  "
                          f"growth {g:>8s}  fitted {fg:>8s}  slope {slope}")
         lines.append(f"  {role:16s} fds {block['fds']['first']}->{block['fds']['last']} (max {block['fds']['max']})  "
                      f"threads {block['threads']['first']}->{block['threads']['last']} (max {block['threads']['max']})")
     c = report["output_checks"]
     lines.append(f"output checks {c['checks']} (content {c['content_checks']}), unintended blanks {c['violations']}, "
                  f"blackout failures {c['blackout_failures']}; detector controls {c.get('detector_controls_detected', 0)}/"
-                 f"{c.get('detector_controls', 0)}; steps {report['steps']}, step errors {report['step_errors']}")
+                 f"{c.get('detector_controls', 0)}; steps {report['steps']}, step errors {report['step_errors']}, "
+                 f"control unreachable {report.get('control_unreachable', 0)}, late samples {report.get('late_samples', 0)}")
+    lines.append("(* marks the gated metric; FAIL and INCONCLUSIVE lines give every reason)")
     for reason in report["reasons_fail"]:
         lines.append(f"FAIL: {reason}")
     for reason in report["reasons_inconclusive"]:
@@ -424,7 +589,7 @@ def human_summary(report):
 
 
 # ----------------------------------------------------------------------------------------------
-# Process sampling (Linux /proc, macOS ps/vmmap/lsof, Windows Toolhelp32/psapi)
+# Process sampling (Linux /proc, macOS libproc, Windows Toolhelp32/psapi)
 # ----------------------------------------------------------------------------------------------
 
 def role_for(name):
@@ -439,6 +604,8 @@ def role_for(name):
         return "webview-content"
     if "webkitnetworkprocess" in base or base.endswith(".networking"):
         return "webview-network"
+    if base.endswith("webkit.gpu"):
+        return "webview-gpu"
     if "msedgewebview2" in base:
         return "webview2"
     return base or "unknown"
@@ -461,32 +628,122 @@ def parse_proc_status(text):
 
 
 def parse_smaps_rollup(text):
-    total = 0
-    found = False
+    """{"private": Private_Clean + Private_Dirty + Private_Hugetlb + Swap, "pss": Pss} in bytes.
+
+    Swap is added so a leak the kernel pushes out to swap still counts as growth (private
+    anonymous memory is what swaps). PSS is recorded beside it for reference, not gated."""
+    private, pss, found = 0, None, False
     for line in text.splitlines():
         key, _, value = line.partition(":")
-        if key in ("Private_Clean", "Private_Dirty", "Private_Hugetlb"):
-            total += int(value.split()[0]) * 1024
+        if key in ("Private_Clean", "Private_Dirty", "Private_Hugetlb", "Swap"):
+            private += int(value.split()[0]) * 1024
             found = True
-    return total if found else None
+        elif key == "Pss":
+            pss = int(value.split()[0]) * 1024
+    return {"private": private if found else None, "pss": pss}
 
 
-_UNITS = {"": 1, "B": 1, "K": 1024, "KB": 1024, "M": 1024 ** 2, "MB": 1024 ** 2, "G": 1024 ** 3, "GB": 1024 ** 3}
+class _RusageInfoV2(ctypes.Structure):
+    """struct rusage_info_v2 (<sys/resource.h>), for proc_pid_rusage(pid, RUSAGE_INFO_V2, ...)."""
+    _fields_ = [("ri_uuid", ctypes.c_uint8 * 16)] + [(name, ctypes.c_uint64) for name in (
+        "ri_user_time", "ri_system_time", "ri_pkg_idle_wkups", "ri_interrupt_wkups", "ri_pageins",
+        "ri_wired_size", "ri_resident_size", "ri_phys_footprint", "ri_proc_start_abstime",
+        "ri_proc_exit_abstime", "ri_child_user_time", "ri_child_system_time", "ri_child_pkg_idle_wkups",
+        "ri_child_interrupt_wkups", "ri_child_pageins", "ri_child_elapsed_abstime", "ri_diskio_bytesread",
+        "ri_diskio_byteswritten")]
 
 
-def parse_vmmap_footprint(text):
-    match = re.search(r"Physical footprint:\s+([0-9.]+)\s*([KMGB]{0,2})", text)
-    if not match:
+class _ProcTaskInfo(ctypes.Structure):
+    """struct proc_taskinfo (<sys/proc_info.h>), for proc_pidinfo(pid, PROC_PIDTASKINFO, ...)."""
+    _fields_ = [(name, ctypes.c_uint64) for name in (
+        "pti_virtual_size", "pti_resident_size", "pti_total_user", "pti_total_system",
+        "pti_threads_user", "pti_threads_system")] + [(name, ctypes.c_int32) for name in (
+            "pti_policy", "pti_faults", "pti_pageins", "pti_cow_faults", "pti_messages_sent",
+            "pti_messages_received", "pti_syscalls_mach", "pti_syscalls_unix", "pti_csw", "pti_threadnum",
+            "pti_numrunning", "pti_priority")]
+
+
+_LIBPROC = {}
+
+
+def _libproc():
+    """libSystem's proc_pid_rusage / proc_pidinfo / responsibility lookup, typed (macOS only).
+
+    These read another process's counters the way Activity Monitor does: no task port, no
+    suspension of the target (vmmap needs the task port and can pause the process it inspects)."""
+    if "lib" not in _LIBPROC:
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
+        lib.proc_pid_rusage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.POINTER(_RusageInfoV2)]
+        lib.proc_pid_rusage.restype = ctypes.c_int
+        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+        lib.proc_pidinfo.restype = ctypes.c_int
+        try:
+            lib.responsibility_get_pid_responsible_for_pid.argtypes = [ctypes.c_int]
+            lib.responsibility_get_pid_responsible_for_pid.restype = ctypes.c_int
+            _LIBPROC["responsible"] = lib.responsibility_get_pid_responsible_for_pid
+        except AttributeError:
+            _LIBPROC["responsible"] = None
+        _LIBPROC["lib"] = lib
+    return _LIBPROC["lib"]
+
+
+RUSAGE_INFO_V2 = 2
+PROC_PIDLISTFDS = 1
+PROC_PIDTASKINFO = 4
+PROC_FDINFO_SIZE = 8  # struct proc_fdinfo { int32_t proc_fd; uint32_t proc_fdtype; }
+
+
+def _mac_measure(pid):
+    lib = _libproc()
+    out = {}
+    info = _RusageInfoV2()
+    if lib.proc_pid_rusage(pid, RUSAGE_INFO_V2, ctypes.byref(info)) == 0:
+        out["rss"] = int(info.ri_resident_size)
+        out["private"] = int(info.ri_phys_footprint)
+        out["private_source"] = "phys_footprint"
+    task = _ProcTaskInfo()
+    if lib.proc_pidinfo(pid, PROC_PIDTASKINFO, 0, ctypes.byref(task), ctypes.sizeof(task)) == ctypes.sizeof(task):
+        out["threads"] = int(task.pti_threadnum)
+    need = lib.proc_pidinfo(pid, PROC_PIDLISTFDS, 0, None, 0)
+    if need > 0:
+        buf = ctypes.create_string_buffer(need + 32 * PROC_FDINFO_SIZE)
+        got = lib.proc_pidinfo(pid, PROC_PIDLISTFDS, 0, buf, len(buf))
+        if got > 0:
+            out["fds"] = got // PROC_FDINFO_SIZE
+    return out
+
+
+def mac_webkit_helpers(rows, owner_pids):
+    """{pid: name} of WebKit XPC helpers (com.apple.WebKit.*) that belong to one of `owner_pids`.
+
+    launchd, not the operator, starts them, so they are not in the operator's process tree. The
+    kernel's responsible-pid attribution (what Activity Monitor groups by) ties each helper to the
+    app it serves; another application's helpers of the same name are left out. Returns None when
+    the attribution call is unavailable, so the caller can say so instead of guessing by name."""
+    _libproc()
+    responsible = _LIBPROC.get("responsible")
+    if responsible is None:
         return None
-    return int(float(match.group(1)) * _UNITS[match.group(2).upper()])
+    out = {}
+    for pid, _, name in rows:
+        if "com.apple.webkit." in os.path.basename(name).lower() and responsible(pid) in owner_pids:
+            out[pid] = name
+    return out
 
 
 class Sampler:
     """Finds and measures SelahCue processes. Tree-based when we launched the app."""
 
-    def __init__(self, root_pid=None):
+    def __init__(self, root_pid=None, log=None):
         self.root_pid = root_pid
         self.system = platform.system()
+        self.log = log or (lambda record: None)
+        self.warned = set()
+
+    def _warn_once(self, key, record):
+        if key not in self.warned:
+            self.warned.add(key)
+            self.log(record)
 
     # -- process table -------------------------------------------------------------------------
     def table(self):
@@ -519,23 +776,18 @@ class Sampler:
 
     def find(self):
         rows = self.table()
-        chosen = {}
-        if self.root_pid:
-            children = {}
-            for pid, ppid, name in rows:
-                children.setdefault(ppid, []).append((pid, name))
-            names = {pid: name for pid, _, name in rows}
-            if self.root_pid in names:
-                stack = [(self.root_pid, names[self.root_pid])]
-                while stack:
-                    pid, name = stack.pop()
-                    chosen[pid] = name
-                    stack.extend(children.get(pid, []))
-            return chosen
-        # Attach mode: every SelahCue process on the machine, by executable name.
-        for pid, _, name in rows:
-            if os.path.basename(name).startswith(PROCESS_PREFIXES):
-                chosen[pid] = name
+        chosen = select_processes(rows, self.root_pid)
+        if self.system == "Darwin" and chosen:
+            try:
+                helpers = mac_webkit_helpers(rows, set(chosen))
+            except OSError:
+                helpers = None
+            if helpers is None:
+                self._warn_once("webkit", {"type": "event", "event": "webview_helpers_unattributed",
+                                           "note": "responsibility_get_pid_responsible_for_pid unavailable: the "
+                                                   "WebKit helpers are not sampled; record them in Activity Monitor"})
+            else:
+                chosen.update(helpers)
         return chosen
 
     # -- per-process measures ------------------------------------------------------------------
@@ -548,33 +800,62 @@ class Sampler:
                 record["rss"] = status.get("rss")
                 record["threads"] = status.get("threads")
                 try:
-                    record["private"] = parse_smaps_rollup(Path(f"/proc/{pid}/smaps_rollup").read_text())
+                    rollup = parse_smaps_rollup(Path(f"/proc/{pid}/smaps_rollup").read_text())
+                    record["private"], record["pss"] = rollup["private"], rollup["pss"]
+                    record["private_source"] = "smaps private+swap"
                 except OSError:
                     pass
                 record["fds"] = len(os.listdir(f"/proc/{pid}/fd"))
             elif self.system == "Windows":
                 record.update(_win_measure(pid))
             else:
-                out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True,
-                                     timeout=30).stdout.strip()
-                record["rss"] = int(out) * 1024 if out.isdigit() else None
-                threads = subprocess.run(["ps", "-M", "-p", str(pid)], capture_output=True, text=True,
-                                         timeout=30).stdout.splitlines()
-                record["threads"] = max(0, len(threads) - 1) or None
-                if shutil.which("lsof"):
-                    fds = subprocess.run(["lsof", "-n", "-P", "-p", str(pid), "-F", "f"], capture_output=True,
-                                         text=True, timeout=60).stdout.splitlines()
-                    record["fds"] = sum(1 for line in fds if line.startswith("f")) or None
-                if shutil.which("vmmap"):
-                    vm = subprocess.run(["vmmap", "--summary", str(pid)], capture_output=True, text=True,
-                                        timeout=120).stdout
-                    record["private"] = parse_vmmap_footprint(vm)
+                try:
+                    record.update(_mac_measure(pid))
+                except (OSError, AttributeError):
+                    self._warn_once("libproc", {"type": "event", "event": "libproc_unavailable",
+                                                "note": "falling back to ps: RSS only, private bytes not sampled"})
+                if record["rss"] is None:
+                    out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True,
+                                         timeout=30).stdout.strip()
+                    record["rss"] = int(out) * 1024 if out.isdigit() else None
+                if record["threads"] is None:
+                    threads = subprocess.run(["ps", "-M", "-p", str(pid)], capture_output=True, text=True,
+                                             timeout=30).stdout.splitlines()
+                    record["threads"] = max(0, len(threads) - 1) or None
         except (OSError, ValueError, subprocess.SubprocessError):
             record["error"] = "sample failed (process may have exited)"
         return record
 
     def sample(self):
         return [self.measure(pid, name) for pid, name in sorted(self.find().items())]
+
+
+def _kernel32():
+    """kernel32/psapi with argtypes and restypes declared, so 64-bit handles are never truncated
+    to a C int and a wrong argument fails loudly instead of corrupting the call."""
+    import ctypes
+    from ctypes import wintypes
+    if "kernel32" not in _LIBPROC:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.GetProcessHandleCount.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.GetProcessHandleCount.restype = wintypes.BOOL
+        kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel32.GetProcessTimes.restype = wintypes.BOOL
+        psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD]
+        psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+        _LIBPROC["kernel32"], _LIBPROC["psapi"] = kernel32, psapi
+    return _LIBPROC["kernel32"], _LIBPROC["psapi"]
 
 
 def _win_processes():
@@ -588,8 +869,7 @@ def _win_processes():
                     ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
                     ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32, _ = _kernel32()
     snap = kernel32.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
     if snap in (None, wintypes.HANDLE(-1).value):
         raise OSError("CreateToolhelp32Snapshot failed")
@@ -618,9 +898,7 @@ def _win_measure(pid):
                     ("PagefileUsage", ctypes.c_size_t), ("PeakPagefileUsage", ctypes.c_size_t),
                     ("PrivateUsage", ctypes.c_size_t)]
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    psapi = ctypes.WinDLL("psapi", use_last_error=True)
-    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32, psapi = _kernel32()
     handle = kernel32.OpenProcess(0x1000 | 0x0010, False, pid)  # QUERY_LIMITED_INFORMATION | VM_READ
     if not handle:
         handle = kernel32.OpenProcess(0x1000, False, pid)
@@ -633,6 +911,7 @@ def _win_measure(pid):
         if psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
             out["rss"] = int(counters.WorkingSetSize)
             out["private"] = int(counters.PrivateUsage)
+            out["private_source"] = "PrivateUsage"
         count = wintypes.DWORD()
         if kernel32.GetProcessHandleCount(handle, ctypes.byref(count)):
             out["fds"] = int(count.value)
@@ -642,6 +921,37 @@ def _win_measure(pid):
         if row_pid == pid:
             out["threads"] = int(threads)
     return out
+
+
+def process_identity(pid):
+    """A token that changes when `pid` is reused by a different process, or None if it is gone.
+
+    Linux: the start time in clock ticks (/proc/<pid>/stat field 22). Windows: the creation
+    FILETIME. Elsewhere: the executable name from ps (weaker, but a reused pid rarely lands on
+    the same SelahCue executable within seconds)."""
+    try:
+        if platform.system() == "Linux":
+            stat = Path(f"/proc/{pid}/stat").read_text()
+            return stat[stat.rindex(")") + 2:].split()[19]
+        if platform.system() == "Windows":
+            import ctypes
+            from ctypes import wintypes
+            kernel32, _ = _kernel32()
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                return None
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if not kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+                    return None
+                return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+            finally:
+                kernel32.CloseHandle(handle)
+        out = subprocess.run(["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=10).stdout.strip()
+        return out or None
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
+        return None
 
 
 # ----------------------------------------------------------------------------------------------
@@ -804,16 +1114,21 @@ SCRIPTURE_STAGES = ("Psalm 23:1-3", "Romans 8:28", "Isaiah 40:31")
 class Service:
     """Builds the soak plan and yields the step cycle. Each step: (name, [commands], expect)."""
 
-    def __init__(self, link_factory, log, evidence_dir, settle_s=0.4):
+    def __init__(self, link_factory, log, evidence_dir, settle_s=0.4, watch_s=1.5, watch_hz=10.0):
         self.link_factory = link_factory
         self.link = None
         self.log = log
         self.evidence_dir = evidence_dir
         self.settle_s = settle_s
+        self.watch_s = max(0.0, watch_s)
+        self.watch_hz = max(1.0, watch_hz)
         self.items = []
         self.cycle = 0
         self.evidence_written = 0
         self.timer_running = False
+        # Ids of the virtual screens THIS soak added. Only these are ever removed: a booth's own
+        # virtual screens (a stream feed the church set up) are never touched.
+        self.added_screens = set()
 
     def ensure_link(self):
         if self.link is None:
@@ -841,6 +1156,62 @@ class Service:
         if reply.get("event") != "operator_state":
             raise HarnessError(f"unexpected reply to get_operator_state: {reply.get('event')}")
         return reply["view"]
+
+    def screen_ids(self):
+        return {sc.get("screen") for sc in self.operator_state().get("screens", [])}
+
+    # -- booth state the soak changes, and puts back ------------------------------------------------
+    def snapshot_booth(self):
+        """The persistent settings the cycle changes: the global theme, the stage template, the
+        stage message and the screen registry. Logged, so a resumed run restores the ORIGINAL
+        values rather than whatever the interrupted soak left behind."""
+        view = self.operator_state()
+        snapshot = {"theme": view.get("theme") or None, "stage_template": view.get("stage_template") or None,
+                    "stage_message": view.get("stage_message"),
+                    "screens": sorted(sc.get("screen") for sc in view.get("screens", [])),
+                    "plan_name": view.get("plan_name")}
+        self.log(dict({"type": "event", "event": "booth_snapshot"}, **snapshot))
+        return snapshot
+
+    def restore_booth(self, snapshot):
+        """Remove the screens the soak added and put the theme, stage template and stage message
+        back. Each command is tried on its own; what could not be restored is logged and printed."""
+        done, failed = [], []
+
+        def attempt(label, command):
+            try:
+                reply = self.send(command)
+                (done if reply.get("event") == "ack" else failed).append(
+                    label if reply.get("event") == "ack" else f"{label}: {reply.get('event')} {reply.get('reason')}")
+            except (OSError, HarnessError, ValueError) as error:
+                failed.append(f"{label}: {type(error).__name__}")
+
+        try:
+            present = self.screen_ids()
+        except (OSError, HarnessError, ValueError):
+            present = set(self.added_screens)
+        for screen in sorted(self.added_screens & present):
+            attempt(f"remove screen {screen}", {"cmd": "remove_screen", "screen": screen})
+        if snapshot:
+            theme = snapshot.get("theme")
+            if theme:
+                saved = {}
+                try:
+                    saved = {t.get("name"): t.get("theme_json") for t in self.operator_state().get("saved_themes", [])}
+                except (OSError, HarnessError, ValueError):
+                    pass
+                if theme in THEMES:
+                    attempt(f"theme {theme}", {"cmd": "set_theme", "name": theme})
+                elif saved.get(theme):
+                    attempt(f"saved theme {theme}", {"cmd": "set_custom_theme", "theme_json": saved[theme]})
+                else:
+                    failed.append(f"theme {theme}: neither built-in nor in the saved library; set it by hand")
+            if snapshot.get("stage_template"):
+                attempt(f"stage template {snapshot['stage_template']}",
+                        {"cmd": "set_stage_template", "template": snapshot["stage_template"]})
+            attempt("stage message", {"cmd": "set_stage_message", "text": snapshot.get("stage_message") or ""})
+        self.log({"type": "event", "event": "booth_restored", "restored": done, "not_restored": failed})
+        return done, failed
 
     def setup_plan(self):
         steps = [
@@ -897,7 +1268,7 @@ class Service:
             steps.append((f"next slide {n}", [{"cmd": "next"}, {"cmd": "go_live"}], "content"))
             if n in extras:
                 steps.append(extras[n])
-        steps.append(("second output: add virtual stream screen", [{"cmd": "add_screen", "role": "stream"}], "content"))
+        steps.append(("second output: add virtual stream screen", [{"cmd": "_add_virtual_screen", "role": "stream"}], "content"))
         steps.append(("blackout on", [{"cmd": "blackout", "on": True}], "black"))
         steps.append(("blackout off (restore)", [{"cmd": "blackout", "on": False}], "content"))
         steps.append(("clear", [{"cmd": "clear"}], "any"))
@@ -907,7 +1278,7 @@ class Service:
         steps.append(("stage scripture", [{"cmd": "stage_scripture", "reference": SCRIPTURE_STAGES[c % len(SCRIPTURE_STAGES)]},
                                           {"cmd": "go_live"}], "content"))
         steps.append(("stage output: clear message", [{"cmd": "set_stage_message", "text": ""}], "content"))
-        steps.append(("second output: remove virtual screens", [{"cmd": "_remove_virtual_screens"}], "content"))
+        steps.append(("second output: remove the soak's virtual screens", [{"cmd": "_remove_virtual_screens"}], "content"))
         steps.append(("timer stop", [{"cmd": "stop_timer"}], "content"))
         steps.append(("theme back to classic", [{"cmd": "set_theme", "name": "classic"}], "content"))
         return steps
@@ -915,14 +1286,32 @@ class Service:
     def run_step(self, name, commands, expect):
         replies = []
         ok, error = True, None
-        expanded = []
         for command in commands:
             if command["cmd"] == "_remove_virtual_screens":
-                screens = self.operator_state().get("screens", [])
-                expanded.extend({"cmd": "remove_screen", "screen": sc["screen"]} for sc in screens if sc.get("deletable"))
-            else:
-                expanded.append(command)
-        for command in expanded:
+                # Only the ids this soak added (and that still exist); never a booth's own screens.
+                for screen in sorted(self.added_screens & self.screen_ids()):
+                    reply = self.send({"cmd": "remove_screen", "screen": screen})
+                    replies.append(reply.get("event"))
+                    if reply.get("event") == "ack":
+                        self.added_screens.discard(screen)
+                        self.log({"type": "event", "event": "screen_removed", "screen": screen})
+                    else:
+                        ok, error = False, f"remove_screen {screen}: {reply.get('event')} ({reply.get('reason')})"
+                continue
+            if command["cmd"] == "_add_virtual_screen":
+                before = self.screen_ids()
+                reply = self.send({"cmd": "add_screen", "role": command["role"]})
+                replies.append(reply.get("event"))
+                if reply.get("event") != "ack":
+                    ok, error = False, f"add_screen denied ({reply.get('reason')})"
+                    continue
+                added = self.screen_ids() - before
+                self.added_screens |= added
+                for screen in sorted(added):
+                    self.log({"type": "event", "event": "screen_added", "screen": screen})
+                if len(added) != 1:
+                    ok, error = False, f"add_screen acknowledged but {len(added)} new screen ids appeared"
+                continue
             reply = self.send(command)
             event = reply.get("event")
             replies.append(event if event != "denied" else f"denied:{reply.get('reason')}")
@@ -933,24 +1322,55 @@ class Service:
                 ok, error = False, f"{command['cmd']} unexpected reply {event}"
         return ok, error, replies
 
-    def check_output(self, label, expect):
-        time.sleep(self.settle_s)
-        state = self.send({"cmd": "get_state"})
+    def live_frame(self):
         thumbs = self.send({"cmd": "get_console_thumbnails", "max_w": THUMB_W, "max_h": THUMB_H})
         live = thumbs.get("live")
-        if state.get("event") != "state" or not live:
-            return {"type": "check", "step": label, "expect": expect, "verdict": "unintended_blank"
-                    if expect == "content" else "ok", "note": "host returned no live frame"}
+        if not live:
+            return None, None
         rgba = base64.b64decode(live["rgba"])
-        stats = frame_stats(rgba, int(live["w"]), int(live["h"]))
-        verdict = classify_check(expect, stats, bool(state.get("blackout")))
+        return frame_stats(rgba, int(live["w"]), int(live["h"])), (int(live["w"]), int(live["h"]), rgba)
+
+    def check_output(self, label, expect, watch=True):
+        """Judge the Live output after a step: the host's blackout flag, then the composited Live
+        frame polled at watch_hz for watch_s seconds (one frame when watch is False). The worst
+        frame decides, so a black flash between two good frames is still a blank."""
+        time.sleep(self.settle_s)
+        state = self.send({"cmd": "get_state"})
+        if state.get("event") != "state":
+            raise HarnessError(f"unexpected reply to get_state: {state.get('event')}")
+        frames, raws = [], []
+        deadline = time.monotonic() + (self.watch_s if watch else 0.0)
+        period = 1.0 / self.watch_hz
+        while True:
+            polled = time.monotonic()
+            stats, raw = self.live_frame()
+            if stats is None:
+                return {"type": "check", "step": label, "expect": expect, "verdict": "unintended_blank"
+                        if expect == "content" else "ok", "note": "host returned no live frame", "polls": len(frames)}
+            frames.append(stats)
+            raws.append(raw)
+            if polled + period > deadline:
+                break
+            time.sleep(max(0.0, polled + period - time.monotonic()))
+        after = self.send({"cmd": "get_state"})
+        # Blackout seen at either end counts: content expected, the audience saw black either way;
+        # blackout expected, it must still hold at the end.
+        if expect == "content":
+            flag = bool(state.get("blackout")) or bool(after.get("blackout"))
+        else:
+            flag = bool(state.get("blackout")) and bool(after.get("blackout"))
+        verdict, index = aggregate_frames(expect, frames, flag)
+        decider = frames[index]
+        details = [f["detail_fraction"] for f in frames]
         record = {"type": "check", "step": label, "expect": expect, "verdict": verdict,
-                  "blackout": bool(state.get("blackout")), "live_item": state.get("live_item"),
-                  "detail": round(stats["detail_fraction"], 5), "mean_luma": round(stats["mean_luma"], 1)}
+                  "blackout": flag, "live_item": state.get("live_item"), "polls": len(frames),
+                  "detail": round(decider["detail_fraction"], 5), "mean_luma": round(decider["mean_luma"], 1),
+                  "detail_min": round(min(details), 5), "detail_max": round(max(details), 5)}
         if verdict != "ok" and self.evidence_dir and self.evidence_written < MAX_EVIDENCE_PNGS:
             self.evidence_written += 1
             path = Path(self.evidence_dir) / f"violation-{self.evidence_written:03d}.png"
-            write_png(path, int(live["w"]), int(live["h"]), rgba)
+            w, h, rgba = raws[index]
+            write_png(path, w, h, rgba)
             record["evidence"] = str(path)
         return record
 
@@ -1023,7 +1443,13 @@ def launch_app(app, env, log_path):
 def stop_app(proc, sampler):
     if proc is None:
         return
-    pids = list(sampler.find())
+    # Record each process with an identity token (start time / creation time) BEFORE signalling,
+    # so a straggler is only signalled if its pid still names the same process: once the tree has
+    # exited, Windows and Linux may hand its pid to an unrelated process within seconds.
+    try:
+        pids = {pid: process_identity(pid) for pid in sampler.find()}
+    except (OSError, subprocess.SubprocessError):
+        pids = {}
     try:
         if os.name == "posix":
             os.killpg(proc.pid, signal.SIGTERM)
@@ -1039,7 +1465,9 @@ def stop_app(proc, sampler):
                 os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
-    for pid in pids:
+    for pid, identity in pids.items():
+        if identity is None or process_identity(pid) != identity:
+            continue  # gone, or the pid now belongs to a different process
         try:
             os.kill(pid, signal.SIGTERM)
         except OSError:
@@ -1061,9 +1489,43 @@ def wait_for_descriptor(path, previous_mtime, timeout_s):
     raise HarnessError(f"no endpoint descriptor appeared within {timeout_s:.0f}s (is the output host running?)")
 
 
+def path_within(path, root):
+    """True when `path` is `root` or inside it, by path components (so /run/state-2 is NOT inside
+    /run/state, which a plain string prefix test would accept)."""
+    path, root = Path(path).resolve(), Path(root).resolve()
+    return path == root or root in path.parents
+
+
+CONTROL_ERRORS = (OSError, HarnessError, ValueError, KeyError)
+
+
+class ControlHealth:
+    """Counts consecutive control-surface failures; `failed` turns True at the limit."""
+
+    def __init__(self, log, segment, limit):
+        self.log, self.segment, self.limit = log, segment, limit
+        self.consecutive = 0
+        self.failed = False
+
+    def ok(self):
+        self.consecutive = 0
+
+    def error(self, where, error, elapsed):
+        self.consecutive += 1
+        self.log({"type": "event", "event": "control_unreachable", "segment": self.segment, "where": where,
+                  "error": f"{type(error).__name__}: {error}"[:300], "consecutive": self.consecutive,
+                  "elapsed": round(elapsed, 1)})
+        if self.consecutive >= self.limit and not self.failed:
+            self.failed = True
+            self.log({"type": "event", "event": "control_lost", "segment": self.segment,
+                      "consecutive": self.consecutive, "elapsed": round(elapsed, 1)})
+
+
 def run(args):
     resume = args.resume is not None
     checkpoint_path = Path(args.resume or args.checkpoint)
+    snapshot = None
+    added_before = set()
     if resume:
         records = load_checkpoint(checkpoint_path)
         meta = records[0]
@@ -1076,6 +1538,14 @@ def run(args):
         app = meta.get("app")
         isolate = meta.get("isolate", False)
         report_path = args.report or meta.get("report")
+        snapshots = [r for r in records if r.get("event") == "booth_snapshot"]
+        if snapshots:
+            snapshot = {k: v for k, v in snapshots[0].items() if k not in ("type", "event", "t")}
+        for record in records:
+            if record.get("event") == "screen_added":
+                added_before.add(record.get("screen"))
+            elif record.get("event") == "screen_removed":
+                added_before.discard(record.get("screen"))
     else:
         if checkpoint_path.exists() and checkpoint_path.stat().st_size > 0:
             raise HarnessError(f"{checkpoint_path} already exists; use --resume to continue it")
@@ -1084,6 +1554,13 @@ def run(args):
         isolate = args.isolate
         report_path = args.report
         segment, done = 0, 0.0
+    if not app and not args.no_plan_setup and not args.attach_replaces_plan:
+        raise HarnessError("attach mode (no --app) would replace the plan loaded in the running app with the soak "
+                           "plan; pass --attach-replaces-plan to accept that, or --no-plan-setup to drive the "
+                           "loaded plan as it is")
+    if isolate and platform.system() != "Linux":
+        print("soak: warning: --isolate only isolates the app's state on Linux (XDG directories); on "
+              f"{platform.system()} the app uses the account's real settings and plan", file=sys.stderr)
     remaining = max(0.0, duration - done)
     # Absolute: XDG base directories must be absolute paths, and the app ignores relative ones
     # (it would silently fall back to the real home directory instead of the isolated state).
@@ -1095,10 +1572,12 @@ def run(args):
         cp.write({"type": "meta", "schema": SCHEMA, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                   "duration_s": duration, "interval_s": interval, "step_interval_s": step_interval,
                   "app": app, "isolate": isolate, "report": str(report_path) if report_path else None,
-                  "primary_metric": "private",
+                  "primary_metric": "private", "watch_s": args.watch_s, "watch_hz": args.watch_hz,
                   "host": {"system": platform.system(), "release": platform.release(),
                            "machine": platform.machine(), "python": platform.python_version(),
                            "cpus": os.cpu_count()}})
+    if isolate and platform.system() != "Linux":
+        cp.write({"type": "event", "event": "isolate_ineffective", "system": platform.system()})
     stop = {"flag": False}
 
     def on_signal(signum, _frame):
@@ -1106,34 +1585,41 @@ def run(args):
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
-    env = isolated_environment(run_dir / "state") if isolate else dict(os.environ)
-    if isolate:
-        # The real resolver, against the environment the app will see.
-        saved = dict(os.environ)
-        os.environ.clear()
-        os.environ.update(env)
-        try:
-            descriptor_path = endpoint_descriptor_path()
-        finally:
-            os.environ.clear()
-            os.environ.update(saved)
-        if platform.system() == "Linux" and not str(descriptor_path).startswith(str((run_dir / "state").resolve())):
-            raise HarnessError("--isolate did not take effect: the endpoint would resolve outside the run directory")
-    else:
-        descriptor_path = endpoint_descriptor_path()
-
     proc = None
-    sampler = Sampler()
+    sampler = Sampler(log=cp.write)
+    service = None
+    health = ControlHealth(cp.write, segment, args.max_control_failures)
+    start = time.monotonic()
     try:
+        env = isolated_environment(run_dir / "state") if isolate else dict(os.environ)
+        if isolate:
+            # The real resolver, against the environment the app will see.
+            saved = dict(os.environ)
+            os.environ.clear()
+            os.environ.update(env)
+            try:
+                descriptor_path = endpoint_descriptor_path()
+            finally:
+                os.environ.clear()
+                os.environ.update(saved)
+            if platform.system() == "Linux" and not path_within(descriptor_path, run_dir / "state"):
+                raise HarnessError("--isolate did not take effect: the endpoint would resolve outside the run directory")
+        else:
+            descriptor_path = endpoint_descriptor_path()
+
         previous = descriptor_path.stat().st_mtime if descriptor_path.exists() else None
         if app:
             proc = launch_app(app, env, run_dir / f"app-segment{segment}.log")
-            sampler = Sampler(root_pid=proc.pid)
+            sampler = Sampler(root_pid=proc.pid, log=cp.write)
             cp.write({"type": "event", "event": "app_launched", "segment": segment, "pid": proc.pid})
         descriptor = wait_for_descriptor(descriptor_path, previous if app else None, args.startup_timeout)
-        service = Service(lambda: ControlLink(descriptor).connect(), cp.write, run_dir / "evidence")
+        service = Service(lambda: ControlLink(descriptor).connect(), cp.write, run_dir / "evidence",
+                          watch_s=args.watch_s, watch_hz=args.watch_hz)
+        service.added_screens = set(added_before)
         link = service.ensure_link()
         cp.write({"type": "event", "event": "control_connected", "segment": segment, "role": link.role})
+        if snapshot is None:
+            snapshot = service.snapshot_booth()
         if args.no_plan_setup:
             service.refresh_items()
         else:
@@ -1147,67 +1633,104 @@ def run(args):
         queue = []
         known = {}
         last_expect = "any"
-        while not stop["flag"]:
+        while not stop["flag"] and not health.failed:
             now = time.monotonic()
             elapsed = now - start
             if elapsed >= remaining:
                 break
             if now >= next_sample:
+                lag = now - next_sample
+                if lag > interval:
+                    cp.write({"type": "event", "event": "sample_late", "segment": segment,
+                              "lag_s": round(lag, 1), "elapsed": round(elapsed, 1)})
                 procs = sampler.sample()
-                current = {p["role"]: p["pid"] for p in procs if p["role"] in ("operator", "output")}
-                for role, pid in known.items():
-                    if current.get(role) != pid:
-                        cp.write({"type": "event", "event": "process_lost", "segment": segment,
-                                  "role": role, "pid": pid, "elapsed": round(elapsed, 1)})
-                known.update(current)
+                for role, pid in lost_processes(known, procs):
+                    cp.write({"type": "event", "event": "process_lost", "segment": segment,
+                              "role": role, "pid": pid, "elapsed": round(elapsed, 1)})
+                known = {p["pid"]: p["role"] for p in procs}
                 cp.write({"type": "sample", "segment": segment, "elapsed": round(elapsed, 2), "procs": procs})
                 if last_expect == "content":
-                    record = service.check_output("periodic watch", "content")
-                    record.update(segment=segment, elapsed=round(elapsed, 1))
-                    cp.write(record)
-                next_sample += interval
+                    try:
+                        record = service.check_output("periodic watch", "content")
+                        health.ok()
+                        record.update(segment=segment, elapsed=round(elapsed, 1))
+                        cp.write(record)
+                    except CONTROL_ERRORS as error:
+                        health.error("periodic watch", error, elapsed)
+                next_sample = next_deadline(next_sample, interval, time.monotonic())
                 if proc is not None and proc.poll() is not None:
                     cp.write({"type": "event", "event": "process_lost", "segment": segment, "role": "operator",
                               "pid": proc.pid, "returncode": proc.returncode, "elapsed": round(elapsed, 1)})
                     break
-            if now >= next_step:
-                if not queue:
-                    service.refresh_items()
-                    queue = service.cycle_steps()
-                name, commands, expect = queue.pop(0)
-                ok, error, replies = service.run_step(name, commands, expect)
-                cp.write({"type": "step", "segment": segment, "elapsed": round(elapsed, 1), "step": name,
-                          "ok": ok, "error": error, "replies": replies})
-                record = service.check_output(name, expect if ok else "any")
-                record.update(segment=segment, elapsed=round(elapsed, 1))
-                if ok and name == "clear":
-                    # Positive control: the cleared output, judged as if content were expected,
-                    # must read as blank, or the detector is not seeing the real frame.
-                    record = dict(record, type="control",
-                                  detected=classify_check("content", {"detail_fraction": record.get("detail", 1.0)},
-                                                          False) == "unintended_blank")
-                cp.write(record)
-                last_expect = expect if ok else "any"
-                next_step += step_interval
-                if next_step < time.monotonic():
-                    next_step = time.monotonic() + step_interval
+            if now >= next_step and not health.failed:
+                try:
+                    if not queue:
+                        service.refresh_items()
+                        queue = service.cycle_steps()
+                    name, commands, expect = queue.pop(0)
+                except CONTROL_ERRORS as error:
+                    health.error("plan refresh", error, elapsed)
+                    name = None
+                if name is not None:
+                    step_written = False
+                    try:
+                        ok, error_text, replies = service.run_step(name, commands, expect)
+                        cp.write({"type": "step", "segment": segment, "elapsed": round(elapsed, 1), "step": name,
+                                  "ok": ok, "error": error_text, "replies": replies})
+                        step_written = True
+                        # A refused step is a failure in its own right (the report fails on it), and
+                        # the output is still judged against what the step was meant to leave on air.
+                        record = service.check_output(name, expect)
+                        health.ok()
+                        record.update(segment=segment, elapsed=round(elapsed, 1))
+                        if ok and name == "clear":
+                            # Positive control: the cleared output, judged as if content were expected,
+                            # must read as blank on every polled frame, or the detector is not seeing
+                            # the real frame.
+                            record = dict(record, type="control", detected=classify_check(
+                                "content", {"detail_fraction": record.get("detail_max", record.get("detail", 1.0))},
+                                False) == "unintended_blank")
+                        cp.write(record)
+                        last_expect = expect
+                    except CONTROL_ERRORS as error:
+                        # The step's own record is written once: as unreachable if the command never got
+                        # through, otherwise as sent, with only the failed check counted against health.
+                        if not step_written:
+                            cp.write({"type": "step", "segment": segment, "elapsed": round(elapsed, 1), "step": name,
+                                      "ok": False, "unreachable": True,
+                                      "error": f"{type(error).__name__}: {error}"[:300], "replies": []})
+                        health.error(("check after " if step_written else "step ") + name, error, elapsed)
+                        last_expect = "any"
+                next_step = next_deadline(next_step, step_interval, time.monotonic())
             time.sleep(max(0.05, min(next_sample, next_step) - time.monotonic()))
-        cp.write({"type": "event", "event": "stopped" if stop["flag"] else "completed",
+        cp.write({"type": "event", "event": "stopped" if stop["flag"] else
+                  ("control_lost_stop" if health.failed else "completed"),
                   "segment": segment, "elapsed": round(time.monotonic() - start, 1)})
         # A final sample at the end so the last window is populated.
         cp.write({"type": "sample", "segment": segment, "elapsed": round(time.monotonic() - start, 2),
                   "procs": sampler.sample()})
-        if service.link:
-            service.link.close()
+    except Exception as error:  # noqa: BLE001 - any failure must still leave a report
+        # Whatever stopped the run, the checkpoint still holds everything measured so far: record
+        # why, and build the report from it below instead of dying without one.
+        cp.write({"type": "event", "event": "harness_error", "segment": segment,
+                  "error": f"{type(error).__name__}: {error}"[:300], "elapsed": round(time.monotonic() - start, 1)})
     finally:
-        if proc is not None and not args.leave_running:
+        if service is not None and service.link is not None and not health.failed:
+            try:
+                _, not_restored = service.restore_booth(snapshot)
+                for item in not_restored:
+                    print(f"soak: not restored: {item}", file=sys.stderr)
+            except CONTROL_ERRORS:
+                pass
+            service.link.close()
+        hung = health.failed
+        if proc is not None and not args.leave_running and not (hung and args.leave_running_on_hang):
             stop_app(proc, sampler)
+        elif proc is not None and hung:
+            print(f"soak: the control surface stopped answering; the app (pid {proc.pid}) is left running for "
+                  "inspection (--leave-running-on-hang)", file=sys.stderr)
         cp.close()
     report = build_report(load_checkpoint(checkpoint_path))
-    if stop["flag"]:
-        report["reasons_inconclusive"].append("interrupted; continue with --resume")
-        if report["verdict"] == "pass":
-            report["verdict"] = "inconclusive"
     emit_report(report, report_path)
     return exit_code_for(report)
 
@@ -1234,8 +1757,10 @@ def probe(args):
         try:
             descriptor = wait_for_descriptor(descriptor_path, previous, args.startup_timeout)
             started = time.monotonic()
-            service = Service(lambda: ControlLink(descriptor).connect(), lambda record: None, None)
+            service = Service(lambda: ControlLink(descriptor).connect(), lambda record: None, None,
+                              watch_s=args.watch_s, watch_hz=args.watch_hz)
             result["control_role"] = service.ensure_link().role
+            snapshot = service.snapshot_booth()
             service.setup_plan()
             for name, commands, expect in [
                     ("select first item", [{"cmd": "select_item", "item_id": service.items[0]["id"]}], "any"),
@@ -1249,27 +1774,32 @@ def probe(args):
                 step_ok, error, replies = service.run_step(name, commands, expect)
                 if expect == "control":
                     check = service.check_output(name, "content")
-                    passed = step_ok and check["verdict"] == "unintended_blank"
+                    passed = step_ok and check["verdict"] == "unintended_blank" and \
+                        check.get("detail_max", 1.0) < BLANK_DETAIL_FRACTION
                 else:
                     check = service.check_output(name, expect)
                     passed = step_ok and check["verdict"] == "ok"
                 ok = ok and passed
                 result["steps"].append({"step": name, "pass": passed, "replies": replies, "error": error,
                                         "verdict": check["verdict"], "detail": check.get("detail"),
-                                        "mean_luma": check.get("mean_luma"), "blackout": check.get("blackout")})
+                                        "polls": check.get("polls"), "mean_luma": check.get("mean_luma"),
+                                        "blackout": check.get("blackout")})
             view = service.operator_state()
             result["outputs"] = view.get("outputs", [])
             result["displays"] = view.get("displays", [])
             result["screens"] = [{k: sc.get(k) for k in ("screen", "role", "enabled")} for sc in view.get("screens", [])]
-            result["seconds_to_first_slide_after_connect"] = round(time.monotonic() - started, 2)
-            result["processes"] = [{k: p.get(k) for k in ("role", "name", "rss", "private", "threads", "fds")}
+            # The whole probe after the endpoint appeared (plan setup + eight checked steps). This is
+            # NOT METRIC-006 time-to-first-slide, which is measured by hand from a cold launch.
+            result["probe_seconds_after_endpoint"] = round(time.monotonic() - started, 2)
+            result["processes"] = [{k: p.get(k) for k in ("role", "name", "rss", "private", "pss", "threads", "fds")}
                                    for p in sampler.sample()]
             roles = {o.get("role") for o in result["outputs"]}
             result["second_output_reported"] = {"main", "stage"} <= roles
             ok = ok and result["second_output_reported"]
+            service.restore_booth(snapshot)
             if service.link:
                 service.link.close()
-        except (HarnessError, OSError, ValueError) as error:
+        except (HarnessError, OSError, ValueError, KeyError) as error:
             ok = False
             result["error"] = str(error)
         finally:
@@ -1301,15 +1831,30 @@ def _frame(w, h, bg, blocks=()):
     return bytes(data)
 
 
-def _synthetic_records(values_by_t, duration, extra=()):
+def _proc(pid, role, mib, fds=20, threads=10, private=True):
+    value = int(mib * MIB)
+    return {"pid": pid, "role": role, "rss": value + 50 * MIB, "private": value if private else None,
+            "private_source": "smaps private+swap" if private else None, "fds": fds, "threads": threads}
+
+
+# A content check that passed and a detector positive control that saw the blank: the minimum
+# evidence a passing run needs.
+_GOOD = ({"type": "check", "expect": "content", "verdict": "ok"}, {"type": "control", "detected": True})
+
+
+def _records(profile, duration=120, extra=_GOOD, end=None, segment=0):
+    """A synthetic checkpoint: one sample per second, `profile(t)` gives that second's processes.
+    metric_min_duration_s is 0 so a 2-minute synthetic run can decide METRIC-003."""
     records = [{"type": "meta", "schema": SCHEMA, "duration_s": duration, "interval_s": 1,
                 "step_interval_s": 1, "primary_metric": "private", "metric_min_duration_s": 0}]
-    for t, value in values_by_t:
-        records.append({"type": "sample", "segment": 0, "elapsed": t, "procs": [
-            {"pid": 1, "role": "operator", "rss": value, "private": value, "fds": 20, "threads": 10},
-            {"pid": 2, "role": "output", "rss": value, "private": value, "fds": 20, "threads": 10}]})
-    records.extend(extra)
+    for t in range(0, (duration if end is None else end) + 1):
+        records.append({"type": "sample", "segment": segment, "elapsed": float(t), "procs": profile(t)})
+    records.extend(dict(r) for r in extra)
     return records
+
+
+def _flat(t):
+    return [_proc(1, "operator", 400), _proc(2, "output", 400)]
 
 
 def _checks():
@@ -1322,6 +1867,10 @@ def _checks():
         checks.append(fn)
         return fn
 
+    def verdict(records):
+        return g["build_report"](records)
+
+    # -- maths ---------------------------------------------------------------------------------
     @check
     def median_odd_even():
         if g["median"]([3, 1, 20]) != 3 or g["median"]([40, 1, 3, 2]) != 2.5:
@@ -1375,15 +1924,19 @@ def _checks():
             return f"steady leak not caught by the fit: {fitted}"
 
     @check
+    def sampling_catch_up():
+        if g["next_deadline"](100.0, 30.0, 101.0) != 130.0:
+            return "an on-time deadline must advance by one interval"
+        if g["next_deadline"](100.0, 30.0, 200.0) != 230.0:
+            return "a loop stalled past several deadlines must resume one interval from now, not burst"
+
+    # -- METRIC-003 report ---------------------------------------------------------------------
+    @check
     def report_pass_and_fail():
-        flat = g["_synthetic_records"]([(t, 1000.0) for t in range(0, 121)], 120,
-                                       [{"type": "check", "expect": "content", "verdict": "ok"}])
-        report = g["build_report"](flat)
+        report = verdict(g["_records"](_flat))
         if report["verdict"] != "pass" or report["metric_003"] != "pass":
             return f"flat memory must pass, got {report['verdict']} {report['reasons_fail']} {report['reasons_inconclusive']}"
-        leak = g["_synthetic_records"]([(t, 1000.0 + t * 2.0) for t in range(0, 121)], 120,
-                                       [{"type": "check", "expect": "content", "verdict": "ok"}])
-        report = g["build_report"](leak)
+        report = verdict(g["_records"](lambda t: [_proc(1, "operator", 400 + 2 * t), _proc(2, "output", 400)]))
         if report["verdict"] != "fail" or report["metric_003"] != "fail":
             return "a leaking series must fail METRIC-003"
         if g["exit_code_for"](report) == 0:
@@ -1391,20 +1944,105 @@ def _checks():
 
     @check
     def short_run_never_decides_metric_003():
-        records = g["_synthetic_records"]([(t, 1000.0 + t * 2.0) for t in range(0, 121)], 120,
-                                          [{"type": "check", "expect": "content", "verdict": "ok"}])
+        records = g["_records"](lambda t: [_proc(1, "operator", 400 + 2 * t)])
         records[0] = dict(records[0], metric_min_duration_s=12 * 3600)
-        report = g["build_report"](records)
+        report = verdict(records)
         if report["metric_003"] != "inconclusive" or g["exit_code_for"](report) != 3:
             return f"a 2-minute run must be inconclusive for METRIC-003, got {report['metric_003']}"
 
     @check
+    def small_process_leak_fails_although_total_is_flat():
+        # The 2026-11-30 container soak's shape: big processes flat, a 40 MiB webview helper +31%,
+        # the total well under 5%. Gating only the total (or only operator and output) passes this.
+        def profile(t):
+            return [_proc(1, "operator", 400), _proc(2, "output", 400),
+                    _proc(3, "webview-content", 40 + 0.13 * max(0, t - 10))]
+        report = verdict(g["_records"](profile))
+        total = report["memory"]["total"]["private"]["growth_pct"]
+        if total is None or total >= GROWTH_TARGET_PCT:
+            return f"fixture broken: the total must stay under the target, got {total}"
+        if report["verdict"] != "fail" or not any("webview-content" in r for r in report["reasons_fail"]):
+            return f"a +31% webview leak hidden in a flat total must fail, got {report['verdict']} {report['reasons_fail']}"
+
+    @check
+    def tiny_process_noise_is_not_gated():
+        def profile(t):
+            return [_proc(1, "operator", 400), _proc(2, "output", 400),
+                    _proc(3, "webview-network", 8 + 0.04 * max(0, t - 10))]
+        report = verdict(g["_records"](profile))
+        if report["verdict"] != "pass":
+            return f"an 8 MiB helper under the {ROLE_FLOOR_MIB} MiB floor must not fail the run: {report['reasons_fail']}"
+        if report["memory"]["webview-network"]["gated"]:
+            return "a role under the floor must be reported as not gated"
+
+    @check
+    def count_leak_fails():
+        def fds(t):
+            return [_proc(1, "operator", 400, fds=20 if t < 100 else 60), _proc(2, "output", 400)]
+        report = verdict(g["_records"](fds))
+        if report["verdict"] != "fail" or not any("fds" in r for r in report["reasons_fail"]):
+            return f"a handle count that triples must fail, got {report['verdict']}"
+
+    @check
+    def count_leak_is_gated_per_role():
+        # Threads 6 -> 32 in one helper: the total (406 -> 432) stays inside its slack.
+        def threads(t):
+            return [_proc(1, "operator", 400, threads=200), _proc(2, "output", 400, threads=200),
+                    _proc(3, "webview-content", 40, threads=6 if t < 100 else 32)]
+        report = verdict(g["_records"](threads))
+        if report["verdict"] != "fail" or not any(r.startswith("webview-content: threads") for r in report["reasons_fail"]):
+            return f"a helper's thread leak must fail even when the total's does not: {report['reasons_fail']}"
+
+    @check
+    def fitted_gate_fails_a_steady_leak_the_medians_miss():
+        def profile(t):
+            return [_proc(1, "operator", 1000 + 0.48 * max(0, t - 10)), _proc(2, "output", 400)]
+        report = verdict(g["_records"](profile))
+        op = report["memory"]["operator"]["private"]
+        if not (op["growth_pct"] < GROWTH_TARGET_PCT <= op["fitted_growth_pct"]):
+            return f"fixture broken: want median growth < 5% <= fitted, got {op['growth_pct']} {op['fitted_growth_pct']}"
+        if report["verdict"] != "fail" or not any("fitted" in r for r in report["reasons_fail"]):
+            return f"fitted growth >= 5% must fail the report: {report['reasons_fail']}"
+
+    @check
+    def short_span_is_inconclusive():
+        report = verdict(g["_records"](_flat, end=100))
+        if report["verdict"] != "inconclusive" or report["metric_003"] != "inconclusive":
+            return f"100 s of a requested 120 s must be inconclusive, got {report['verdict']}"
+
+    @check
+    def relaunch_is_inconclusive():
+        records = g["_records"](_flat, end=40)
+        records = records[:1] + [r for r in records[1:] if r.get("type") == "sample"]
+        records += [dict(r, segment=1) for r in g["_records"](_flat)[1:]]
+        report = verdict(records)
+        if report["segments"] != 2 or report["verdict"] != "inconclusive" or report["metric_003"] != "inconclusive":
+            return f"a relaunched run must be inconclusive, got {report['segments']} {report['verdict']} {report['metric_003']}"
+
+    @check
+    def process_lost_fails():
+        lost = _GOOD + ({"type": "event", "event": "process_lost", "role": "webview-content", "pid": 3},)
+        report = verdict(g["_records"](_flat, extra=lost))
+        if report["verdict"] != "fail" or report["metric_001"] != "fail":
+            return "a lost process must fail the run"
+
+    @check
+    def gated_metric_is_named():
+        def profile(t):
+            return [_proc(1, "operator", 400, private=False), _proc(2, "output", 400)]
+        report = verdict(g["_records"](profile))
+        if report["memory"]["operator"]["gated_metric"] != "rss" or report["memory"]["output"]["gated_metric"] != "private":
+            return "a process without private bytes must be gated on RSS, and the report must say so"
+        text = g["human_summary"](report)
+        if "GATED on rss" not in text or "GATED on private (smaps private+swap)" not in text:
+            return "the summary must print which metric was gated per role"
+
+    # -- METRIC-001 and run health -------------------------------------------------------------
+    @check
     def report_counts_blanks():
-        records = g["_synthetic_records"]([(t, 1000.0) for t in range(0, 121)], 120, [
-            {"type": "check", "expect": "content", "verdict": "ok"},
+        report = verdict(g["_records"](_flat, extra=_GOOD + (
             {"type": "check", "expect": "content", "verdict": "unintended_blank"},
-            {"type": "check", "expect": "any", "verdict": "ok"}])
-        report = g["build_report"](records)
+            {"type": "check", "expect": "any", "verdict": "ok"})))
         if report["output_checks"]["violations"] != 1 or report["metric_001"] != "fail":
             return "one unintended blank must fail METRIC-001"
         if g["exit_code_for"](report) == 0:
@@ -1412,21 +2050,47 @@ def _checks():
 
     @check
     def report_needs_content_checks():
-        records = g["_synthetic_records"]([(t, 1000.0) for t in range(0, 121)], 120)
-        if g["build_report"](records)["metric_001"] != "inconclusive":
+        if verdict(g["_records"](_flat, extra=_GOOD[1:]))["metric_001"] != "inconclusive":
             return "no content checks must not read as a pass"
 
     @check
     def detector_control_gates_the_verdict():
-        good = [{"type": "check", "expect": "content", "verdict": "ok"},
-                {"type": "control", "detected": True}]
-        bad = [{"type": "check", "expect": "content", "verdict": "ok"},
-               {"type": "control", "detected": False}]
-        flat = [(t, 1000.0) for t in range(0, 121)]
-        if g["build_report"](g["_synthetic_records"](flat, 120, good))["verdict"] != "pass":
+        if verdict(g["_records"](_flat))["verdict"] != "pass":
             return "a detected control must not block a pass"
-        if g["build_report"](g["_synthetic_records"](flat, 120, bad))["verdict"] == "pass":
+        bad = (_GOOD[0], {"type": "control", "detected": False})
+        if verdict(g["_records"](_flat, extra=bad))["verdict"] == "pass":
             return "an undetected blank control must not read as a pass"
+        if verdict(g["_records"](_flat, extra=_GOOD[:1]))["verdict"] != "inconclusive":
+            return "a run in which no detector control ran must be inconclusive"
+
+    @check
+    def blackout_failure_fails():
+        extra = _GOOD + ({"type": "check", "expect": "black", "verdict": "blackout_not_black"},)
+        if verdict(g["_records"](_flat, extra=extra))["verdict"] != "fail":
+            return "a blackout that left the output visible must fail the run"
+
+    @check
+    def step_error_fails():
+        extra = _GOOD + ({"type": "step", "step": "go live", "ok": False, "error": "go_live denied (x)"},)
+        if verdict(g["_records"](_flat, extra=extra))["verdict"] != "fail":
+            return "a step the app refused must fail the run"
+
+    @check
+    def unreachable_control_is_inconclusive_then_fails():
+        once = _GOOD + ({"type": "step", "step": "go live", "ok": False, "unreachable": True, "error": "timeout"},
+                        {"type": "event", "event": "control_unreachable", "consecutive": 1})
+        if verdict(g["_records"](_flat, extra=once))["verdict"] != "inconclusive":
+            return "an unchecked step must leave the run inconclusive, not passing"
+        lost = once + ({"type": "event", "event": "control_lost", "consecutive": MAX_CONTROL_FAILURES},)
+        if verdict(g["_records"](_flat, extra=lost))["verdict"] != "fail":
+            return "a control surface that stops answering must fail the run"
+
+    @check
+    def harness_error_still_reports():
+        extra = _GOOD + ({"type": "event", "event": "harness_error", "error": "HarnessError: boom"},)
+        report = verdict(g["_records"](_flat, extra=extra))
+        if report["verdict"] != "inconclusive" or g["exit_code_for"](report) != 2:
+            return f"a harness error must give an inconclusive report and exit 2, got {report['verdict']}"
 
     @check
     def blank_detection():
@@ -1459,25 +2123,83 @@ def _checks():
                 return f"classify({expect}, blackout={flag}) = {got}, want {want}"
 
     @check
+    def polled_flash_is_caught():
+        w, h = THUMB_W, THUMB_H
+        blank = g["frame_stats"](_frame(w, h, (0, 0, 0, 255)), w, h)
+        text = g["frame_stats"](_frame(w, h, (0, 0, 0, 255), [(10, 10, 80, 20, (250, 250, 250, 255))]), w, h)
+        got = g["aggregate_frames"]("content", [text] * 10 + [blank] + [text] * 4, False)
+        if got != ("unintended_blank", 10):
+            return f"one black frame among fifteen polled must be an unintended blank, got {got}"
+        got = g["aggregate_frames"]("black", [blank] * 6 + [text] + [blank] * 8, True)
+        if got[0] != "blackout_not_black":
+            return f"one visible frame during a blackout must fail it, got {got}"
+        if g["aggregate_frames"]("content", [text] * 15, False) != ("ok", 0):
+            return "fifteen frames with content must be ok"
+
+    # -- sampling and run plumbing -------------------------------------------------------------
+    @check
+    def every_role_is_tracked_for_loss():
+        known = {1: "operator", 2: "output", 3: "webview-content", 4: "webview-network"}
+        got = g["lost_processes"](known, [{"pid": 1}, {"pid": 2}, {"pid": 4}])
+        if got != [("webview-content", 3)]:
+            return f"a vanished webview helper must be reported as lost, got {got}"
+
+    @check
+    def attach_mode_includes_helpers():
+        rows = [(10, 1, "/usr/bin/selahcue-operator"), (11, 10, "/usr/lib/webkit/WebKitNetworkProcess"),
+                (12, 11, "/usr/lib/webkit/WebKitWebProcess"), (13, 10, "/usr/bin/selahcue-output"),
+                (20, 1, "/usr/lib/webkit/WebKitWebProcess"), (21, 20, "/usr/bin/other")]
+        if set(g["select_processes"](rows)) != {10, 11, 12, 13}:
+            return f"attach mode must take the SelahCue tree only, got {sorted(g['select_processes'](rows))}"
+        if set(g["select_processes"](rows, 10)) != {10, 11, 12, 13} or g["select_processes"](rows, 99):
+            return "launch mode must take exactly the root's tree"
+
+    @check
+    def consecutive_control_failures_end_the_run():
+        logged = []
+        health = g["ControlHealth"](logged.append, 0, 3)
+        health.error("step", OSError("timed out"), 1.0)
+        health.ok()
+        health.error("step", OSError("timed out"), 2.0)
+        health.error("check", OSError("timed out"), 3.0)
+        if health.failed:
+            return "two consecutive failures (after a success reset the count) must not end the run at a limit of 3"
+        health.error("step", OSError("timed out"), 4.0)
+        events = [r["event"] for r in logged]
+        if not health.failed or events.count("control_unreachable") != 4 or events.count("control_lost") != 1:
+            return f"the third consecutive failure must log control_lost once, got {events}"
+
+    @check
+    def isolate_containment_is_separator_safe():
+        if not g["path_within"]("/run/soak.d/state/runtime/x", "/run/soak.d/state"):
+            return "a path inside the state directory must be within it"
+        if g["path_within"]("/run/soak.d/state-2/x", "/run/soak.d/state"):
+            return "a sibling directory sharing the prefix must not count as within"
+
+    @check
     def parsers():
         status = "Name:\tselahcue-output\nPPid:\t12\nThreads:\t9\nVmRSS:\t  2048 kB\n"
         parsed = g["parse_proc_status"](status)
         if parsed != {"name": "selahcue-output", "ppid": 12, "threads": 9, "rss": 2048 * 1024}:
             return f"proc status parse wrong: {parsed}"
-        if g["parse_smaps_rollup"]("Rss: 10 kB\nPrivate_Clean: 3 kB\nPrivate_Dirty: 4 kB\n") != 7 * 1024:
-            return "smaps_rollup private sum wrong"
-        if g["parse_vmmap_footprint"]("Physical footprint:         123.5M\n") != int(123.5 * 1024 ** 2):
-            return "vmmap footprint parse wrong"
-        if g["role_for"]("/usr/bin/selahcue-output") != "output" or g["role_for"]("selahcue-operator.exe") != "operator":
-            return "role mapping wrong"
+        rollup = g["parse_smaps_rollup"]("Rss: 10 kB\nPss: 6 kB\nPrivate_Clean: 3 kB\nPrivate_Dirty: 4 kB\n"
+                                         "Swap: 2 kB\nSwapPss: 2 kB\n")
+        if rollup != {"private": 9 * 1024, "pss": 6 * 1024}:
+            return f"smaps_rollup private (+swap) / pss wrong: {rollup}"
+        roles = {"/usr/bin/selahcue-output": "output", "selahcue-operator.exe": "operator",
+                 "/x/WebKitWebProcess": "webview-content", "/x/com.apple.WebKit.WebContent": "webview-content",
+                 "/x/com.apple.WebKit.Networking": "webview-network", "/x/com.apple.WebKit.GPU": "webview-gpu",
+                 "msedgewebview2.exe": "webview2"}
+        for name, want in roles.items():
+            if g["role_for"](name) != want:
+                return f"role mapping wrong for {name}: {g['role_for'](name)}"
 
     @check
     def checkpoint_roundtrip():
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "cp.jsonl"
             cp = Checkpoint(path)
-            for record in g["_synthetic_records"]([(t, 50.0) for t in range(0, 121)], 120,
-                                                  [{"type": "check", "expect": "content", "verdict": "ok"}]):
+            for record in g["_records"](_flat):
                 cp.write(dict(record))
             cp.close()
             with open(path, "a", encoding="utf-8") as handle:
@@ -1510,6 +2232,7 @@ def _run_checks():
     return failures
 
 
+# Function mutants: a module-level function replaced in globals() for one run of the checks.
 MUTANTS = {
     "growth uses the FIRST window instead of the second (warm-up not excluded)":
         ("growth_pct", lambda series, span, w: _first_window_growth(series, span, w)),
@@ -1526,8 +2249,49 @@ MUTANTS = {
     "blackout state ignored": ("classify_check", lambda expect, stats, flag: _ORIGINALS["classify_check"](
         expect, stats, False if expect == "content" else flag)),
     "window not scaled": ("window_seconds", lambda duration: 3600.0),
+    "count_leak always False": ("count_leak", lambda series, span, w: False),
+    "gating only the total": ("gated_roles", lambda memory: ["total"]),
+    "gating only total, operator and output (the pre-review rule)": (
+        "gated_roles", lambda memory: [r for r in _ORIGINALS["gated_roles"](memory)
+                                       if r in ("total", "operator", "output")]),
+    "process loss tracked for operator and output only": (
+        "lost_processes", lambda known, procs: [x for x in _ORIGINALS["lost_processes"](known, procs)
+                                                if x[0] in ("operator", "output")]),
+    "polled frames: only the first is judged": (
+        "aggregate_frames", lambda expect, frames, flag: (classify_check(expect, frames[0], flag), 0)),
+    "attach mode by executable name only (helpers skipped)": (
+        "select_processes", lambda rows, root=None: _ORIGINALS["select_processes"](rows, root) if root else
+        {pid: name for pid, _, name in rows if os.path.basename(name).startswith(PROCESS_PREFIXES)}),
+    "sampling catch-up guard removed": ("next_deadline", lambda deadline, interval, now: deadline + interval),
+    "--isolate containment by string prefix": ("path_within", lambda path, root: str(path).startswith(str(root))),
 }
 _ORIGINALS = {}
+
+# Source mutants: an exact edit to this file's code (everything above the self-test section); the
+# edited module is executed in a fresh namespace and its own checks must go red. Each `old` must
+# occur exactly once in that code, so a refactor that moves the logic breaks the self-test loudly
+# instead of silently testing nothing.
+SOURCE_MUTANTS = [
+    ("process_lost ignored", "    if crashes:\n", "    if False:\n"),
+    ("span-shorter check removed", "    if span < requested - 2 * interval:\n", "    if False:\n"),
+    ("multi-segment run not forced inconclusive", "    if len(segments) > 1:\n", "    if False:\n"),
+    ("report-level fitted-growth gate removed", "        if fg is not None and fg >= GROWTH_TARGET_PCT:\n",
+     "        if False:\n"),
+    ("blackout failures do not fail", "    if check_summary[\"blackout_failures\"]:\n", "    if False:\n"),
+    ("step errors do not fail", "    if step_errors:\n", "    if False:\n"),
+    ("lost control surface does not fail", "    if control_lost:\n", "    if False:\n"),
+    ("no detector control still passes", "    if not controls:\n", "    if False:\n"),
+    ("per-role floor ignored (tiny helpers gated)",
+     "if second is not None and second >= ROLE_FLOOR_MIB * MIB:", "if True:"),
+    ("count leaks gated for the total only", "        if role != \"total\" and not block[\"full_series\"]:\n",
+     "        if role != \"total\":\n"),
+    ("swap left out of Linux private bytes", "\"Private_Hugetlb\", \"Swap\")", "\"Private_Hugetlb\")"),
+    ("consecutive-failure counter never reset", "    def ok(self):\n        self.consecutive = 0\n",
+     "    def ok(self):\n        pass\n"),
+    ("harness error not surfaced", "    if report.get(\"harness_errors\") and report[\"verdict\"] != \"fail\":\n",
+     "    if False:\n"),
+]
+SELF_TEST_MARKER = "# Self-test: the maths and the blank detector"
 
 
 def _first_window_growth(series, span, w):
@@ -1535,6 +2299,19 @@ def _first_window_growth(series, span, w):
         return None
     first = median([v for t, v in series if 0 <= t < w])
     return (median([v for t, v in series if span - w <= t <= span]) - first) / first * 100.0
+
+
+def _source_mutant_failures(old, new):
+    """Run the checks of this module with `old` replaced by `new` in its code. Returns the list of
+    failing checks (empty: the mutant survived)."""
+    source = Path(__file__).read_text(encoding="utf-8")
+    cut = source.index(SELF_TEST_MARKER)
+    code, rest = source[:cut], source[cut:]
+    if code.count(old) != 1:
+        raise HarnessError(f"source mutant target occurs {code.count(old)} times, want exactly 1: {old!r}")
+    namespace = {"__name__": "soak_mutant", "__file__": __file__}
+    exec(compile(code.replace(old, new) + rest, __file__, "exec"), namespace)
+    return namespace["_run_checks"]()
 
 
 def self_test():
@@ -1557,10 +2334,16 @@ def self_test():
         print(f"  mutant {'KILLED  ' if killed else 'SURVIVED'} {label}")
         if not killed:
             survivors.append(label)
+    for label, old, new in SOURCE_MUTANTS:
+        killed = bool(_source_mutant_failures(old, new))
+        print(f"  source mutant {'KILLED  ' if killed else 'SURVIVED'} {label}")
+        if not killed:
+            survivors.append(label)
+    total = len(MUTANTS) + len(SOURCE_MUTANTS)
     if survivors:
         print("SELF-TEST FAILED: the checks do not bite on: " + "; ".join(survivors))
         return 1
-    print(f"self-test: all {len(MUTANTS)} mutants killed")
+    print(f"self-test: all {total} mutants killed")
     return 0
 
 
@@ -1577,11 +2360,22 @@ def main(argv=None):
     parser.add_argument("--report", help="write the JSON report here (and a .txt summary beside it)")
     parser.add_argument("--summarize", metavar="CHECKPOINT", help="only rebuild the report from a checkpoint")
     parser.add_argument("--isolate", action="store_true",
-                        help="Linux: give the app private XDG config/data/state/runtime dirs under the run directory")
+                        help="Linux only: give the app private XDG config/data/state/runtime dirs under the run "
+                        "directory (on Windows and macOS it has no effect, and the harness warns)")
     parser.add_argument("--no-plan-setup", action="store_true", help="drive the plan already loaded instead of "
                         "replacing it with the soak plan")
+    parser.add_argument("--attach-replaces-plan", action="store_true",
+                        help="attach mode (no --app): accept that the soak replaces the plan loaded in the running app")
     parser.add_argument("--startup-timeout", type=parse_duration, default=90.0)
+    parser.add_argument("--watch-s", type=parse_duration, default=1.5,
+                        help="after each step, poll the Live frame for this long (default 1.5s; 0 = one frame)")
+    parser.add_argument("--watch-hz", type=float, default=10.0, help="Live frame polling rate (default 10 Hz)")
+    parser.add_argument("--max-control-failures", type=int, default=MAX_CONTROL_FAILURES,
+                        help="consecutive unreachable steps/checks that end the run as a FAIL "
+                        f"(default {MAX_CONTROL_FAILURES})")
     parser.add_argument("--leave-running", action="store_true", help="do not stop the app at the end")
+    parser.add_argument("--leave-running-on-hang", action="store_true",
+                        help="if the control surface stops answering, leave the app running for inspection")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--probe", action="store_true", help="one-shot acceptance probe of --app: present, "
                         "blackout, restore, report outputs; no soak")
@@ -1598,6 +2392,8 @@ def main(argv=None):
         return exit_code_for(report)
     if args.interval <= 0 or args.step_interval <= 0 or args.duration <= 0:
         parser.error("durations must be positive")
+    if args.watch_hz <= 0 or args.max_control_failures < 1:
+        parser.error("--watch-hz must be positive and --max-control-failures at least 1")
     return run(args)
 
 

@@ -56,8 +56,8 @@ Go/no-go: 12 Dec 2026. Hosted CI was blocked, so all of this is local evidence f
 | 3 | Output presents a real frame | `dbus-run-session -- xvfb-run -a timeout 60s /usr/bin/selahcue-output --smoke`, `WGPU_BACKEND=vulkan` | PASS: `SMOKE OK: main output window presented its first frame in 177 ms`, clean exit |
 | 4 | Installed operator connects to the real output backend | `xvfb-run python3 scripts/smoke_linux_install.py --application /usr/bin/selahcue-operator` (tauri-driver 2.1.0, WebKitWebDriver 2.52.6) | PASS: `Installed operator real host_connected IPC: true (no mocked bridge)` |
 | 5 | Launch and operator window | Launched `/usr/bin/selahcue-operator` with private XDG dirs. It started its bundled output host (endpoint in about 1 s); `xwininfo -root -tree` was listed. | PASS: windows `SelahCue Operator` (1520×984), `SelahCue Output` (800×600) and `SelahCue Stage / Confidence` (800×600). Screenshot: [operator-presenting-xvfb.png](beta-installed-app-ubuntu-20261130/operator-presenting-xvfb.png). The operator shows `Connected`, the live slide and the running timer; the stage window shows the slide, the next line and the service timer. |
-| 6 | Present a slide | `python3 scripts/soak.py --probe --isolate --app /usr/bin/selahcue-operator`: builds a plan, selects the first song, Go Live, then Next + Go Live, then checks the host's Live frame | PASS: Live frame detail 3.8% then 3.4%; blank threshold 0.3%. [acceptance-probe.json](beta-installed-app-ubuntu-20261130/acceptance-probe.json) |
-| 7 | Second output (stage/confidence) | Same probe: the host reports outputs `main` and `stage`, both enabled, both 800×600, signal `healthy`. `set_stage_template` was acknowledged and the stage window was on screen in step 5. | PASS, **on one virtual screen**. Both windows sit on the same Xvfb screen. The host lists one display (`screen 3840x1080`). Assignment to a second physical monitor was not exercised. |
+| 6 | Present a slide | `python3 scripts/soak.py --probe --isolate --app /usr/bin/selahcue-operator`: builds a plan, selects the first song, Go Live, then Next + Go Live, then checks the host's Live frame | PASS: Live frame detail 3.8% then 3.4%; blank threshold 0.3%. [acceptance-probe.json](beta-installed-app-ubuntu-20261130/acceptance-probe.json), recorded with the earlier harness revision (one frame per check). Its `seconds_to_first_slide_after_connect` field is misnamed: it is the whole probe's duration after the endpoint appeared (plan setup plus eight checked steps), **not METRIC-006**. The harness now calls it `probe_seconds_after_endpoint`; the recorded file is left as it was produced. |
+| 7 | Second output (stage/confidence) | Same probe: the host reports outputs `main` and `stage`, both enabled, both 800×600, with a host-reported signal of `healthy`. That field is the host's own claim, not a measurement: under Xvfb the same records show `fps: 0` and `assigned: false` for both outputs. `set_stage_template` was acknowledged and the stage window was on screen in step 5. | PASS, **on one virtual screen and on the host's word**. Both windows sit on the same Xvfb screen. The host lists one display (`screen 3840x1080`). Assignment to a second physical monitor, frame pacing and real signal health were not exercised. |
 | 8 | Blackout, restore, clear | Same probe | PASS: blackout gives a black frame with the blackout flag set; blackout off and Go Live after clear both restore content. A cleared frame is detected as blank: the detector's positive control. |
 | 9 | Uninstall | `sudo apt-get remove -y selah-cue-operator` | PASS: package not installed afterwards; `/usr/bin/selahcue-*`, the desktop entry and the icons are gone. User data is left in place by design (Debian `remove`). The isolated test state directories were untouched. |
 | 10 | Reinstall for the soak | `sudo apt install ./…deb` | PASS: the installed binary hashes match the scanned payload above |
@@ -73,29 +73,17 @@ Go/no-go: 12 Dec 2026. Hosted CI was blocked, so all of this is local evidence f
 
 **What it records.** Every 30 s it samples RSS, private bytes, file descriptors or handles, and threads for every SelahCue process (operator, output and the WebKit helpers). After each step it checks the host's composited Live frame for unintended blanks. Everything goes to an fsynced JSONL checkpoint that `--resume` continues and `--summarize` re-reads. The runbook, [soak-runbook.md](soak-runbook.md), covers the owner's Windows and macOS runs.
 
-**Self-test.** `python3 scripts/soak.py --self-test` runs 18 checks, then 10 in-process mutants. Each mutant must turn the suite red, and all 10 are killed:
-- growth taken from the first window;
-- sign flipped;
-- median replaced by the mean;
-- slope halved;
-- fitted growth ignored;
-- blank threshold inverted, and blank never detected;
-- violations not counted;
-- blackout state ignored;
-- window not scaled.
+**Self-test.** `python3 scripts/soak.py --self-test` runs 37 checks, then 31 mutants, and exits 0 only if every mutant turns the suite red. All 31 are killed.
+- **18 function mutants**, each replacing one function for a run of the checks: growth from the first window; sign flipped; median replaced by the mean; slope halved; fitted growth ignored; blank threshold inverted; blank never detected; violations not counted; blackout state ignored; window not scaled; `count_leak` always False; gating only the total; gating only the total, operator and output (the rule before review); process loss tracked for the operator and output only; only the first polled frame judged; attach mode by executable name only; the sampling catch-up guard removed; `--isolate` containment by string prefix.
+- **13 source mutants**, each an exact edit to the harness's own code, executed as a fresh module whose checks must go red: `process_lost` ignored; the span-shorter check removed; a multi-segment run not forced inconclusive; the report-level fitted-growth gate removed; blackout failures not failing; step errors not failing; a lost control surface not failing; a run with no detector control still passing; the per-role floor ignored; count leaks gated for the total only; Swap left out of Linux private bytes; the consecutive-failure counter never reset; a harness error not surfaced. Each edit's target must occur exactly once, so a refactor that moves the logic fails the self-test loudly instead of testing nothing.
 
-Separately, five source-level edits to a copy of the file each made `--self-test` exit 1:
-- growth divided by the last-window median;
-- second window starting at 0, so warm-up is included;
-- growth target raised to 50%;
-- blank threshold 10× lower;
-- violation verdicts emptied.
+The report-level cases include the shape the container soak exposed (below): big processes flat, one 40 MiB process growing 31%, the total under 5%. It must FAIL, and it does.
 
 The self-test is wired into `make ci` and into the CI step beside the NFR token-leak self-test.
 
-**Growth definition.** As ticketed: (last-hour median − second-hour median) / second-hour median, with the first hour as warm-up. The PRD itself gives only the target (<5%, no unbounded leak). A least-squares slope after warm-up is also gated ("fitted growth" at 5% or more fails), as is handle or thread growth. For a run shorter than 12 h the windows scale to duration/12. That result is reported as *indicative only*, and METRIC-003 is then always INCONCLUSIVE, never PASS or FAIL.
+**Growth definition.** As ticketed: (last-hour median − second-hour median) / second-hour median, with the first hour as warm-up. The PRD itself gives only the target (<5%, no unbounded leak). A least-squares slope after warm-up is also gated ("fitted growth" at 5% or more fails), as is handle or thread growth. Both are gated for the total **and for every process role** with a full series whose second-hour median is at least 32 MiB; handle and thread growth is gated for every role. Each report names the gated metric per role. For a run shorter than 12 h the windows scale to duration/12. That result is reported as *indicative only*, and METRIC-003 is then always INCONCLUSIVE, never PASS or FAIL.
 
-**Limit.** The blank check reads the host's composited Live frame (`GetConsoleThumbnails`, 96×54), not the X server's scanout. A presentation-layer blank, such as a driver or swapchain fault after composition, is invisible to it.
+**Limit.** The blank check reads the host's composited Live frame (`GetConsoleThumbnails`, 96×54), not the X server's scanout. A presentation-layer blank, such as a driver or swapchain fault after composition, is invisible to it. The harness now polls that frame at 10 Hz for 1.5 s after every step, so a flash of 100 ms or longer inside that window is caught; a shorter one, or one between polling windows, is not. The dry run and both 12-hour container runs below used the earlier revision, which read one frame per step.
 
 ### 10-minute dry run (installed `.deb`, Xvfb + lavapipe)
 
@@ -113,27 +101,48 @@ Command: `run-soak.sh dryrun-10m 10m`, which runs `xvfb-run -a -s "-screen 0 384
 | WebKitWebProcess | 8.0 → 355.1 MiB | +10.15% |
 | total | 382.5 → 803.0 MiB | +9.90% |
 
-The output host's private memory rises in 8 MiB steps during the first ~5.5 min. It then stays flat at 367.8 MiB for the remaining 4.5 min (11 consecutive samples). A first dry run, superseded and not committed, showed the same plateau at 359 MiB. That run found the harness bug fixed below. This is consistent with warm-up as the cycle first touches each theme, scripture passage and stage template. The 50-second "second window" falls inside that warm-up, which is why short runs never decide METRIC-003. The 12-hour run will show whether the plateau holds.
+The output host's private memory rises in 8 MiB steps during the first ~5.5 min. It then stays flat at 367.8 MiB for the remaining 4.5 min (11 consecutive samples). A first dry run, superseded and not committed, showed the same plateau at 359 MiB. That run found the harness bug fixed below. For the output host this is consistent with warm-up as the cycle first touches each theme, scripture passage and stage template, and the 5h15m container run bears it out: the output host stayed flat for hours.
+
+**The warm-up reading does not hold for WebKitWebProcess (`webview-content`).** In the dry run it grew +10.15% on the scaled windows. The 5h15m run shows it still growing at about 9.8 MiB/h five hours in (below), so its dry-run growth was the start of that trend, not warm-up. The 50-second "second window" of a 10-minute run falls inside warm-up, which is why short runs never decide METRIC-003.
 
 The first dry run found a harness bug. A relative checkpoint path produced relative `XDG_*` paths, which the app ignores, so it wrote to the real `~/.local`. The fix makes the run directory absolute and has `--isolate` refuse to start if the endpoint would resolve outside the run directory. The stray data that run created in `/root/.local` was removed.
 
-### 12-hour Linux soak (in progress)
+### 12-hour Linux soak, first attempt: `soak-12h-20261130` (ended at 5h15m: container restart)
 
 | Field | Value |
 |---|---|
-| **Started** | 2026-11-30 18:54:42 UTC; due to end about 2026-12-01 06:55 UTC |
-| **Command** | `setsid nohup ./run-soak.sh soak-12h-20261130 12h`, run in `/home/user/soak-w8`, with the same harness copy and hash as the dry run |
-| **Harness PID** | 23524 (`python3 -u soak.py`), under `xvfb-run` PID 23508 |
-| **Checkpoint** | `/home/user/soak-w8/soak-12h-20261130.jsonl` |
-| **Report on completion** | `soak-12h-20261130-report.json` and `.txt` beside it |
-| **Health at 15.5 min** (19:10 UTC) | Healthy. Harness, Xvfb, operator (PID 23525) and output (PID 23568) all running, with no process lost.<br>930 s span, 32 samples, 96 steps, 0 step errors.<br>121 output checks (115 content), 0 unintended blanks, 0 blackout failures, 3 of 3 detector controls.<br>Private memory: operator 68.1 → 71.3 MiB; output 291.6 → 375.8 MiB (flat at 368 MiB from minute 5.5 to minute 13, then one 8 MiB step to 376 MiB); total 378.1 → 820.3 MiB, mostly WebKitWebProcess starting.<br>fds: output 36, operator 49. Threads: output 41, operator 27. |
-| **Final result** | Not yet available. This record is updated with the final report when the run ends. |
+| **Started** | 2026-11-30 18:54:42 UTC (checkpoint meta) |
+| **Command** | `setsid nohup ./run-soak.sh soak-12h-20261130 12h` in `/home/user/soak-w8`, with the harness revision of the dry run (SHA-256 `8ec7a4ba…22535e`, the PR's first head) |
+| **Ended** | The last checkpoint record is at 2026-12-01 00:10:14 UTC, a continuous span of 18,930 s (5 h 15.5 min) of the requested 43,200 s. **The container restarted and took the run with it.** The harness wrote no `completed` or `stopped` event and no report. Nothing in the checkpoint points at the app: the last records are ordinary passing checks. The run was not resumed, because a resumed run cannot give the continuous 12-hour series METRIC-003 needs. |
+| **Checkpoint** | A copy taken after the restart: [soak-12h-20261130-partial-5h15m.jsonl.gz](beta-installed-app-ubuntu-20261130/soak-12h-20261130-partial-5h15m.jsonl.gz). SHA-256 of the uncompressed file: `6cdb7d54d409fa05b7812e646c3b3724e6abed97d6bd1cffe9eee690857f0c67`. |
+| **Summary, earlier harness** | [summary-old-harness.txt](beta-installed-app-ubuntu-20261130/soak-12h-20261130-partial-5h15m-summary-old-harness.txt): INCONCLUSIVE, because the span was short. That revision gated only the total, the operator and the output, so it could not flag the growth below. |
+| **Report, this revision** | `python3 scripts/soak.py --summarize` on a copy of the checkpoint: [report](beta-installed-app-ubuntu-20261130/soak-12h-20261130-partial-5h15m-report.json.txt), [JSON](beta-installed-app-ubuntu-20261130/soak-12h-20261130-partial-5h15m-report.json). **FAIL** (exit 1): `webview-content: growth 8.59% >= 5.0%` and `webview-content: fitted growth 11.15% >= 5.0% (steady leak)`. The short span is listed as well. |
 
-Check progress with `python3 /home/user/soak-w8/soak.py --summarize /home/user/soak-w8/soak-12h-20261130.jsonl`. It exits 3 while the run is incomplete.
+Private bytes (Private_Clean + Private_Dirty: this checkpoint predates Swap being added), PRD hour windows. "Last hour" is the last hour measured, 4h15m to 5h15m, not hour 12.
 
-If the container restarts, the run dies with it. In that case:
-- `./run-soak.sh soak-12h-20261130 resume` continues the checkpoint as a new segment, but METRIC-003 then becomes INCONCLUSIVE by design.
-- Starting a fresh 12-hour run with a new name is the only way to get a continuous series.
+| Process | First → last sample | Growth (second → last hour) | Fitted growth | Slope | fds | Threads |
+|---|---|---|---|---|---|---|
+| operator | 68.1 → 72.3 MiB | +0.01% | +0.01% | +0.00 MiB/h | 41 → 49 | 28 → 27 |
+| output | 291.6 → 376.3 MiB | +0.00% | −1.02% | −0.89 MiB/h | 36 → 36 | 41 → 41 |
+| **WebKitWebProcess (`webview-content`)** | **8.0 → 409.3 MiB** | **+8.59%** | **+11.15%** | **+9.82 MiB/h** | 13 → 28 | 6 → 32 |
+| WebKitNetworkProcess (`webview-network`) | 10.3 → 9.8 MiB | +0.00% | +0.00% | +0.00 MiB/h | 21 → 21 | 11 → 9 |
+| total | 378.1 → 867.6 MiB | +3.75% | +4.58% | +8.94 MiB/h | 111 → 134 | 86 → 109 |
+
+- **METRIC-001 over the 5h15m:** 2,414 output checks (2,303 content), 0 unintended blanks, 0 blackout failures, 55 of 55 detector positive controls detected. 1,893 steps with 0 step errors. No process lost.
+- **Operator and output host:** flat after warm-up. The output host's early 8 MiB steps (dry run, above) stopped; it sat at 368.4 MiB in both the second and the last hour.
+- **WebKitWebProcess, the operator console's web content process: a likely leak, under investigation.** It grew about 9.8 MiB an hour, steadily, from the second hour to the end, and its thread count rose from 6 to 32. The total stayed under 5% only because the operator and the output host are larger and flat. This is review finding H1 in real data: the harness revision that ran it could not fail on it. The investigation is on branch `claude/fix-operator-webview-growth`. **No conclusion about the cause is drawn here.**
+- **What this shows:** a FAIL measured on a partial series stands, because the growth was already there. It does not say what the 12-hour number would have been. METRIC-003 is **not passed** on Linux.
+
+### 12-hour Linux soak, second attempt: `soak-12h-20261201` (in progress)
+
+| Field | Value |
+|---|---|
+| **Started** | 2026-12-01 00:13:12 UTC by the container clock, as recorded in the checkpoint meta; due to end about 12:13 UTC by the same clock |
+| **Command** | `run-soak.sh soak-12h-20261201 12h` in `/home/user/soak-w8`: a fresh checkpoint, not a resume, with the same harness copy as the first attempt (SHA-256 `8ec7a4ba…22535e`) |
+| **Checkpoint** | `/home/user/soak-w8/soak-12h-20261201.jsonl`; the report `soak-12h-20261201-report.json` and `.txt` are written beside it when it ends |
+| **Final result** | Not yet available. The harness copy running it is the earlier revision, so its own report gates only the total, operator and output. **The verdict to record is the one this revision's `--summarize` gives on the finished checkpoint**, which gates every role. This record is updated then. |
+
+Neither container run used the harness revision in this PR; the running soak's files were not touched. If the container restarts again, the run dies with it. `./run-soak.sh soak-12h-20261201 resume` would continue it as a new segment, but METRIC-003 is then INCONCLUSIVE by design; only a fresh run gives a continuous series.
 
 ## Not verified: say so, never pass
 
