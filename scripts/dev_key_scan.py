@@ -55,7 +55,10 @@ def updater_dev_key(trust_rs: pathlib.Path) -> bytes:
 
     Located from the licensing trust.rs path so the shell wrapper needs no second argument.
     """
-    path = trust_rs.parents[2] / "selahcue-operator" / "src" / "updater" / "trust.rs"
+    parents = trust_rs.resolve().parents
+    if len(parents) < 3:
+        sys.exit(f"DEV KEY SCAN FAILED: cannot locate the operator from {trust_rs} -- repoint this scan, never drop it")
+    path = parents[2] / "selahcue-operator" / "src" / "updater" / "trust.rs"
     if not path.is_file():
         sys.exit(f"DEV KEY SCAN FAILED: cannot find {path} -- repoint this scan, never drop it")
     m = re.search(
