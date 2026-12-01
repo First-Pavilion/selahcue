@@ -17685,8 +17685,9 @@ DRIVER = r"""
          "G.3: isolation is asserted FROM DATA — the sibling output really does report healthy");
       ok(!/attempt|∞/i.test(gTx("rcv-output")),
          "G.3: no 'attempt 2 of ∞' — retries are bounded by contract and unbounded counters contradict it");
-      ok(gOn("rcv-output-reattach") && /automatically/i.test(gTx("rcv-output-reattach")),
-         "G.3: it states FR-041's real guarantee — content reattaches automatically on reconnect");
+      ok(gOn("rcv-output-reattach") && /choose it for this output again/i.test(gTx("rcv-output-reattach"))
+         && !/automatically/i.test(gTx("rcv-output-reattach")),
+         "G.3: it gives the real recovery step (reassign in Screens & Outputs) and promises no automatic reattach — FR-041 restore is not in the beta (DEC-024)");
       ok(!gOn("rcv-output-held"),
          "G.3 (control): with held:false the held-frame line is NOT painted, so its appearance below means the host really reported a hold");
 
@@ -19218,7 +19219,7 @@ DRIVER = r"""
          && tW("#rcv-link-retry span:last-child") === "No automatic reconnect — restart the console to reconnect.",
          "NOTIF-9: the Host link lost card's wording is BYTE-IDENTICAL to what shipped (marketing's content-sources pins the retry sentence)");
       ok(tW("#rcv-output-held span:last-child") === "Live output is holding its last good frame — the audience still sees content."
-         && tW("#rcv-output-reattach span:last-child") === "Reattaches automatically, with its content, when the display is reconnected."
+         && tW("#rcv-output-reattach span:last-child") === "Reconnect the display, then choose it for this output again in Screens & Outputs."
          && document.getElementById("rcv-session-x").getAttribute("aria-label") === "Dismiss session notice"
          && el("rcv-link").getAttribute("role") === "status" && el("rcv-output").getAttribute("role") === "alert"
          && el("rcv-session").getAttribute("role") === "status" && el("rcv-recovered").getAttribute("role") === "status",
