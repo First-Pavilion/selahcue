@@ -18,6 +18,8 @@ The plan on file (17 Nov, `docs/superpowers/specs/2026-11-17-public-free-deploym
 8. **Launch:** one launch day, about **15 Dec**. Go/no-go is on **12 Dec**. If a piece isn't ready, the launch goes ahead without it. Cloud AI gets switched on from the server later, and the phone app follows once it's approved.
 9. **Legal:** Nathan finishes the privacy policy and terms drafts. The owner signs them off for the beta. A lawyer reviews them later.
 
+Items marked **My call** were part of this design when the owner approved it on 19 Nov 2026. The owner can still override any of them.
+
 ## Approaches considered
 - **A. Single launch on about 15 Dec (chosen).** It gives one clear announcement. The risk of a slipping piece is reduced by decision 8: the launch goes ahead without that piece.
 - B. Staged: desktop on about 8 Dec, cloud AI and mobile on about 20 Dec. It has the least calendar risk, but the owner preferred a single launch moment.
@@ -43,7 +45,7 @@ The plan on file (17 Nov, `docs/superpowers/specs/2026-11-17-public-free-deploym
 ### W3. Desktop features
 - **Auto-update:** the Tauri updater plugin in `selahcue-operator` signs updates with a separate Ed25519 updater key in owner custody. The feed is a JSON file next to `releases/current.json` on DO Spaces, written by `publish_installers.py emit-manifest`. Updates are offered only when nothing is live. The app never restarts during a service. This replaces the disabled "coming soon" button (`dist/index.html:1621,1932`), ticket 86ak0qmza.
 - **Timers:** turn the single `timer: Option<Timer>` (`selahcue-app/src/controller.rs:102`) into a bounded set. **My call:** at most 8 timers. Each timer has a configurable TIME UP message and behaviour. Ticket 86ajpzhbh.
-- **Per-layer clear (owner kept it in the beta on 2026-11-19, then chose the scope):** clear one *part* of the live slide (text, background, the lower-third band or the logo) while the rest stays on the audience output. These are the parts the compositor already draws separately behind `LayerMask` (`selahcue-present/src/compose.rs:503`), and they match FR-078's wording. Backspace clears text. The console gets a `CLEAR ▾` picker, and the phone gets "Clear text". Real overlays on top of a song (scripture or lower-third producers) are post-beta. Ticket 86ajpy59e. Plan: `docs/superpowers/plans/2026-11-19-per-layer-clear.md`. This touches the live render path, so it gets the full review gate and is part of the 12-hour soak. **If it isn't merged and soaked by the 5 Dec freeze, it is cut from the beta** and Backspace keeps clearing everything.
+- **Per-layer clear (owner kept it in the beta on 2026-11-19, then chose the scope):** clear one *part* of the live slide (text, background, the lower-third band or the logo) while the rest stays on the audience output. These are the parts the compositor already draws separately behind `LayerMask` (`selahcue-present/src/compose.rs:503`), and they match FR-078's wording. Backspace clears text. The console gets a `CLEAR ▾` picker, and the phone gets "Clear text". Real overlays on top of a song (scripture or lower-third producers) are post-beta. Ticket 86ajpy59e. Plan: `docs/superpowers/plans/2026-11-19-per-layer-clear.md`. This touches the live render path, so it gets the full review gate and is part of the 12-hour soak. It merged on 20 Nov (PR #437), ahead of the 5 Dec freeze. **If the 6–11 Dec soak finds a problem in it that can't be fixed by go/no-go, it is cut from the beta** and Backspace keeps clearing everything.
 - **Scripture history and favourites:** enable the disabled controls (`dist/settings-scripture.js:14-19`). The history is bounded (**my call:** the last 100 entries). Ticket 86ak0qn2u.
 - **Plan export/import bundles:** import goes through the existing `selahcue-import/src/safe_extract.rs`. Ticket 86ak0qn15.
 - Follow the repo rules: every buffer is bounded with a test that actually fails if the bound breaks, and the LAN protocol fixtures change together with their tests.
@@ -84,9 +86,11 @@ Follow `docs/release/mobile/RELEASE-CHECKLIST.md`:
 ### W8. Quality gate before go/no-go
 - Run the 12-hour soak and the time-to-first-slide check from PRD §32. Neither has been run so far.
 - Run the installed-app acceptance on all three platforms.
-- On 12 Dec, go/no-go means all of the following: W1, W3, W4, W5 and W7 are done, and `make ci` is green. W2 and W6 can follow after launch.
+- On 12 Dec, go/no-go means all of the following: W1, W4, W5 and W7 are done; each W3 feature has either passed the soak or been cut (decision 8); and `make ci` is green. W2 and W6 can follow after launch.
 
 ## Schedule
+The rows before 5 Dec are the plan as approved on 19 Nov. Live status is on the **Public Beta 15 Dec** milestone in ClickUp.
+
 | Week | Milestone |
 |---|---|
 | 19–22 Nov | Start the Windows certificate application and the Apple and Play accounts and keystore. Start the Deepgram and OpenAI qualification. Create the tickets. |

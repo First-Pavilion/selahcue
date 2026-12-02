@@ -36,7 +36,7 @@
 
 ## Review Focus
 1. **Activating devices 2 to 10 on a Free licence while Beta is active** must succeed, and the 11th must be refused. All three checks that read `license_key.device_limit` (`devices/services.py:390`, `:520`, and the entitlement's `instances_limit` at `:728`) must use the effective limit. Test in Task 3.
-2. **After 5 May the church is back on Free.** Cloud quota uses FREE limits from the next Monday, the account page shows Free with no end date, and the 2nd device is refused on new activation. Test in Tasks 3 and 4.
+2. **After 5 May the church is back on Free.** Cloud quota uses FREE limits at once, even mid-week (see Usage weeks above), the account page shows Free with no end date, and the 2nd device is refused on new activation. Test in Tasks 3 and 4.
 3. **With the beta switch off** (an empty setting), registration and activation behave exactly as they do on `main` today. Test in Task 2.
 4. **Registering twice, or activating several times, creates exactly one grant.** Test in Task 2.
 5. **An older desktop** receiving an entitlement with `plan_ends_at` still verifies it and shows the plan. Test in Task 5.
@@ -107,7 +107,7 @@
   - `apps/devices/services.py:390`, `:520`, `:728`
   - `apps/entitlements/services.py:133-168` (payload)
 - Create: `apps/devices/limits.py`
-- Test: `tests/test_beta_device_limit.py`, `tests/test_usage_weeks.py` (one added case)
+- Test: `tests/test_beta_device_limit.py`, `tests/test_usage_weeks.py` (existing case, unchanged)
 
 **Interfaces:**
 - Consumes `ensure_beta_grant` from Task 2, in test setup.
@@ -127,7 +127,7 @@
     - No device's `status` changes; nothing is deactivated.
     - A positive control: with the clock before the end, all 3 re-mint.
   
-  In `test_usage_weeks.py`, add `test_week_open_at_beta_end_keeps_its_limits_until_monday`. The week opened under BETA keeps 180 min and 5 notes. The week after the next Monday opens with FREE's 20 min and 1 note.
+  Usage weeks need no new test. The existing `test_upgrade_resets_once_and_downgrade_preserves_recorded_units` in `test_usage_weeks.py` already pins the shipped behaviour: when the grant ends mid-week, admission uses FREE's 20 min and 1 note at once, and units recorded under BETA are kept. (An earlier draft of this step asked for a test that the open week keeps BETA limits until Monday. That contradicted the code and was dropped during the build.)
 - [ ] **Step 2: Run** these tests. Expected: FAIL.
 - [ ] **Step 3: Implement** the changes described in Interfaces.
 - [ ] **Step 4: Run** `make api-check`. Expected: PASS. If an existing payload snapshot test pins the entitlement keys, update it to add `plan_ends_at`, and say so in the report.
