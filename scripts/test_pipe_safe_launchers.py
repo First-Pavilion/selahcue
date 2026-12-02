@@ -165,7 +165,7 @@ class OperatorViewport(unittest.TestCase):
                 runpy.run_path(str(HERE / "operator_headless.py"), run_name="__main__")
         self.assertEqual([flag for flag in captured["flags"] if flag.startswith("--window-size")], ["--window-size=800,600"])
         self.assertIn("--headless=new", captured["flags"])
-        self.assertIn("--virtual-time-budget=90000", captured["flags"])
+        self.assertIn("--virtual-time-budget=105000", captured["flags"])
         self.assertIn("CSSOM-PARSE-03", captured["html"])
         self.assertEqual(captured["timeout"], 90)
 

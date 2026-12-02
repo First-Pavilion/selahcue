@@ -14,7 +14,13 @@ DEV_KEY = bytes.fromhex(
     "bf 63 2a e9 43 6c 17 0b cd 58 9f 72 3e 4d 26 91 "
     "d3 21 c4 75 b7 8c e5 5b fa 14 89 06 37 e2 ac 6f"
 )
+UPDATER_DEV_KEY = bytes(range(0xA0, 0xC0))
 CLEAN_ARTIFACT = b"synthetic artifact"
+# The scanner finds the operator's updater/trust.rs relative to the licensing trust.rs, so the
+# fixture mirrors the real layout: crates/selahcue-licensing/src/trust.rs and
+# crates/selahcue-operator/src/updater/trust.rs.
+LICENSING_TRUST = Path("crates/selahcue-licensing/src/trust.rs")
+UPDATER_TRUST = Path("crates/selahcue-operator/src/updater/trust.rs")
 RELEASE_LIB = "libselahcue_licensing-release.rlib"
 RELEASE_EXE = "selahcue-operator-release.exe"
 DEBUG_LIB = "libselahcue_licensing-debug.rlib"
@@ -63,8 +69,17 @@ class DevKeyScanTests(unittest.TestCase):
     def setUp(self):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         key_literals = ", ".join(str(byte) for byte in DEV_KEY)
-        (self.work / "trust.rs").write_text(
+        licensing = self.work / LICENSING_TRUST
+        licensing.parent.mkdir(parents=True)
+        licensing.write_text(
             f"const DEV_PUBLIC_KEY: [u8; PUBLIC_KEY_BYTES] = [{key_literals}];\n",
+            encoding="ascii",
+        )
+        updater = self.work / UPDATER_TRUST
+        updater.parent.mkdir(parents=True)
+        hex_literals = ", ".join(f"0x{byte:02x}" for byte in UPDATER_DEV_KEY)
+        updater.write_text(
+            f"pub const DEV_UPDATE_PUBLIC_KEY: [u8; PUBLIC_KEY_BYTES] = [{hex_literals}];\n",
             encoding="ascii",
         )
         for artifact in (RELEASE_LIB, RELEASE_EXE):
@@ -77,7 +92,9 @@ class DevKeyScanTests(unittest.TestCase):
         self.write_receipt(self.debug_receipt, cargo_receipt(DEBUG_LIB, DEBUG_EXE))
 
     def put_key_in(self, artifact):
-        (self.work / artifact).write_bytes(b"prefix:" + DEV_KEY + b":suffix")
+        # A debug operator executable carries both development keys, like the real one.
+        updater = UPDATER_DEV_KEY if artifact.endswith(".exe") else b""
+        (self.work / artifact).write_bytes(b"prefix:" + DEV_KEY + b":" + updater + b":suffix")
 
     def write_receipt(self, path, records):
         json_lines = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
@@ -85,7 +102,7 @@ class DevKeyScanTests(unittest.TestCase):
 
     def scan(self):
         return run_python(
-            str(SCANNER), "trust.rs", "release.json", "debug.json", "operator", cwd=self.work
+            str(SCANNER), str(LICENSING_TRUST), "release.json", "debug.json", "operator", cwd=self.work
         )
 
     def assert_scan_ok(self):
@@ -93,6 +110,7 @@ class DevKeyScanTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("== dev key scan: OK ==", result.stdout)
         self.assertIn("absent from 2 operator release artifact(s)", result.stdout)
+        self.assertIn("== updater dev key scan: OK ==", result.stdout)
 
     def assert_scan_failed(self, message):
         result = self.scan()
@@ -145,11 +163,28 @@ class DevKeyScanTests(unittest.TestCase):
         self.assertIn(f"dev key present in {RELEASE_LIB}", result.stderr)
 
     def test_rejects_key_in_linked_release_executable(self):
-        self.put_key_in(RELEASE_EXE)
+        (self.work / RELEASE_EXE).write_bytes(b"prefix:" + DEV_KEY + b":suffix")
         result = self.assert_scan_failed(
             "DEV KEY SCAN FAILED: the development entitlement key is present in a RELEASE artefact"
         )
         self.assertIn(f"dev key present in {RELEASE_EXE}", result.stderr)
+
+    def test_requires_updater_key_in_linked_debug_executable(self):
+        (self.work / DEBUG_EXE).write_bytes(b"prefix:" + DEV_KEY + b":suffix")
+        self.assert_scan_failed(
+            "DEV KEY SCAN FAILED: the development UPDATER key was not found in the debug operator"
+        )
+
+    def test_rejects_updater_key_in_linked_release_executable(self):
+        (self.work / RELEASE_EXE).write_bytes(b"prefix:" + UPDATER_DEV_KEY + b":suffix")
+        result = self.assert_scan_failed(
+            "DEV KEY SCAN FAILED: the DEVELOPMENT updater key is present in a RELEASE operator"
+        )
+        self.assertIn(f"development updater key present in {RELEASE_EXE}", result.stderr)
+
+    def test_rejects_missing_updater_trust_file(self):
+        (self.work / UPDATER_TRUST).unlink()
+        self.assert_scan_failed("DEV KEY SCAN FAILED: cannot find")
 
     def test_rejects_invalid_utf8_in_metadata(self):
         receipt = self.release_receipt.read_bytes()

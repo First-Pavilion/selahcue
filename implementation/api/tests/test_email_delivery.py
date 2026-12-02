@@ -90,18 +90,14 @@ def test_verification_dispatch_runs_the_verification_task_with_email_then_token(
     Running the task eagerly proves the whole chain — right task, right argument order, right
     recipient, right URL."""
     from selahcue_api.apps.accounts import email as email_module
-    from selahcue_api.celery import app as celery_app
 
+    # Only the `settings` fixture, which pytest-django restores. Writing `celery_app.conf`
+    # directly puts the key in the app's own top layer, and since celery 5.7 that layer
+    # shadows CELERY_TASK_ALWAYS_EAGER for every later test (even after "restoring" False).
     settings.CELERY_TASK_ALWAYS_EAGER = True
     settings.CELERY_TASK_EAGER_PROPAGATES = True
-    celery_app.conf.task_always_eager = True
-    celery_app.conf.task_eager_propagates = True
-    try:
-        mail.outbox.clear()
-        email_module.CeleryEmailSender().send_email_verification(FakeUser(), "raw-verify-token")
-    finally:
-        celery_app.conf.task_always_eager = False
-        celery_app.conf.task_eager_propagates = False
+    mail.outbox.clear()
+    email_module.CeleryEmailSender().send_email_verification(FakeUser(), "raw-verify-token")
 
     assert len(mail.outbox) == 1
     message = mail.outbox[0]
@@ -114,15 +110,10 @@ def test_verification_dispatch_runs_the_verification_task_with_email_then_token(
 
 def test_reset_dispatch_runs_the_reset_task(settings):
     from selahcue_api.apps.accounts import email as email_module
-    from selahcue_api.celery import app as celery_app
 
     settings.CELERY_TASK_ALWAYS_EAGER = True
-    celery_app.conf.task_always_eager = True
-    try:
-        mail.outbox.clear()
-        email_module.CeleryEmailSender().send_password_reset(FakeUser(), "raw-reset-token")
-    finally:
-        celery_app.conf.task_always_eager = False
+    mail.outbox.clear()
+    email_module.CeleryEmailSender().send_password_reset(FakeUser(), "raw-reset-token")
 
     assert len(mail.outbox) == 1
     assert "/reset?token=raw-reset-token" in mail.outbox[0].body

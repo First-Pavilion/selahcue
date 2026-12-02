@@ -4,6 +4,158 @@ Durable record of material product/scope/architecture decisions, with traceabili
 
 ---
 
+## DEC-024 - The public beta launches without four PRD MVP features; they are disclosed and built as post-launch beta updates
+
+- **Date:** 2026-11-30
+- **Stage:** Public Beta W8, ClickUp [17tnw2bmxd8](https://app.clickup.com/t/17tnw2bmxd8) (installed-app acceptance, PR #483); follow-ups [17tnw2bmy97](https://app.clickup.com/t/17tnw2bmy97), [17tnw2bmy98](https://app.clickup.com/t/17tnw2bmy98), [17tnw2bmy99](https://app.clickup.com/t/17tnw2bmy99), [17tnw2bmy9a](https://app.clickup.com/t/17tnw2bmy9a)
+- **Decided by:** User (product owner), "Launch, disclose, build after"
+- **Type:** Product scope
+- **Status:** DECIDED
+
+**Decision.**
+
+The 15 Dec 2026 public beta launches without these PRD MVP features. The beta support page discloses them, and they are built as beta updates after launch, song editor first:
+- **Songs (FR-019, FR-020, FR-021, FR-024).** There is no song or lyrics editor, public-domain hymn bundle, CCLI fields or lyric-part navigation. Workaround: a presentation with one slide per verse or chorus.
+- **Lower-third items (FR-049).** Only the built-in `lower-third` theme and the per-layer clear of its band exist.
+- **Crash-loop choice (FR-075).** The crash-loop breaker shows a notice to relaunch, with no "Resume last live state" or "Start clean" choice. The Storage & Backups settings copy promised that choice; this change corrects it to match the notice.
+- **Display reconnection restore (FR-041).** Nothing re-applies an output's display assignment when a monitor comes back. The operator reassigns it on the Screens & Outputs page; the output-lost card in the operator now says so instead of promising an automatic reattach.
+
+**Why.** These features are not in the public-beta design's W3 list (`docs/superpowers/specs/2026-11-19-public-beta-design.md`, draft PR #436), and the release-candidate freeze is 5 Dec 2026. Building them before the freeze would put the live render path and recovery at risk, and the 12-hour soak would have to be re-run.
+
+**Consequences.** PRD §32 "all MVP-priority FR acceptance criteria pass" is not met for these items in the beta. The general MVP launch still requires them. The installed-app checklists record them as expected Fails (`docs/delivery/evidence/public-beta-w8-acceptance-index.md`).
+
+**Affected items.** the operator's Storage & Backups copy and output-lost card (`selahcue-operator/dist/index.html`, pinned in `scripts/operator_headless.py`), `implementation/marketing/src/lib/content/support.ts` (beta quick start, "Not in the beta yet"), the W8 acceptance index and checklists, and the PRD §32 launch criteria for the general MVP release.
+
+**Reversibility.** Reversible: each feature ships when it is ready.
+
+## DEC-023 - Cloud AI has a server-side switch: a database flag, default off, global off wins over any org
+
+- **Date:** 2026-11-30
+- **Stage:** Public beta, W2 "Cloud AI to production", ClickUp [17tnw2bmdc9](https://app.clickup.com/t/17tnw2bmdc9)
+- **Decided by:** Owner brief for the ticket (global default off, per-org off, staff-only and audited; "global off wins" was the brief's suggestion), implemented as below. **Awaiting owner review of the PR.**
+- **Type:** Architecture / operations
+- **Status:** PROPOSED (in review)
+
+**Decision.**
+- The switch is a **database row**, not an environment variable. The use cases (turn cloud AI on after the 15 Dec installer launch; turn it off for abuse, cost or a provider outage) need a change in minutes without a redeploy, and only a database flag does that. The deployment flags (`SELAHCUE_CLOUD_STT_ENABLED` and the rest) stay as they are: they say whether a deployment *can* run cloud AI; the switch says whether churches *may*.
+- **Default off.** No migration creates the global row, and a missing row reads as off, so a fresh production database has cloud AI off until staff turn it on.
+- **Precedence: global off wins.** A per-org row can only turn cloud AI off for that org, or return it to the global state. There is no per-org force-on while the global switch is off, which keeps the global switch a kill switch nothing overrides. A per-org pilot ahead of a general launch is therefore not possible with this switch; it would need a separate, reviewed decision.
+- **Who can change it.** Staff only, through `manage.py set_cloud_ai` (the repo's existing staff-action pattern, as the catalogue commands), under a new `StaffPermission.MANAGE_CLOUD_AI`. Every change needs an actor and a reason and writes an `AuditEvent` with the state before and after.
+- **What "off" does.** STT session admission and renewal refuse with the new code `CLOUD_AI_DISABLED` (HTTP 403 like `POLICY_DENIED`, so the launch default is not 5xx noise; "Cloud transcription is switched off for now."), create no reservation, mint no credential and provision nothing: admission refuses before provisioning, and the provisioning worker defers a demand queued while the switch was on. The switch write serialises with in-flight session decisions (FOR SHARE against FOR UPDATE on the global row), so after `--global off` returns nothing more is sent; a credential minted while it ran is discarded. `/v1/quota` reports `status: "cloud_ai_disabled"` and `remaining: 0` on both meters, with no policy versions. The predicate is defined once and guards the only function that creates a usage reservation, which covers notes as soon as a notes route exists.
+
+**Rejected.** An environment variable through `settings.py` (needs a redeploy, which is the slowest step in an incident). A per-org force-on (it would let a single org row defeat the kill switch).
+
+**Known limits.** The server cannot close a Deepgram socket that is already open; a refused renewal ends it within at most two slices (about ten minutes) only if the client honours `authorized_until`. The desktop does not call `/v1/stt/session` or the platform `/v1/quota` yet (Phase 2), so it has no refusal-code mapping to extend; the Phase 2 client must map `CLOUD_AI_DISABLED` to "Cloud transcription is switched off for now." The account page's allowance (`/graphql/account`) does not show the switch state.
+
+**Affected items.** `apps/usage/cloud_ai.py`, `apps/usage/models.py` (migration `selahcue_usage.0004_cloud_ai_switch`), `apps/usage/services.py`, `apps/providers/sessions.py`, `platform/cloud_views.py`, the error enums, `docs/contracts/native-cloud-v1/`, DEPLOYMENT.md, ADR-0028 (amended).
+
+**Reversibility.** Reversible. Dropping the switch needs a migration and code removal; turning cloud AI on is one command.
+
+---
+
+## DEC-022 - The public beta ships unsigned installers; Windows code signing and Apple Developer ID are deferred
+
+- **Date:** 2026-11-30
+- **Stage:** Public Beta W4 (Installers and signing), ClickUp [17tnw2bhkd5](https://app.clickup.com/t/17tnw2bhkd5)
+- **Decided by:** User (product owner): "Let's leave Windows code signing and the Apple developer ID. Let's make it unsigned for now"
+- **Type:** Release / packaging
+- **Status:** DECIDED
+
+**Decision.**
+- The 15 Dec 2026 public beta installers are unsigned. Windows: no Authenticode signature. macOS: the ad-hoc-signed app in an unsigned, not-notarised DMG (the existing waiver continues).
+- The installer publisher's existing contract already accepts exactly this, so no publisher change is needed. The download page shows each package's signature state and SHA-256. The support page's SmartScreen and Gatekeeper steps and a Windows note on the download page are W7 work ([17tnw2bme8j](https://app.clickup.com/t/17tnw2bme8j)), required before the manifest is published.
+- The in-app updater is unaffected: update feeds are verified with the Ed25519 updater key, not OS code signing. The real updater key is still required before release.
+- Not changed: iOS distribution certificates and the Play upload keystore (W6, mobile store release), which the stores require.
+
+**Supersedes.** The public-beta design (`docs/superpowers/specs/2026-11-19-public-beta-design.md`, draft PR #436) section W4 requirement for Authenticode signing and Developer ID signing, notarisation and stapling, and its verification line for `signtool verify` and `spctl`/`stapler`.
+
+**Consequences.** Users see SmartScreen ("Windows protected your PC") and Gatekeeper warnings on first run. Some church IT policies, and Windows 11 Smart App Control in enforcement mode, may block unsigned software outright. W4 at go/no-go means unsigned packages built, inspected, scanned and published with their warnings disclosed.
+
+**Affected items.** `DEPLOYMENT.md` (Final packages), `docs/ops/DEPLOYMENT.md` sections 1 and 5, `docs/superpowers/plans/2026-11-15-installer-publication-design.md`, `docs/delivery/evidence/installer-publisher-source.md`, the website support page (`implementation/marketing/src/lib/content/support.ts`).
+
+**Reversibility.** Reversible: signing can be added for a later release; the publisher's contract and the website manifest then need the signed states.
+
+## DEC-021 - NDI: use NDI's official runtime, installed by the user on first use; no installer bundles it
+
+- **Date:** 2026-11-30
+- **Stage:** Desktop packaging, ClickUp [17tnw2bmc7j](https://app.clickup.com/t/17tnw2bmc7j) (follows 17tnw2bm4c4 / PR #463)
+- **Decided by:** User (product owner), "option 3"
+- **Type:** Architecture / packaging / security
+- **Status:** DECIDED
+
+**Decision.**
+- No SelahCue installer (Windows, macOS, Linux) ships an NDI runtime.
+- A release build loads NDI only from the location NDI's official runtime installer uses, and only after the file's code signature verifies as NDI's (Windows: WinVerifyTrust plus a signer-organisation allowlist; macOS: a designated requirement pinning NDI's Team ID W8U66ET244). There is no search-path fallback in release builds.
+- The Screens page offers **Install NDI Runtime** when the runtime is missing. It runs only when the user presses it, verifies NDI's installer the same way, and opens it visibly (NDI's licence, the OS admin prompt). NDI then turns on without a restart. Offline machines get NDI's download page as text and a link.
+
+**Rejected.** Installing the runtime automatically during setup: church booth PCs are often offline or locked down, and silent elevation is a risk.
+
+**Why.** The security review of PR #463 left three open items: the Windows workflow could silently run NDI's installer on the build machine, the version floor was only 6.0.0.0, and the vendored macOS dylib was signed by a third party (Pewbeam Inc), not NDI.
+
+**Affected items.** ADR-0013 (amended), `implementation/desktop/vendor/ndi/README.md`, the Windows/macOS/Linux packaging checks, `crates/selahcue-ndi-runtime`.
+
+**Reversibility.** Reversible: re-adding the bundled resource and its checks restores the old model.
+
+## DEC-020 - Public beta licensing is a time-boxed BETA OrgPlanGrant; FREE stays the fallback; after the beta only the oldest device keeps working
+
+- **Date:** 2026-11-20
+- **Stage:** Public beta, W1 beta licensing, ClickUp [17tnw2bhkd2](https://app.clickup.com/t/17tnw2bhkd2)
+- **Decided by:** User (product owner)
+- **Type:** Licensing / product
+- **Status:** DECIDED
+
+**Decision.**
+- The public beta is delivered as a time-boxed BETA `OrgPlanGrant`, given to every self-service church on top of its ordinary Free licence.
+  - The grant is created at registration, or at the first activation for orgs that registered earlier.
+  - It runs `[at, 2027-05-06T00:00:00Z)`, so it ends at the end of 5 May 2027 UTC.
+  - BETA has rank 4 and unlocks: no watermark, unlimited outputs, 10 devices, and 180 min of cloud transcription plus 5 notes a week.
+- FREE stays the fallback. Free licence issuance and its 365-day renewal are unchanged.
+- The switch is `SELAHCUE_BETA_PLAN_CODE` / `SELAHCUE_BETA_ENDS_AT`. Leaving either empty turns the beta off.
+
+**Owner rulings.**
+- The end date was moved from 31 Mar 2027 to 5 May 2027.
+- After the beta, only the oldest device keeps working:
+  - The church's first-activated device stays connected.
+  - Every other device is refused at its next authenticated request (refresh, manifest, cloud) and on re-mint, and new devices are refused.
+  - No device is deactivated, and a later paid plan restores them.
+  - This settles the re-mint "assumption awaiting an owner ruling", and records how DEC-009's "downgrade never deactivates surplus devices" applies.
+
+**Why.** Making BETA the fallback plan would have stopped Free renewal (`_may_renew` needs a fallback assignment). Renewal also adds 365 days, which runs past the beta end. Expanding DEC-014's permissive fallback was the risk DEC-014 itself warned about.
+
+**Consequences accepted.**
+- The device limit comes from the winning org grant, through `effective_device_limit`. A non-beta staff grant raises seats too.
+- When the grant ends mid-week, the cloud allowance drops to Free limits at once. This is the existing usage behaviour.
+- At device auth, a catalogue read fault fails open (NFR-024). Activation and re-mint fail closed to the key's own limit.
+- Devices over a staff-lowered key limit now lose service on their next call instead of when their token expires.
+- A beta-era signed manifest stays verifiable offline until licence expiry. The desktop never blanks the output (never-blank rule), so after the beta, "refused" means losing refresh and cloud features, not the projector output.
+  - Today the desktop does not enforce the watermark or output grants, so there is no effect.
+  - **When the desktop starts enforcing grants, it must treat grants as Free once trusted time reaches `plan_ends_at`.** Otherwise devices 2..N would keep Beta offline. Ship that rule in the same change that first enforces grants.
+- The off switch is not a full revert. With the env empty, device auth still runs the oldest-device check, which refuses devices over a staff-lowered key limit, and a non-beta staff grant still raises seats and emits `plan_ends_at`.
+- Churches that registered and activated before the switch was set get their grant on their next self-service activation. No backfill was built, because production has no self-service churches before launch.
+- The legal Terms still quote the old Free numbers. That is left for the legal workstream (W7).
+- **Cloud-cost exposure accepted (owner, 2026-11-30).** Each verified sign-up gets 180 cloud transcription minutes and 5 notes a week, 9 times Free for minutes (180 against 20) and 5 times Free for notes (5 against 1). Only the existing per-IP and global registration throttles limit sign-up farming. This is accepted because the beta is time-boxed (ends 5 May 2027). Raised by the four-reviewer gate on PR #438 (ClickUp 17tnw2bhkd2); see its review report.
+
+**Enforcement.** The switch is the two environment variables above; the grant window, rank and limits live in `apps/catalogue/beta.py` (migration 0011), and the device-limit rules in `apps/devices/limits.py` and `services.py`, covered by the API test suite run in `make ci`.
+
+**Release obligation.** The marketing beta copy must go out in the same release that sets the beta env in production (15 Dec). The legal Terms update (W7) blocks that release.
+
+**Supersedes.** This entry replaces the "fallback becomes BETA" line of the public-beta design section W1.
+
+**Affected items.**
+- `apps/catalogue/beta.py` and migration 0011.
+- `apps/devices/limits.py` and `services.py`.
+- `apps/entitlements/services.py` (`plan_ends_at`).
+- `account_overview`.
+- The `selahcue-licensing` display, the operator account view and `account.js`.
+- The marketing Account page and `betaOffer`.
+- Exact list: `git diff --stat 300859fc..HEAD`.
+
+**Reversibility.** Reversible: leaving `SELAHCUE_BETA_PLAN_CODE` or `SELAHCUE_BETA_ENDS_AT` empty turns the beta off for new grants; existing grants end on their own date.
+- Emptying the env stops new grants only. Changing `SELAHCUE_BETA_ENDS_AT` later does not move existing grants.
+- No production code path sets `OrgPlanGrant.ended_at`, and the admin catalogue is dev-only, so ending a church's grant early needs an ops or database step. **Follow-up:** build a staff action for ending a grant early.
+
+---
+
 ## DEC-019 - The cloud client trusts the operating-system certificate store; ring stays the only crypto provider (reqwest 0.13)
 
 - **Date:** 2026-10-24

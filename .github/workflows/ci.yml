@@ -643,6 +643,12 @@ jobs:
         if: runner.os != 'Windows'
         working-directory: ${{ github.workspace }}
         run: python3 scripts/check_nfr_token_leak.py --self-test
+      # 17tnw2bmxd7: the soak harness's growth maths, report rules and blank detection (offline, display-free, every
+      # mutant must turn it red). Same placement and `if:` as the step above.
+      - name: Soak harness self-test
+        if: runner.os != 'Windows'
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/soak.py --self-test
       # 17tnw2b9ax3: the logic of `make audit` (scripts/cargo_audit_all.sh), run against a stub `cargo` in
       # throwaway git repos: offline, no cargo-audit, no advisory database. It proves the local audit cannot
       # print PASS for a root it did not check. (The audit itself needs the network and is not run here: the
@@ -1197,28 +1203,26 @@ jobs:
             librsvg2-dev libx11-dev libxkbcommon-dev \
             libasound2-dev poppler-utils
       - name: Stage Tauri sidecar/resource placeholders (compile-check only)
-        # tauri-build validates that the externalBin sidecar (`selahcue-output`) and the NDI
-        # resource dll exist at build time. This job COMPILE-checks the operator (it does not
-        # bundle the app), so empty placeholders satisfy the existence check — the real sidecar is
+        # tauri-build validates that the externalBin sidecar (`selahcue-output`) exists at build
+        # time (no NDI resource since 17tnw2bmc7j). This job COMPILE-checks the operator (it does
+        # not bundle the app), so an empty placeholder satisfies the existence check — the real sidecar is
         # built in the packaging/release flow. Without this the build script fails on CI
         # ("resource path `binaries/selahcue-output-<triple>` doesn't exist").
         shell: bash
         run: |
           triple="$(rustc -vV | sed -n 's/^host: //p')"
           mkdir -p binaries
-          # CREATE-ONLY. `: > file` truncates, and these names include the
-          # owner-supplied NDI dll. That is harmless on an ephemeral runner, but this
-          # is the snippet people copy to reproduce CI locally, where truncating a real
-          # dll is silent and git-unrecoverable (binaries/ is gitignored). Never make
-          # this unconditional. 86ak5rjh7.
+          # CREATE-ONLY. `: > file` truncates. That is harmless on an ephemeral runner, but
+          # this is the snippet people copy to reproduce CI locally, where truncating a real
+          # staged sidecar is silent and git-unrecoverable (binaries/ is gitignored). Never
+          # make this unconditional. 86ak5rjh7.
           stage() { [ -e "$1" ] || : > "$1"; }
           if [[ "$triple" == *windows* ]]; then
             stage "binaries/selahcue-output-${triple}.exe"
           else
             stage "binaries/selahcue-output-${triple}"
           fi
-          stage "binaries/Processing.NDI.Lib.x64.dll"
-          echo "staged Tauri placeholders for ${triple}"
+          echo "staged Tauri placeholder for ${triple}"
       - name: Set up Python for the PDF oracle (Linux)
         id: pdf-python
         if: runner.os == 'Linux'
@@ -1382,6 +1386,15 @@ jobs:
         env:
           SELAHCUE_HEADLESS_REQUIRE: "1"
         run: python3 scripts/operator_headless.py
+      # W8 (17tnw2bmxd7): bounded-memory gate for the same dist/ under a soak-shaped drive —
+      # thousands of host updates in virtual time; DOM nodes, global listeners, timers and the
+      # JS heap must stay flat. About 20 s of wall clock on CI, same job, no new runner.
+      - name: Webview soak bounded-memory check (Linux, headless Chrome)
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        working-directory: ${{ github.workspace }}
+        env:
+          SELAHCUE_HEADLESS_REQUIRE: "1"
+        run: python3 scripts/operator_soak_headless.py
       # Engine-fidelity smoke (audit #10): the Blink gate above covers browser-portable DOM/JS
       # logic; this boot-smokes the SAME dist/ on WebKit (Playwright's WebKit = the JavaScript
       # Core/WebCore core Tauri ships on — WebKitGTK/WKWebView), catching an engine-specific JS
@@ -1523,28 +1536,26 @@ jobs:
             librsvg2-dev libx11-dev libxkbcommon-dev \
             libasound2-dev
       - name: Stage Tauri sidecar/resource placeholders (compile-check only)
-        # tauri-build validates that the externalBin sidecar (`selahcue-output`) and the NDI
-        # resource dll exist at build time. This job COMPILE-checks the operator (it does not
-        # bundle the app), so empty placeholders satisfy the existence check — the real sidecar is
+        # tauri-build validates that the externalBin sidecar (`selahcue-output`) exists at build
+        # time (no NDI resource since 17tnw2bmc7j). This job COMPILE-checks the operator (it does
+        # not bundle the app), so an empty placeholder satisfies the existence check — the real sidecar is
         # built in the packaging/release flow. Without this the build script fails on CI
         # ("resource path `binaries/selahcue-output-<triple>` doesn't exist").
         shell: bash
         run: |
           triple="$(rustc -vV | sed -n 's/^host: //p')"
           mkdir -p binaries
-          # CREATE-ONLY. `: > file` truncates, and these names include the
-          # owner-supplied NDI dll. That is harmless on an ephemeral runner, but this
-          # is the snippet people copy to reproduce CI locally, where truncating a real
-          # dll is silent and git-unrecoverable (binaries/ is gitignored). Never make
-          # this unconditional. 86ak5rjh7.
+          # CREATE-ONLY. `: > file` truncates. That is harmless on an ephemeral runner, but
+          # this is the snippet people copy to reproduce CI locally, where truncating a real
+          # staged sidecar is silent and git-unrecoverable (binaries/ is gitignored). Never
+          # make this unconditional. 86ak5rjh7.
           stage() { [ -e "$1" ] || : > "$1"; }
           if [[ "$triple" == *windows* ]]; then
             stage "binaries/selahcue-output-${triple}.exe"
           else
             stage "binaries/selahcue-output-${triple}"
           fi
-          stage "binaries/Processing.NDI.Lib.x64.dll"
-          echo "staged Tauri placeholders for ${triple}"
+          echo "staged Tauri placeholder for ${triple}"
       # From the first GATE step onward, `!cancelled()`, and NO setup step after it -- same
       # rationale as `operator` above: one broken gate should cost one gate's worth of
       # information, not silently skip the rest of this job too.
@@ -1833,7 +1844,7 @@ jobs:
           python-version: "3.14"
       # Official setup-uv v7 annotated tag object 94527f2e (commit 37802adc).
       # Exact bootstrap version enforced by .uv-version/helper; project permits compatible patches.
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
         with:
           version: "0.13.4"
           enable-cache: true
@@ -1921,6 +1932,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-node@v7
+        id: node_setup
         with:
           node-version: "22"
           cache: npm
@@ -1934,10 +1946,12 @@ jobs:
       # externally-managed environment. Measured: the 29-code-point whitespace set is
       # identical under 3.12 and 3.14.5, so this pin is a guard, not a fix.
       - uses: actions/setup-python@v7
+        id: python_setup
         with:
           python-version: "3.14"
       - name: Install
         run: npm ci
+        id: npm_install
       - name: Installer publication offline self-test
         working-directory: .
         run: python3 scripts/publish_installers.py --self-test
@@ -1950,6 +1964,8 @@ jobs:
       # runs from the repo root, so this step overrides the job's default
       # `working-directory`. It never installs; the step above did.
       - name: Type-check, lint, test, build (make marketing-check)
+        id: marketing_build
+        if: ${{ !cancelled() && steps.npm_install.outcome == 'success' }}
         working-directory: .
         run: make marketing-check
       # The client/server predicate mirrors, re-derived from the runtimes that decide:
@@ -1960,6 +1976,8 @@ jobs:
       # elsewhere on a runner cannot downgrade this gate to a skip. A skip that reads as
       # a pass is how the email mirror shipped with two wrong verdicts (PR #17, round 3).
       - name: Install the pinned Django for the mirror check
+        id: django_install
+        if: ${{ !cancelled() && steps.python_setup.outcome == 'success' }}
         run: |
           python3 -m pip install --quiet --upgrade pip
           # Anchored on a version specifier: the project DESCRIPTION in the same file
@@ -1969,6 +1987,7 @@ jobs:
           echo "installing $pin"
           python3 -m pip install --quiet "$pin"
       - name: Client/server mirrors
+        if: ${{ !cancelled() && steps.django_install.outcome == 'success' }}
         env:
           SELAHCUE_MIRRORS_REQUIRE: "1"
         run: npm run test:mirrors
@@ -1977,6 +1996,7 @@ jobs:
       # Chrome into a hard failure — without it the script skips, which on a runner
       # would silently report success while checking nothing.
       - name: Auth page states (headless)
+        if: ${{ !cancelled() && steps.npm_install.outcome == 'success' }}
         env:
           SELAHCUE_HEADLESS_REQUIRE: "1"
         run: npm run test:states
@@ -1989,16 +2009,19 @@ jobs:
       # engines under test are reproducible; bump them together. REQUIRE=1 makes a missing
       # engine a hard failure instead of a silent skip that reads as a pass.
       - name: Install Playwright (Chromium + WebKit)
+        id: playwright_install
+        if: ${{ !cancelled() && steps.python_setup.outcome == 'success' }}
         run: |
           python3 -m pip install --quiet playwright==1.65.2
           python3 -m playwright install --with-deps chromium webkit
       - name: Responsive sweep (Chromium)
+        if: ${{ !cancelled() && steps.marketing_build.outcome == 'success' && steps.playwright_install.outcome == 'success' }}
         env:
           SELAHCUE_SWEEP_REQUIRE: "1"
         run: python3 scripts/responsive_sweep.py --engine chromium
       - name: Responsive sweep (WebKit)
         id: responsive_webkit
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.marketing_build.outcome == 'success' && steps.playwright_install.outcome == 'success' }}
         env:
           SELAHCUE_SWEEP_REQUIRE: "1"
           DEBUG: "pw:browser"
@@ -2017,7 +2040,7 @@ jobs:
         run: python3 scripts/webkit_crash_journal.py --profile webkit --candidate-source-sha "$CANDIDATE_SOURCE_SHA" --since "$WEBKIT_SWEEP_STARTED_AT" --until "$(date +%s)"
 
       - name: Responsive touch-target and geometry controls (WebKit)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.playwright_install.outcome == 'success' }}
         run: >-
           python3 tests/responsive_diagnostic_regression.py
           DiagnosticRegression.test_legal_table_prose_reference_keeps_standalone_touch_controls_checked
@@ -2026,50 +2049,50 @@ jobs:
           DiagnosticLedgerPrivacy
           HostChronologyInertRegression
 
-      # Existing page suites need the built bundle and BOTH installed engines.
-      # Keep failures visible even if an earlier browser suite fails.
+      # The shared component menu check uses the host bundle. Core, Home and Secondary
+      # build their own bundles. These suites all use the installed browser engines.
       - name: Shared components (Chromium + WebKit)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.marketing_build.outcome == 'success' && steps.playwright_install.outcome == 'success' }}
         env:
           SELAHCUE_HEADLESS_REQUIRE: "1"
         run: npm run test:components
       - name: Core pages (Chromium + WebKit)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.npm_install.outcome == 'success' && steps.playwright_install.outcome == 'success' }}
         env:
           SELAHCUE_HEADLESS_REQUIRE: "1"
         run: npm run test:core
       - name: Home page (Chromium + WebKit)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.npm_install.outcome == 'success' && steps.playwright_install.outcome == 'success' }}
         env:
           SELAHCUE_HEADLESS_REQUIRE: "1"
         run: npm run test:home
       - name: Secondary pages (Chromium + WebKit)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.npm_install.outcome == 'success' && steps.playwright_install.outcome == 'success' }}
         env:
           SELAHCUE_HEADLESS_REQUIRE: "1"
         run: npm run test:secondary
 
       - name: Legal source and generated pages agree
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' }}
         run: npm run check:legal
       - name: Legal pages (full Chromium suite)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.marketing_build.outcome == 'success' && steps.playwright_install.outcome == 'success' }}
         env:
           SELAHCUE_HEADLESS_REQUIRE: "1"
         run: python3 scripts/legal_pages_headless.py --only all
       - name: Public acquisition and route exclusions (Chromium + WebKit)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.marketing_build.outcome == 'success' && steps.playwright_install.outcome == 'success' }}
         run: |
           python3 tests/public_acquisition_fixture_regression.py
           python3 tests/public_routes_headless.py --engine both
       - name: Public downloads (Chromium + WebKit)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.marketing_build.outcome == 'success' && steps.playwright_install.outcome == 'success' }}
         run: python3 tests/public_downloads_headless.py --engine both
 
       # Build the shipping nginx configuration, then exercise real response headers in
       # both installed browsers. A preview server cannot verify nginx CSP inheritance.
       - name: Build and verify production security headers
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.node_setup.outcome == 'success' && steps.playwright_install.outcome == 'success' }}
         run: |
           docker build --pull -f Dockerfile -t selahcue-marketing-csp ../..
           docker run --detach --rm --name marketing-csp -p 127.0.0.1:4188:80 selahcue-marketing-csp

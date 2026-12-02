@@ -133,7 +133,7 @@
     <div class="notif-head">
       <h2 id="notif-title" class="notif-title">Notifications</h2>
       <span id="notif-summary" class="notif-summary">All clear</span>
-      <button type="button" id="notif-close" class="notif-x" aria-label="Close notifications">✕</button>
+      <button type="button" id="notif-close" class="notif-x sc-dlg-x" aria-label="Close notifications">✕</button>
     </div>
     <div class="notif-body">
         <!-- ============== SYSTEM & RECOVERY STATES (Design 2.0 Frame G, node 346:124) ==============
@@ -220,10 +220,10 @@
                  means the never-blank guarantee WORKING, not a failure. -->
             <p class="rcv-row rcv-row-hold" id="rcv-output-held" hidden><span aria-hidden="true">◼</span><span>Live
                 output is holding its last good frame — the audience still sees content.</span></p>
-            <!-- NOT "attempt 2 of ∞". FR-041 restoration is automatic and unbounded retry counters
-                 contradict the contract's bounded-retry guarantee. States the guarantee, counts nothing. -->
-            <p class="rcv-row rcv-row-info" id="rcv-output-reattach"><span aria-hidden="true">↻</span><span>Reattaches
-                automatically, with its content, when the display is reconnected.</span></p>
+            <!-- NOT "attempt 2 of ∞", and NOT an automatic-reattach promise: FR-041 restore is not in
+                 the beta (DEC-024), so this tells the operator the real recovery step. Counts nothing. -->
+            <p class="rcv-row rcv-row-info" id="rcv-output-reattach"><span aria-hidden="true">↻</span><span>Reconnect
+                the display, then choose it for this output again in Screens &amp; Outputs.</span></p>
           </div>
 
           <!-- G.3 · Recovery confirmation (346:186) — the one Frame G element with a fully shipped
@@ -253,6 +253,9 @@
     </div>
     <section id="account-first-run" aria-label="SelahCue setup" hidden>
       <div id="account-card" class="account-card" hidden>
+        <!-- The shared dialog × (.sc-dlg-x): the same step as the card's dismiss button, whose
+             wording account.js copies into its aria-label. -->
+        <button type="button" id="account-close" class="sc-dlg-x account-x" aria-label="Skip — set up later">✕</button>
         <div class="account-offline-pill"><img src="account-assets/offline-dot.svg" alt=""> Works offline</div>
         <div class="account-view" data-account-view="chooser">
           <span class="account-mark" aria-hidden="true"></span>
@@ -502,6 +505,24 @@
               aria-label="Search scripture" />
           </div>
           <div id="scripture-hits" role="listbox" aria-label="Scripture results"></div>
+          <!-- Scripture history + favourites (FR-031; 86ak0qn2u). Recent = the passages that reached
+               Live, newest first (the host records them; staging alone never does). Selecting an entry
+               stages it in its own translation; Enter then sends it live — two actions. Populated by
+               app.js (list_scripture_recall and friends). -->
+          <div id="scrip-recall" class="scrip-recall">
+            <div class="scrip-recall-head">
+              <div class="scrip-recall-tabs" role="tablist" aria-label="Recent or favourite scripture">
+                <button id="recall-tab-recent" class="recall-tab on" type="button" role="tab"
+                  aria-selected="true" aria-controls="recall-list">Recent</button>
+                <button id="recall-tab-fav" class="recall-tab" type="button" role="tab"
+                  aria-selected="false" aria-controls="recall-list" tabindex="-1">Favourites</button>
+              </div>
+              <button id="recall-save" class="recall-act" type="button" disabled
+                aria-label="Save the highlighted verse as a favourite">☆ Save verse</button>
+              <button id="recall-clear" class="recall-act" type="button">Clear history</button>
+            </div>
+            <ul id="recall-list" class="recall-list" role="tabpanel" aria-labelledby="recall-tab-recent"></ul>
+          </div>
           <div class="chapter-nav">
             <button id="ch-prev" aria-label="Previous chapter">‹</button>
             <span id="chapter-ref">Type a reference to open a chapter</span>
@@ -562,6 +583,16 @@
                 <span id="timer-state" class="status-pill" hidden><span class="status-dot" aria-hidden="true"></span><span
                     id="timer-state-label">RUNNING</span></span>
               </div>
+          <!-- W3 timers: up to 8 named timers. The selected one is what the controls below and
+               the stage output act on; each row selects, renames, configures its TIME UP, or
+               removes (pmPrompt / pmConfirm, the console's one dialog pattern). -->
+          <div class="timer-list-head">
+            <span class="timer-custom-label" id="timer-list-label">TIMERS</span>
+            <span class="timer-count" id="timer-count" aria-live="polite"></span>
+            <button id="timer-add" class="timer-add" type="button" aria-describedby="timer-add-reason">+ Add timer</button>
+          </div>
+          <p id="timer-add-reason" class="timer-add-reason" hidden></p>
+          <ul id="timer-list" class="timer-list" aria-labelledby="timer-list-label"></ul>
           <!-- Big countdown readout in an inset (Figma 323:130). #timer-big keeps its id
                (written by syncChrome); the subtext explains what it counts down. -->
           <div class="timer-display">
@@ -895,14 +926,6 @@
               <div id="td-themes" class="td-themes-strip"></div>
               <!-- Inline save form (WKWebView-safe — no window.prompt). Toggled by
                      "Save theme"; names the current design into the library. -->
-              <div id="td-save-row" class="td-save-row" hidden>
-                <input id="td-save-name" class="td-save-name" type="text" maxlength="64" placeholder="Theme name"
-                  aria-label="Name for the saved theme" autocomplete="off" autocorrect="off" spellcheck="false" />
-                <div class="td-save-row-actions">
-                  <button id="td-save-confirm" class="golive">Save</button>
-                  <button id="td-save-cancel">Cancel</button>
-                </div>
-              </div>
               <p class="td-hint" id="td-list-note">Built-ins are read-only. Save the current design as a named theme;
                 saved themes can be loaded, re-saved, or deleted.</p>
             </div>
@@ -1355,7 +1378,6 @@
                   <p class="pp-banner-text" id="account-entitlement-status">Checking signed entitlement…</p>
                 </div>
               </div>
-              <div id="account-settings-setup"></div>
               <div id="account-settings-controls" class="account-settings-controls">
                 <button type="button" class="account-action-primary" id="account-start-setup">Set up this device</button>
                 <button type="button" class="account-action-secondary" id="account-recover" hidden>Continue pending activation</button>
@@ -1611,17 +1633,24 @@
 
               <section class="pp-section" aria-labelledby="ab-updates-h">
                 <h2 id="ab-updates-h" class="pp-seclabel">UPDATES</h2>
-                <div class="set-row">
-                  <div>
-                    <p class="set-row-t">Update status</p>
-                    <p class="set-row-d">Checking for updates isn't available in this build yet.</p>
+                <!-- Signed updates (FR-155, 86ak0qmza). Driven by settings-about.js from the host's
+                     update_status / update_check / update_download / update_install commands.
+                     Operator console only: nothing here reaches an audience output. -->
+                <div class="set-row" id="ab-update-row" data-update-phase="unavailable">
+                  <div class="ab-update-main">
+                    <p class="set-row-t">Update status <span id="ab-update-devkey" class="pp-badge pp-badge-soon" hidden>DEVELOPMENT KEY</span></p>
+                    <p class="set-row-d" id="ab-update-msg" role="status" aria-live="polite">Checking for updates isn't available in this build.</p>
+                    <progress id="ab-update-progress" class="ab-update-progress" max="100" value="0" hidden aria-label="Update download progress"></progress>
+                    <p class="set-row-d ab-update-live" id="ab-update-live" role="note" hidden></p>
                   </div>
                   <div class="ab-update-actions">
-                    <span class="pp-badge pp-badge-soon">SOON</span>
+                    <span id="ab-update-badge" class="pp-badge pp-badge-neutral">UNAVAILABLE</span>
                     <button id="ab-check-update" class="pp-optin-btn set-inert" type="button" disabled aria-disabled="true">Check for updates</button>
+                    <button id="ab-download-update" class="pp-optin-btn" type="button" hidden>Download</button>
+                    <button id="ab-install-update" class="pp-optin-btn" type="button" hidden>Install update</button>
                   </div>
                 </div>
-                <p class="set-inert-note">Once available, updates will be signature-verified before they install and a downgrade below the minimum safe version will be refused.</p>
+                <p class="set-inert-note">An update installs only if its signature verifies against SelahCue's pinned key, its version is newer than this one, and it is not below the minimum safe version. Nothing downloads or installs while anything is live.</p>
               </section>
 
               <section class="pp-section" aria-labelledby="ab-licenses-h">
@@ -1924,8 +1953,8 @@
                 <div class="pp-banner pp-banner-ok" role="note">
                   <span class="pp-banner-ico" aria-hidden="true">🔒</span>
                   <div class="pp-banner-body">
-                    <p class="pp-banner-title">Once available, updates will be signature-verified with anti-rollback protection.</p>
-                    <p class="pp-banner-text">SelahCue will install an update only if its signature verifies and its version is newer than the one you have.</p>
+                    <p class="pp-banner-title">Updates are signature-verified with anti-rollback protection.</p>
+                    <p class="pp-banner-text">SelahCue installs an update only if its signature verifies and its version is newer than the one you have, and never while anything is live. Check for updates from About &amp; Licensing.</p>
                   </div>
                 </div>
                 <div class="set-row">
@@ -2009,19 +2038,20 @@
 
               <section class="pp-section" aria-labelledby="sc-history-h">
                 <h2 id="sc-history-h" class="pp-seclabel">HISTORY &amp; FAVOURITES</h2>
-                <div class="set-row-grid">
-                  <div class="pp-field">
-                    <label class="pp-field-label" for="sc-history-len">History length (last N references · 0 = off)</label>
-                    <input id="sc-history-len" class="pp-select" type="text" placeholder="—" disabled />
-                  </div>
-                  <div class="pp-field">
-                    <span class="pp-field-label">Recently presented</span>
-                    <button class="pp-select set-inert" type="button" disabled aria-disabled="true">Clear history</button>
-                  </div>
+                <!-- FR-031 (86ak0qn2u): the console's SCRIPTURES panel keeps the last 100 passages that
+                     reached Live and up to 100 favourites; this page shows the counts and clears the
+                     history. The length is fixed in this build. Wired by settings-scripture.js. -->
+                <div class="set-row">
+                  <div><p class="set-row-t">Recently presented</p><p class="set-row-d">The last 100 passages sent live, newest first, in the console's Scriptures panel. Staging alone is not recorded.</p></div>
+                  <span class="set-row-v" id="sc-history-count">—</span>
                 </div>
                 <div class="set-row">
-                  <div><p class="set-row-t">Favourites</p><p class="set-row-d">Star references to re-present them in two actions. Not saved yet — coming soon.</p></div>
-                  <span class="set-row-v">— saved</span>
+                  <div><p class="set-row-t">Clear history</p><p class="set-row-d">Removes every recently presented passage. Favourites are kept. This cannot be undone.</p></div>
+                  <button id="sc-history-clear" class="pp-optin-btn" type="button">Clear history</button>
+                </div>
+                <div class="set-row">
+                  <div><p class="set-row-t">Favourites</p><p class="set-row-d">Save a verse with ☆ in the Scriptures panel to re-present it in two actions. Up to 100, kept until you remove them.</p></div>
+                  <span class="set-row-v" id="sc-fav-count">—</span>
                 </div>
               </section>
 
@@ -2235,6 +2265,15 @@
                 </button>
               </section>
 
+              <section class="pp-section" aria-labelledby="sec-crash-h">
+                <h2 id="sec-crash-h" class="pp-seclabel">CRASH REPORTS</h2>
+                <div class="set-row">
+                  <div><p class="set-row-t">Send crash reports</p><p id="sec-crash-desc" class="set-row-d">Off unless you turn it on. When on, a crash sends a short report so we can fix it: the error, where in the code it happened, the app version and the operating system. Reports are designed to remove personal data such as file paths, quoted text, your user name and computer name, but the error text may still contain fragments of what the app was handling when it crashed.</p></div>
+                  <label class="pp-toggle"><input id="sec-crash-toggle" type="checkbox" aria-label="Send crash reports" /><span class="pp-toggle-knob"></span></label>
+                </div>
+                <p id="sec-crash-note" class="set-inert-note">Checking this build…</p>
+              </section>
+
               <section class="pp-section" aria-labelledby="sec-applock-h">
                 <h2 id="sec-applock-h" class="pp-seclabel">APP LOCK · ADVANCED</h2>
                 <div class="set-row">
@@ -2423,7 +2462,7 @@
                   <span class="pp-badge pp-badge-neutral">ON · SAVES WITHIN 5s</span>
                 </div>
                 <div class="set-row">
-                  <div><p class="set-row-t">Crash-loop protection</p><p class="set-row-d">After repeated crashes in quick succession, SelahCue stops auto-resuming and asks whether to resume the last session or start clean — your previous session is preserved either way.</p></div>
+                  <div><p class="set-row-t">Crash-loop protection</p><p class="set-row-d">After repeated crashes in quick succession, SelahCue starts clean instead of resuming automatically. Your previous session is preserved: relaunch once things are stable to resume it.</p></div>
                   <span class="pp-badge pp-badge-neutral">ALWAYS ON</span>
                 </div>
                 <div class="set-row">
@@ -2487,6 +2526,20 @@
             <p id="tr-detail-meta" class="tr-detail-meta"></p>
           </div>
           <span id="tr-detail-notes" class="tr-notes-badge"></span>
+          <!-- 17tnw2bm3y3: fold the transcript recorded right after this one back into it (one
+               sermon saved as two because listening stopped and restarted). Shown only when
+               both are finished; transcripts.js decides from the loaded list. -->
+          <button id="tr-merge-next" class="tr-back tr-merge-next" type="button" hidden>Merge next transcript in…</button>
+        </div>
+        <div id="tr-merge-confirm" class="tr-merge-confirm" role="alertdialog" aria-labelledby="tr-merge-confirm-title"
+             aria-describedby="tr-merge-confirm-text" hidden>
+          <h3 id="tr-merge-confirm-title" class="tr-panel-h">Merge transcripts?</h3>
+          <p id="tr-merge-confirm-text" class="tr-merge-text"></p>
+          <div class="tr-merge-actions">
+            <button id="tr-merge-go" class="pp-generate tr-merge-go" type="button">Merge</button>
+            <button id="tr-merge-cancel" class="tr-back" type="button">Cancel</button>
+          </div>
+          <p id="tr-merge-error" class="tr-merge-error" role="alert" hidden></p>
         </div>
         <div id="tr-detail-error" class="tr-error" role="alert" hidden><span>Couldn't load this
             transcript.</span> <button id="tr-detail-retry" class="tr-error-retry"
@@ -2531,6 +2584,9 @@
              `.pp-gen-result` classes — with its own honest disclosure copy (transcripts.js).
              `#tr-gen-result` is ALSO where an EXISTING saved draft renders (view/edit,
              86akgqdxr), not only a freshly generated one — one panel, one render path. -->
+        <!-- 17tnw2bm3y3: the saved draft predates a merge, so it covers only the first part. -->
+        <p id="tr-notes-partial" class="pp-gen-info tr-notes-partial" role="status" hidden>These notes were written
+          before this transcript was merged, so they cover only the first part. Regenerate to include the rest.</p>
         <div id="tr-gen" class="tr-gen">
           <button id="tr-generate" class="pp-generate" type="button">✦   Generate Sermon Notes</button>
           <div id="tr-gen-preview" class="pp-gen-preview" hidden></div>
@@ -2702,6 +2758,26 @@
           id="blackout-label">BLACKOUT</span><span class="key">B</span></button>
       <button id="clear-all" aria-label="Clear all live layers (double-Escape)">Clear Output<span class="key">Esc
           Esc</span></button>
+      <!-- 86ajpy59e — per-layer clear (FR-078; COMPONENT-SPECS "Clear: menu of layers"; UX-STATE-MATRIX
+           §11 `.`). Buttons, never a <select> (a flex <select> collapses in WKWebView). Entries are
+           in composite order and each shows its cleared state from view.cleared_layers. Clear All
+           stays the separate control beside it. -->
+      <div id="clear-layer" class="clear-layer">
+        <button id="clear-layer-btn" type="button" aria-haspopup="menu" aria-expanded="false"
+          aria-controls="clear-layer-menu" aria-label="Clear one layer (period)">CLEAR ▾<span
+            id="clear-layer-summary" class="clear-layer-summary"></span><span class="key">.</span></button>
+        <div id="clear-layer-menu" class="clear-layer-menu" role="menu" aria-label="Clear one layer" hidden>
+          <button type="button" role="menuitem" data-layer="background" data-name="Background"><span
+              class="clear-layer-name">Background</span><span class="clear-layer-state">Cleared</span></button>
+          <button type="button" role="menuitem" data-layer="lower-third" data-name="Lower third"><span
+              class="clear-layer-name">Lower third</span><span class="clear-layer-state">Cleared</span></button>
+          <button type="button" role="menuitem" data-layer="logo" data-name="Logo"><span
+              class="clear-layer-name">Logo</span><span class="clear-layer-state">Cleared</span></button>
+          <button type="button" role="menuitem" data-layer="text" data-name="Text"><span
+              class="clear-layer-name">Text</span><span class="clear-layer-state">Cleared</span><span
+              class="key">⌫</span></button>
+        </div>
+      </div>
       <!-- CON-102 (blocker): a dedicated way BACK. Restoring live output currently requires knowing
            that BLACKOUT is a toggle — nothing on screen says so. Present only while output is black. -->
       <button id="restore-output" class="restore-output" type="button" hidden>↺ Restore output</button>
@@ -2715,13 +2791,14 @@
   </footer>
   <!-- Command palette (⌘K): search + run any navigation/emergency action. -->
   <div id="cmd-palette" class="cmd-overlay" role="dialog" aria-modal="true" aria-label="Command palette" hidden>
-    <div class="cmd-box" role="document">
+    <div class="cmd-box sc-dlg-md" role="document">
       <div class="cmd-input-row">
         <span class="cmd-ico" aria-hidden="true">⌕</span>
         <input id="cmd-input" type="text" role="combobox" aria-expanded="true" aria-controls="cmd-list"
           aria-autocomplete="list" aria-activedescendant="" placeholder="Type a command or search…" autocomplete="off"
           autocapitalize="off" spellcheck="false" />
         <span class="cmd-esc" aria-hidden="true">esc</span>
+        <button type="button" id="cmd-close" class="sc-dlg-x" aria-label="Close command palette">✕</button>
       </div>
       <ul id="cmd-list" class="cmd-list" role="listbox" aria-label="Commands"></ul>
       <div class="cmd-empty" hidden>No matching command</div>
@@ -2731,13 +2808,14 @@
   <!-- Global presentation search (⌘/Ctrl+S): matches deck names + slide text across the library;
        opening a result loads that presentation in the editor. Mirrors the command-palette chrome. -->
   <div id="gsearch" class="cmd-overlay" role="dialog" aria-modal="true" aria-label="Search presentations" hidden>
-    <div class="cmd-box" role="document">
+    <div class="cmd-box sc-dlg-md" role="document">
       <div class="cmd-input-row">
         <span class="cmd-ico" aria-hidden="true">⌕</span>
         <input id="gsearch-input" type="text" role="combobox" aria-expanded="true" aria-controls="gsearch-list"
           aria-autocomplete="list" aria-activedescendant="" placeholder="Search presentations by name or slide text…"
           autocomplete="off" autocapitalize="off" spellcheck="false" />
         <span class="cmd-esc" aria-hidden="true">esc</span>
+        <button type="button" id="gsearch-close" class="sc-dlg-x" aria-label="Close search">✕</button>
       </div>
       <ul id="gsearch-list" class="cmd-list" role="listbox" aria-label="Presentation results"></ul>
       <div id="gsearch-empty" class="cmd-empty" hidden>Type to search your presentations</div>
@@ -2746,9 +2824,9 @@
   </div>
   <!-- Global keyboard shortcuts reference (from the app menu → Shortcuts). -->
   <div id="shortcuts" class="cmd-overlay" role="dialog" aria-modal="true" aria-labelledby="sc-title" hidden>
-    <div class="cmd-box sc-box" role="document">
-      <div class="sc-head">
-        <h2 id="sc-title">Keyboard shortcuts</h2><button id="sc-close" class="sc-close" type="button"
+    <div class="cmd-box sc-box sc-dlg-md" role="document">
+      <div class="sc-head sc-dlg-head">
+        <h2 id="sc-title" class="sc-dlg-title">Keyboard shortcuts</h2><button id="sc-close" class="sc-close sc-dlg-x" type="button"
           aria-label="Close shortcuts">✕</button>
       </div>
       <dl class="sc-grid">
@@ -2771,6 +2849,14 @@
         <div class="sc-row">
           <dt><kbd>Esc</kbd> <kbd>Esc</kbd></dt>
           <dd>Clear the output</dd>
+        </div>
+        <div class="sc-row">
+          <dt><kbd>⌫</kbd></dt>
+          <dd>Clear the text layer</dd>
+        </div>
+        <div class="sc-row">
+          <dt><kbd>.</kbd></dt>
+          <dd>Clear one layer (opens the layer picker)</dd>
         </div>
         <div class="sc-row">
           <dt><kbd>⌘K</kbd></dt>
@@ -2812,6 +2898,9 @@
           <h2 id="dl-modal-title" class="dl-modal-title">Downloading speech model</h2>
           <p id="dl-modal-sub" class="dl-modal-sub">Whisper · English · on-device</p>
         </div>
+        <!-- The shared dialog × (.sc-dlg-x): the same non-destructive step as Hide (the download keeps
+             running), so app.js shows it exactly when Hide is offered. -->
+        <button id="dl-modal-x" class="sc-dlg-x" type="button" aria-label="Hide (the download keeps running)" hidden>✕</button>
       </div>
       <div id="dl-modal-progwrap" class="dl-modal-progwrap">
         <div class="dl-modal-progtrack">

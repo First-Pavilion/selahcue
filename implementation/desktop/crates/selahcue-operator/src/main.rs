@@ -83,6 +83,9 @@ use selahcue_present::{DeckId, SlideId};
 /// is strictly worse than shipping it unused.
 mod media_store;
 
+/// The portable plan bundle's dialogs, bounded read, deck-identity binding and confirmed install
+/// (FR-139, 86ak0qn15). The format itself is `selahcue_import::plan_bundle`.
+mod plan_bundle_io;
 /// Safe, hardened validation of a user-picked file before it becomes a `MediaRef` or a library
 /// asset (FR-138, 86ak0qmzv) — canonicalisation, a regular-file check, a size cap and a
 /// magic-byte type allowlist, ahead of and separate from `selahcue_engine`'s own decode hardening.
@@ -94,6 +97,11 @@ mod notes_export_tests;
 /// Requested-but-empty caveats on the persisted sermon-note draft (86akmfn54).
 mod sermon_note_caveats;
 
+/// Signed application updates with anti-rollback (FR-155, 86ak0qmza). Operator-only state: never
+/// on an audience output; never applied while anything is live.
+mod updater;
+
+mod crash_reporting;
 /// Developer AI provider keys from the repo-root `.env` (feature `dev-keys`; OFF by default, and
 /// the file read is not compiled in without it). Temporary scaffolding for the developer-key
 /// phase — the module's own docs name what replaces it.
@@ -105,6 +113,8 @@ mod dev_env;
 /// the module's own doc comment for why it is a duplicate rather than a shared dependency.
 #[cfg(feature = "read-encrypted-transcripts")]
 mod keys;
+// Screens page NDI OUTPUT: official NDI runtime status + the user-started install (17tnw2bmc7j).
+mod ndi_runtime;
 
 /// The single lock guarding **all** process-environment mutation in this test binary.
 ///
@@ -305,6 +315,17 @@ impl Backend {
         match self {
             Backend::Remote(m) => m.lock().await.clear().await.map_err(|e| e.to_string()),
             Backend::Local(s) => Ok(s.clear()),
+        }
+    }
+    async fn clear_layer(&self, layer: String) -> Result<OperatorView, String> {
+        match self {
+            Backend::Remote(m) => m
+                .lock()
+                .await
+                .clear_layer(&layer)
+                .await
+                .map_err(|e| e.to_string()),
+            Backend::Local(s) => Ok(s.clear_layer(&layer)),
         }
     }
     async fn blackout(&self, on: bool) -> Result<OperatorView, String> {
@@ -669,6 +690,20 @@ impl Backend {
             Backend::Local(s) => Ok(s.resume_timer()),
         }
     }
+    async fn timer_command(
+        &self,
+        command: selahcue_lan::protocol::Command,
+    ) -> Result<OperatorView, String> {
+        match self {
+            Backend::Remote(m) => m
+                .lock()
+                .await
+                .timer_command(command)
+                .await
+                .map_err(|e| e.to_string()),
+            Backend::Local(s) => Ok(s.timer_command(&command)),
+        }
+    }
     // --- Plan publish / hand-off (FR-006) and the plan lifecycle actions (FR-005) ---
     async fn publish_plan(&self) -> Result<OperatorView, String> {
         match self {
@@ -780,6 +815,32 @@ impl Backend {
             Backend::Remote(m) => m.lock().await.view().await.map_err(|e| e.to_string()),
             Backend::Local(s) => Ok(s.plan_redo()),
         }
+    }
+    /// Scripture history + favourites (FR-031; 86ak0qn2u): send one recall command to whichever
+    /// controller drives this console and return the lists. A refusal (an invalid or full
+    /// favourite, an unknown id) is a readable `Err`, never the host's reply payload.
+    async fn scripture_recall(
+        &self,
+        command: selahcue_lan::protocol::Command,
+    ) -> Result<ScriptureRecallLists, String> {
+        let lists = match self {
+            Backend::Remote(m) => m
+                .lock()
+                .await
+                .scripture_recall(command)
+                .await
+                .map_err(|e| e.to_string())?,
+            Backend::Local(s) => s.scripture_recall(&command),
+        };
+        lists
+            .map(|(history, favourites)| ScriptureRecallLists {
+                history,
+                favourites,
+            })
+            .map_err(|_| {
+                "That change was not made: the favourite may be invalid, already gone, or the list is full."
+                    .to_string()
+            })
     }
     /// List the bounded autosave-slot history (86ajy0hxg / 86ak8467m frame 13). Unlike
     /// `plan_undo`/`plan_redo`, this IS wired over the wire for Remote — `RemoteOperator` sends
@@ -1026,6 +1087,23 @@ impl Backend {
                 .await
                 .map_err(|e| e.to_string()),
             Backend::Local(s) => Ok(s.discard_sermon_note_regeneration(transcript_id)),
+        }
+    }
+    /// Merge saved transcript `from_id` into `into_id` on the host (17tnw2bm3y3). `Ok(None)`
+    /// when the host refuses it (not consecutive, still recording, or no store configured).
+    async fn merge_transcripts(
+        &self,
+        into_id: i64,
+        from_id: i64,
+    ) -> Result<Option<selahcue_app::MergeSummary>, String> {
+        match self {
+            Backend::Remote(m) => m
+                .lock()
+                .await
+                .merge_transcripts(into_id, from_id)
+                .await
+                .map_err(|e| e.to_string()),
+            Backend::Local(s) => Ok(s.merge_transcripts(into_id, from_id)),
         }
     }
     /// Open a durable transcript session (86akcfftu) — the session-boundary sibling of
@@ -1864,6 +1942,10 @@ async fn go_live(state: State<'_, AppState>) -> Result<OperatorView, String> {
 #[tauri::command]
 async fn clear(state: State<'_, AppState>) -> Result<OperatorView, String> {
     state.backend.clear().await
+}
+#[tauri::command]
+async fn clear_layer(layer: String, state: State<'_, AppState>) -> Result<OperatorView, String> {
+    state.backend.clear_layer(layer).await
 }
 #[tauri::command]
 async fn set_theme(name: String, state: State<'_, AppState>) -> Result<OperatorView, String> {
@@ -2782,6 +2864,19 @@ struct TranscriptDetailView {
     ai_label: Option<&'static str>,
     disclosure: Option<String>,
     notes_provider: Option<String>,
+    /// Where listening was off inside a merged transcript (17tnw2bm3y3; FR-170), in order.
+    gaps: Vec<TranscriptGapView>,
+    /// The saved draft was generated before a merge added more transcript, so it covers only
+    /// part of it (17tnw2bm3y3). `false` with no draft.
+    notes_partial: bool,
+}
+
+/// One gap marker (17tnw2bm3y3): drawn before segment `before_segment_id` (`None` when the
+/// merged-in transcript had no segments). Ids and a duration only — no text.
+#[derive(serde::Serialize)]
+struct TranscriptGapView {
+    before_segment_id: Option<u64>,
+    gap_ms: i64,
 }
 
 /// Pure mapping from a loaded `TranscriptDetail` (+ the two independently-fetched notes signals)
@@ -2810,6 +2905,21 @@ fn build_transcript_detail_view(
             }
             None => (None, None, None, None, None, None),
         };
+    // A draft is partial when some merge happened after it was generated. `created_at` is the
+    // generation time: a regeneration resets it, an operator edit does not.
+    let notes_partial = draft_view.is_some_and(|view| {
+        t.gaps
+            .iter()
+            .any(|gap| gap.merged_at_ms > view.created_at_ms)
+    });
+    let gaps = t
+        .gaps
+        .iter()
+        .map(|gap| TranscriptGapView {
+            before_segment_id: gap.before_segment_id,
+            gap_ms: gap.gap_ms,
+        })
+        .collect();
     TranscriptDetailView {
         id: t.id,
         label: t.label,
@@ -2834,6 +2944,8 @@ fn build_transcript_detail_view(
         ai_label,
         disclosure,
         notes_provider,
+        gaps,
+        notes_partial,
     }
 }
 
@@ -2955,6 +3067,39 @@ async fn transcript_get(
     ))
 }
 
+/// Merge saved transcript `from_id` into the one before it, `into_id` (17tnw2bm3y3): the repair
+/// for one sermon saved as two transcripts because listening stopped and restarted. The write
+/// happens on the host (`MergeTranscripts`), never through this process's read-only
+/// `transcript_db`. `{ok: true, transcript_id, gap_ms, moved_segments, discarded_note}` on
+/// success; `{ok: false, error: "refused" | "storage_error", message}` otherwise, with fixed
+/// messages only, because `message` is shown on the operator's screen (FR-082).
+#[tauri::command]
+async fn transcript_merge(
+    into_id: i64,
+    from_id: i64,
+    state: State<'_, AppState>,
+) -> Result<serde_json::Value, String> {
+    match state.backend.merge_transcripts(into_id, from_id).await {
+        Ok(Some(summary)) => Ok(serde_json::json!({
+            "ok": true,
+            "transcript_id": into_id,
+            "gap_ms": summary.gap_ms,
+            "moved_segments": summary.moved_segments,
+            "discarded_note": summary.discarded_note,
+        })),
+        Ok(None) => Ok(serde_json::json!({
+            "ok": false, "error": "refused",
+            "message": "The host could not merge these transcripts. Reload the list and try \
+                again.",
+        })),
+        Err(_) => Ok(serde_json::json!({
+            "ok": false, "error": "storage_error",
+            "message": "The host reported a connection or protocol problem while merging. \
+                Check the connection and try again.",
+        })),
+    }
+}
+
 #[cfg(test)]
 mod transcript_view_tests {
     use super::*;
@@ -3036,6 +3181,8 @@ mod transcript_view_tests {
             "ai_label",
             "disclosure",
             "notes_provider",
+            "gaps",
+            "notes_partial",
         ];
         expected.sort_unstable();
         assert_eq!(got, expected, "the detail view contract changed; transcripts.js must change in the SAME merge request");
@@ -3222,6 +3369,71 @@ mod transcript_view_tests {
         assert!(view.ai_label.is_none());
         assert!(view.disclosure.is_none());
         assert!(view.notes_provider.is_none());
+    }
+
+    // --- 17tnw2bm3y3: a merged transcript's gap markers and partial-notes flag ---
+
+    /// `fixture_db`'s transcript (A: started 1_000, ended 9_000) with a second one (B: started
+    /// 20_000) merged into it at `merged_at_ms`. Returns the loaded merged transcript and B's
+    /// first segment id.
+    fn merged_fixture(merged_at_ms: i64) -> (transcript_repo::TranscriptDetail, u64) {
+        let db = fixture_db();
+        let a = transcript_repo::list(&db).expect("list")[0].id;
+        let b = transcript_repo::create(
+            &db,
+            &transcript_repo::NewTranscript {
+                label: "Sunday Service — Aug 4 (continued)".to_string(),
+                provider: "manual".to_string(),
+                plan_id: None,
+                started_at_ms: 20_000,
+            },
+        )
+        .expect("create b");
+        let b_first =
+            transcript_repo::append_segment(&db, b, 0, 2_000, "And so, church.").expect("append b");
+        transcript_repo::end(&db, b, 30_000).expect("end b");
+        transcript_repo::merge(&db, a, b, merged_at_ms).expect("merge");
+        (transcript_repo::load(&db, a).expect("load"), b_first as u64)
+    }
+
+    #[test]
+    fn a_merged_transcript_view_carries_its_gap_marker() {
+        let (t, b_first) = merged_fixture(50_000);
+        let view = build_transcript_detail_view(t, false, None);
+        let v = serde_json::to_value(&view).expect("view serialises");
+        assert_eq!(
+            v["gaps"],
+            serde_json::json!([{"before_segment_id": b_first, "gap_ms": 11_000}]),
+            "listening was off from A's end (9_000) to B's start (20_000)"
+        );
+    }
+
+    #[test]
+    fn notes_generated_before_the_merge_are_flagged_partial() {
+        // The fixture draft was generated at created_at_ms = 1_000, before the merge at 50_000.
+        let (t, _) = merged_fixture(50_000);
+        let draft = fixture_draft_view();
+        let view = build_transcript_detail_view(t, true, Some(&draft));
+        assert!(view.notes_partial);
+    }
+
+    #[test]
+    fn notes_regenerated_after_the_merge_are_not_partial() {
+        let (t, _) = merged_fixture(500);
+        let draft = fixture_draft_view(); // created_at_ms 1_000, after the merge at 500
+        let view = build_transcript_detail_view(t, true, Some(&draft));
+        assert!(!view.notes_partial);
+    }
+
+    #[test]
+    fn a_never_merged_transcript_has_no_gaps_and_no_partial_notes() {
+        let db = fixture_db();
+        let rows = transcript_repo::list(&db).expect("list");
+        let t = transcript_repo::load(&db, rows[0].id).expect("load");
+        let draft = fixture_draft_view();
+        let view = build_transcript_detail_view(t, true, Some(&draft));
+        assert!(view.gaps.is_empty());
+        assert!(!view.notes_partial);
     }
 }
 
@@ -5079,6 +5291,19 @@ async fn pause_timer(state: State<'_, AppState>) -> Result<OperatorView, String>
 async fn resume_timer(state: State<'_, AppState>) -> Result<OperatorView, String> {
     state.backend.resume_timer().await
 }
+/// The timer-collection commands (W3: create / remove / select / rename / configure). One
+/// command for the five, taking the wire `Command` itself; anything that is not one of the
+/// five is refused here before it reaches a backend (`selahcue_app::is_timer_collection_command`).
+#[tauri::command]
+async fn timer_command(
+    command: selahcue_lan::protocol::Command,
+    state: State<'_, AppState>,
+) -> Result<OperatorView, String> {
+    if !selahcue_app::is_timer_collection_command(&command) {
+        return Err("not a timer command".to_string());
+    }
+    state.backend.timer_command(command).await
+}
 #[tauri::command]
 async fn add_item(
     kind: String,
@@ -5160,6 +5385,66 @@ async fn rename_item(
     state: State<'_, AppState>,
 ) -> Result<OperatorView, String> {
     state.backend.rename_item(item_id, title).await
+}
+/// Scripture history (newest first) and favourites (operator order) for the console's
+/// SCRIPTURES panel (FR-031; 86ak0qn2u). Each entry carries `unavailable` (a reason) when it
+/// cannot be staged; the panel must not offer to stage such an entry.
+#[derive(serde::Serialize)]
+struct ScriptureRecallLists {
+    history: Vec<selahcue_lan::protocol::ScriptureRecallView>,
+    favourites: Vec<selahcue_lan::protocol::ScriptureRecallView>,
+}
+
+#[tauri::command]
+async fn list_scripture_recall(state: State<'_, AppState>) -> Result<ScriptureRecallLists, String> {
+    state
+        .backend
+        .scripture_recall(selahcue_lan::protocol::Command::ListScriptureRecall)
+        .await
+}
+#[tauri::command]
+async fn add_scripture_favourite(
+    reference: String,
+    translation: String,
+    state: State<'_, AppState>,
+) -> Result<ScriptureRecallLists, String> {
+    state
+        .backend
+        .scripture_recall(selahcue_lan::protocol::Command::AddScriptureFavourite {
+            reference,
+            translation,
+        })
+        .await
+}
+#[tauri::command]
+async fn remove_scripture_favourite(
+    id: i64,
+    state: State<'_, AppState>,
+) -> Result<ScriptureRecallLists, String> {
+    state
+        .backend
+        .scripture_recall(selahcue_lan::protocol::Command::RemoveScriptureFavourite { id })
+        .await
+}
+#[tauri::command]
+async fn move_scripture_favourite(
+    id: i64,
+    to_index: u32,
+    state: State<'_, AppState>,
+) -> Result<ScriptureRecallLists, String> {
+    state
+        .backend
+        .scripture_recall(selahcue_lan::protocol::Command::MoveScriptureFavourite { id, to_index })
+        .await
+}
+#[tauri::command]
+async fn clear_scripture_history(
+    state: State<'_, AppState>,
+) -> Result<ScriptureRecallLists, String> {
+    state
+        .backend
+        .scripture_recall(selahcue_lan::protocol::Command::ClearScriptureHistory)
+        .await
 }
 #[tauri::command]
 async fn stage_scripture(
@@ -9863,6 +10148,72 @@ mod regenerate_with_retention_tests {
         (app, id)
     }
 
+    // --- 17tnw2bm3y3: the `transcript_merge` command ---
+
+    struct FakeEditor(Option<selahcue_app::MergeSummary>);
+    impl selahcue_app::TranscriptEditor for FakeEditor {
+        fn merge(
+            &mut self,
+            _into_id: i64,
+            _from_id: i64,
+        ) -> Result<selahcue_app::MergeSummary, String> {
+            self.0
+                .ok_or_else(|| "secret words from the sermon".to_string())
+        }
+    }
+
+    fn state_with_editor(editor: FakeEditor) -> tauri::App<tauri::test::MockRuntime> {
+        let mut c = LiveController::new(ServicePlan::new("Test Service"), 320, 180, Theme::dark());
+        c.set_transcript_editor(Box::new(editor));
+        let app = tauri::test::mock_app();
+        app.handle().manage(AppState {
+            backend: Backend::Local(OperatorShell::new(Arc::new(Mutex::new(c)))),
+            deck: Mutex::new(crate::DeckWorkspace::demo()),
+            library: Mutex::new(crate::DeckLibrary::load(None)),
+            providers: Mutex::new(selahcue_core::providers::ProvidersConfig::default()),
+            providers_db: None,
+            transcript_db: None,
+            secrets: make_secret_store(),
+            link_status: Mutex::new(selahcue_lan::LinkStatus::local()),
+            link_next_attempt: Mutex::new(None),
+            media_store: None,
+        });
+        app
+    }
+
+    #[tokio::test]
+    async fn transcript_merge_reports_what_the_host_merged() {
+        let app = state_with_editor(FakeEditor(Some(selahcue_app::MergeSummary {
+            gap_ms: 30_000,
+            moved_segments: 4,
+            discarded_note: true,
+        })));
+        let result = transcript_merge(7, 8, app.state::<AppState>())
+            .await
+            .expect("command returns Ok(json)");
+        assert_eq!(
+            result,
+            serde_json::json!({
+                "ok": true,
+                "transcript_id": 7,
+                "gap_ms": 30_000,
+                "moved_segments": 4,
+                "discarded_note": true,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn transcript_merge_refusal_is_a_fixed_message() {
+        let app = state_with_editor(FakeEditor(None));
+        let result = transcript_merge(7, 8, app.state::<AppState>())
+            .await
+            .expect("command returns Ok(json) even on refusal");
+        assert_eq!(result["ok"], serde_json::json!(false));
+        assert_eq!(result["error"], serde_json::json!("refused"));
+        assert!(!result.to_string().contains("secret"));
+    }
+
     fn sample_draft(
         title: &str,
         ai_generated: bool,
@@ -12720,9 +13071,13 @@ fn main() {
     // FIRST, before any thread exists: export the developer AI provider keys from the repo-root
     // `.env`. A no-op — and no file read at all — in a build without the `dev-keys` feature.
     dev_env::load();
+    // Crash reporting (17tnw2bme8h): a panic writes one scrubbed report to the local spool; nothing
+    // is sent from the hook. `upload_on_startup` (below, in setup) decides whether to send.
+    crash_reporting::install_hook();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            crash_reporting::upload_on_startup();
             #[cfg(feature = "native-account")]
             account::commands::initialize(app.handle(), app.path().app_data_dir().ok());
             // Packaged install: bring up the bundled output window (a sibling binary) BEFORE we
@@ -12797,6 +13152,8 @@ fn main() {
             } else {
                 selahcue_lan::LinkStatus::local()
             };
+            // FR-155: no network I/O here; checks run only when the operator asks.
+            app.manage(updater::commands::build(app));
             app.manage(AppState {
                 backend,
                 deck: Mutex::new(ws),
@@ -12820,6 +13177,10 @@ fn main() {
             let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
+            updater::commands::update_status,
+            updater::commands::update_check,
+            updater::commands::update_download,
+            updater::commands::update_install,
             #[cfg(feature = "native-account")]
             account::commands::account_view,
             #[cfg(feature = "native-account")]
@@ -12854,6 +13215,7 @@ fn main() {
             previous,
             go_live,
             clear,
+            clear_layer,
             blackout,
             select,
             select_slide,
@@ -12862,17 +13224,26 @@ fn main() {
             adjust_timer,
             pause_timer,
             resume_timer,
+            timer_command,
             add_item,
             publish_plan,
             new_plan,
             template_plan,
             duplicate_plan,
             import_plan,
+            plan_bundle_io::export_plan_bundle,
+            plan_bundle_io::preview_plan_bundle,
+            plan_bundle_io::confirm_plan_bundle,
             remove_item,
             move_item,
             plan_undo,
             plan_redo,
             list_autosave_slots,
+            list_scripture_recall,
+            add_scripture_favourite,
+            remove_scripture_favourite,
+            move_scripture_favourite,
+            clear_scripture_history,
             restore_autosave,
             rename_item,
             stage_scripture,
@@ -12911,6 +13282,9 @@ fn main() {
             set_output_safe_area,
             set_screen_layer_visible,
             set_ndi_output,
+            ndi_runtime::ndi_runtime_status,
+            ndi_runtime::install_ndi_runtime,
+            ndi_runtime::open_ndi_download_page,
             set_stage_template,
             set_stage_message,
             preview_theme,
@@ -12974,9 +13348,12 @@ fn main() {
             discard_sermon_note_regeneration,
             transcript_list,
             transcript_get,
+            transcript_merge,
             transcript_generate_notes,
             note_generation_limits,
-            security_status
+            security_status,
+            crash_reporting::crash_reports_status,
+            crash_reporting::set_crash_reports_enabled
         ])
         .run(tauri::generate_context!())
         .expect("run SelahCue operator shell");

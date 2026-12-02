@@ -126,6 +126,46 @@
           }
         }
       }
+    },
+    {
+      "name": "cloud_ai_switched_off",
+      "valid": true,
+      "expected": "quota",
+      "request": null,
+      "response": {
+        "status": 200,
+        "headers": {
+          "Cache-Control": "no-store"
+        },
+        "body": {
+          "stt": {
+            "meter": "stt",
+            "limit": 1200,
+            "settled": 301,
+            "held": 600,
+            "carried_debt": 42,
+            "remaining": 0,
+            "as_of": "2026-11-15T12:00:00.000000Z",
+            "resets_at": "2026-11-16T00:00:00.000000Z",
+            "status": "cloud_ai_disabled"
+          },
+          "notes": {
+            "meter": "notes",
+            "limit": 1,
+            "settled": 1,
+            "held": 0,
+            "carried_debt": 0,
+            "remaining": 0,
+            "as_of": "2026-11-15T12:00:00.000000Z",
+            "resets_at": "2026-11-16T00:00:00.000000Z",
+            "status": "cloud_ai_disabled"
+          },
+          "policies": {
+            "stt": null,
+            "notes": null
+          }
+        }
+      }
     }
   ]
 }

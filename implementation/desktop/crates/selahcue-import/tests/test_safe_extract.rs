@@ -263,3 +263,90 @@ fn cancellation_aborts_extraction_and_nothing_partially_lands() {
     let result = safe_extract_zip(&mut src, &cancel);
     assert!(matches!(result, Err(ImportError::Cancelled)));
 }
+
+// --- the shared hostile-name corpus (also run against the plan bundle, FR-139) --------------
+
+#[test]
+fn every_name_in_the_shared_hostile_corpus_is_refused_and_never_lands() {
+    for name in support::HOSTILE_ENTRY_NAMES {
+        let result = extract(zip(&[
+            Entry::stored(name, b"payload"),
+            Entry::stored("safe.txt", b"kept"),
+        ]))
+        .unwrap();
+        // Positive control: the benign sibling still lands, so "refused" is the name rule at
+        // work and not an archive that failed to read at all.
+        assert_eq!(result.files.len(), 1, "{name:?}: only the safe entry lands");
+        assert_eq!(result.files[0].relative_path, "safe.txt");
+        assert_eq!(
+            reasons(&result),
+            vec![(*name, RefusalReason::UnsafeName)],
+            "{name:?} must be refused as an unsafe name"
+        );
+    }
+}
+
+// --- caller-tightened budgets (`safe_extract_zip_within`, used by the plan bundle) ----------
+
+use selahcue_import::{safe_extract_zip_within, ExtractLimits};
+
+fn extract_within(
+    bytes: Vec<u8>,
+    limits: ExtractLimits,
+) -> Result<selahcue_import::SafeExtractResult, ImportError> {
+    let mut src = MemorySource::new(bytes);
+    safe_extract_zip_within(&mut src, limits, &never())
+}
+
+#[test]
+fn a_tightened_entry_cap_refuses_an_entry_one_byte_over_it_and_admits_one_at_it() {
+    let cap = 4096;
+    let at = vec![b'a'; cap];
+    let over = vec![b'b'; cap + 1];
+    let limits = ExtractLimits {
+        max_entry_bytes: cap,
+        max_total_bytes: usize::MAX,
+    };
+    let result = extract_within(
+        zip(&[
+            Entry::deflated("at.txt", &at),
+            Entry::deflated("over.txt", &over),
+        ]),
+        limits,
+    )
+    .unwrap();
+    assert_eq!(result.files.len(), 1, "the entry AT the cap is admitted");
+    assert_eq!(result.files[0].relative_path, "at.txt");
+    assert_eq!(
+        reasons(&result),
+        vec![("over.txt", RefusalReason::EntryTooLarge)]
+    );
+}
+
+#[test]
+fn a_tightened_total_cap_bounds_what_the_whole_pass_holds_however_many_entries_there_are() {
+    // Twenty entries of 1 KiB under a 4 KiB total: only four may ever be held.
+    let entries: Vec<Entry> = (0..20)
+        .map(|i| Entry::stored(&format!("e{i}.txt"), &[b'x'; 1024]))
+        .collect();
+    let limits = ExtractLimits {
+        max_entry_bytes: usize::MAX,
+        max_total_bytes: 4 * 1024,
+    };
+    let result = extract_within(zip(&entries), limits).unwrap();
+    let held: usize = result.files.iter().map(|f| f.bytes.len()).sum();
+    assert_eq!(
+        result.files.len(),
+        4,
+        "exactly the budget's worth of entries is held"
+    );
+    assert!(held <= 4 * 1024);
+    assert_eq!(result.refused.len(), 16);
+    assert!(result
+        .refused
+        .iter()
+        .all(|r| r.reason == RefusalReason::EntryTooLarge));
+    // Positive control: the default budget holds every one of them.
+    let all = extract_within(zip(&entries), ExtractLimits::DEFAULT).unwrap();
+    assert_eq!(all.files.len(), 20);
+}

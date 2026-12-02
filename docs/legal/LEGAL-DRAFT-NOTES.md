@@ -2,7 +2,8 @@
 
 > **DRAFT — NOT LEGAL ADVICE — REQUIRES REVIEW BY A QUALIFIED LAWYER BEFORE PUBLICATION**
 >
-> Internal working notes. Version 0.4 (draft, 2026-11-15). Review status: **Draft — facts to confirm.**
+> Internal working notes. Version 0.5 (draft, 2026-11-30). Review status: **Draft — pending owner
+> sign-off; facts to confirm.** Section 5.1 lists every fact only the owner can supply.
 >
 > **Publication gate.** The policy drafts describe the intended Free desktop release. Clear every
 > applicable Gate in §4, fill every factual placeholder and obtain qualified counsel's sign-off
@@ -14,12 +15,12 @@
 |---|---|
 | Brand | SelahCue |
 | Contracting legal entity | First Pavilion Technologies, trading as SelahCue. The repository owner confirmed ownership on 2026-10-02. Owner commit `e7566a96f` supplied 4, Law Castle, Taiwo Street, Omida, Abeokuta, Ogun State, Nigeria, registration number 1557879, `support@selahcueapp.com` for support, privacy and legal notices, and `selahcueapp.com`. No entity suffix was supplied. These are owner-supplied draft particulars. |
-| Documents | `docs/legal/PRIVACY-POLICY-PLATFORM-DRAFT.md`, `docs/legal/TERMS-OF-SERVICE-PLATFORM-DRAFT.md` and these notes (v0.4). Both policies retain the owner-supplied effective-date entry of October 31, 2026. |
+| Documents | `docs/legal/PRIVACY-POLICY-PLATFORM-DRAFT.md`, `docs/legal/TERMS-OF-SERVICE-PLATFORM-DRAFT.md` and these notes (v0.5). v0.5 replaced the earlier October 31, 2026 effective-date entry with `{{EFFECTIVE_DATE}}`: the beta revision is a material change and has never been published, so the owner sets the date at sign-off. |
 | Requested by | Repository owner via the coordinating agent, Free public website Task 4. Prior delivery reference: ClickUp `17tnw2b0q93`, PR #133. |
 | Audience | Churches and other organisations worldwide; the staff and volunteers who create accounts; website visitors |
 | Legal posture | **Generic** (owner decision 2026-10-01): no regulator-specific citations, registrations or filings claimed; see §7 |
 | Jurisdictions analysed | Nigeria (NDPA 2023, GAID 2025); EU GDPR; UK GDPR/DPA 2018/PECR as amended by DUAA 2025; US (CCPA, COPPA). Kept in §10 for counsel. |
-| Existing documents kept unchanged | `docs/legal/PRIVACY.md` and `docs/legal/TERMS.md` (SelahCue Controller mobile app) |
+| Controller mobile documents | `docs/legal/PRIVACY.md` and `docs/legal/TERMS.md` (SelahCue Controller mobile app). v1.1 (2026-11-30) fills the publisher, address, contact and governing law from the owner-supplied particulars above; the effective date, hosted policy URL and counsel markers remain (§5.1). |
 
 ## 2. Revision history
 
@@ -78,6 +79,39 @@
   particulars and require operational evidence for the manual Free deployment. Paid features
   remain deferred.
 
+- **v0.5 (2026-11-30).** Public beta revision (Public Beta W7, ClickUp 17tnw2bme8j; design section W7
+  of `docs/superpowers/specs/2026-11-19-public-beta-design.md`, draft PR #436). Every beta fact below
+  was read from the repository, not from ClickUp:
+  - **Beta end date: 5 May 2027.** Production sets `SELAHCUE_BETA_ENDS_AT=2027-05-06T00:00:00+00:00`,
+    an exclusive end (`DEPLOYMENT.md`, `deployments.md`), so the last beta day is 5 May 2027 UTC.
+    DEC-020 records the owner moving the end from 31 Mar 2027 to 5 May 2027. The W7 parent ticket
+    17tnw2bhkd8 still says "31 Mar 2027"; it is stale (§4 L-58).
+  - **Beta allowances** from seed migration `apps/catalogue/migrations/0011_beta_plan_reference_data.py`:
+    10 devices, unlimited screen and NDI outputs, no watermark, 180 cloud transcription minutes and
+    5 sermon notes a week. The website's `betaOffer.ts` shows the same (3 hours, 5 notes, 10 devices).
+  - **Free** from migrations 0002 and 0007: 1 device, 2 screen outputs, 0 NDI outputs, watermark on,
+    20 minutes and 1 note a week. The Terms state the device and weekly allowances; the output
+    limits are not stated because the desktop does not enforce output grants yet (DEC-020).
+  - **After the beta** (DEC-020, `apps/devices/services.py` `_remint_is_within_plan_allowance`,
+    `apps/devices/limits.py`): only the oldest-activated active devices, as many as the limit allows,
+    keep service; the others are refused at their next refresh, manifest or cloud call and on re-mint,
+    and none is deactivated. Terms 8.6 says this in plain words; the desktop message is
+    `policy_denied_activated` in `selahcue-operator/dist/account.js`.
+  - **Cloud AI may launch switched off** (design §Launch; `SELAHCUE_CLOUD_STT_ENABLED` and
+    `SELAHCUE_CLOUD_NOTES_ENABLED` in `settings.py`; the publisher's `cloud_ai: server_disabled`
+    declaration in `DEPLOYMENT.md`). Terms 8.5 and 12.1 and Privacy 3.8 hold whether it is on or off.
+  - **Unsigned installers** (DEC-022, 2026-11-30): Terms 5.5 discloses SmartScreen and Gatekeeper
+    warnings and points to the SHA-256 published on the download page.
+  - **Sentry disclosure** (Privacy summary, 3.5, 3.7, 3.12, 6.1, 7.1, 8; Terms 13.1). Server
+    error reporting is gated only by the DSN. Desktop crash reporting is opt-in and off by default
+    (Settings → Security → **Send crash reports**), per ADR-0011, as implemented in PR #480. The
+    "what a report contains" lists follow §6e "What crash reports contain" in `docs/ops/DEPLOYMENT.md`
+    on `claude/sentry-reporting` (§4 L-59). Scrubbing is worded as what we configure, not as an
+    absolute guarantee.
+  - **Beta Terms** added: 8.3–8.8 and 16.6 (no warranty during the beta), with the summary; 7.2 notes
+    the Beta plan has no watermark. New proposals are in §6.
+  - Controller mobile documents (`PRIVACY.md`, `TERMS.md`) filled from the owner particulars (§1).
+
 ## 3. How to read the drafts
 
 - **`{{PLACEHOLDER}}`** — a fact or decision nobody has supplied. Never publish with one left in.
@@ -134,7 +168,7 @@ Desktop, backend and website integration evidence must match the actual packages
 | L-29b | Gate | Privacy 11.3 | Verify access and data-copy request handling by email. | Prior export proposal 17tnw2b0wqm and its expiring-link and timing commitments lack operational evidence. | Operations verifies identity checks, export process, secure delivery and timing. |
 | L-30 | Gate | Privacy 11.4–11.5 | Verify the general rights-request process and support for church requests about cloud data. | Contact address is supplied. Staffing, timelines and cloud/provider coordination remain unverified. | Operations and counsel confirm the process and timing before completing the placeholder. |
 | L-31 | Gate | Privacy 3.6 | Support copy matches how messages are actually received. | ContactView has a disabled, validation-only form and a support mailto. It shows no send, receipt or reply claim. | Operations verifies the email route and monitoring. Reassess if a form goes live. |
-| L-32 | Gate | Privacy 3.7 | The launch desktop build has no advertising, analytics, telemetry or crash reporting; its only internet connections are those listed. If it checks for updates automatically, that is added to 3.7 | Built for the current Windows build (verified from direct dependencies); launch build to be re-checked | Engineering re-check at release |
+| L-32 | Gate | Privacy 3.7 | The launch desktop build has no advertising, analytics or usage tracking; its only internet connections are those listed, now including crash reports (L-59). If it checks for updates automatically, that is added to 3.7 | v0.5 changed this row: the beta adds Sentry crash reporting. No Sentry SDK is in `main` at 2026-11-30 (`settings.py` reads `SENTRY_DSN` but nothing consumes it) | Engineering re-check of the exact beta build at release |
 | L-33 | Gate | Privacy 3.7; Terms 13.1 | The speech model still downloads from `huggingface.co` | Built | Re-check at release |
 | L-34 | Gate | Privacy 3.7 and 3.9, Terms 9.3 | Verify the accepted desktop build’s bundled text list and any separate remote Bible fetch in that build. | Downloadable Bible content is separate from public SFO3 installers. No Bible hosting or remote availability claim is made. | Engineering verifies actual packaged texts and applicable fetch path; confirm hosting and disclose it if a remote fetch ships. |
 | L-35 | Out of scope | Prior Privacy 3.9 and 6.1, Terms 9.3 and 13.1 | Licensed translations, publisher contracts, entitlement and usage reporting. | Earlier design at 86ajpqfyj. Current drafts cover bundled texts. | Verify distribution rights and reporting if licensed translations are added. |
@@ -159,10 +193,15 @@ Desktop, backend and website integration evidence must match the actual packages
 | L-54 | Gate | Terms 22 | Confirm the governing law and forum before publication | Nigerian law and the courts of Abeokuta, Ogun State, Nigeria are drafted. Owner and counsel review is pending. | Owner + counsel |
 | L-55 | Out of scope | Privacy 1.3 and 3.11, Terms 1.2 | Controller app release and store policy operation. | Separate Controller documents remain in source. These drafts make no Controller distribution claim. | Reconcile with the separate mobile release. |
 | L-56 | Gate | Website pages | Confirm home, pricing/FAQ copy, download, contact, signup and linked legal routes match the Free public release. | Website source exposes separate signup-linked /privacy and /terms. Public manifest remains unpublished. | Verify actual accepted build and manual deployment, including no paid or unverified shipping claims. |
-| L-57 | Out of scope | Prior Terms 8.3 and 8.9 | Paid service invoices and tax collection and remittance. | Historical paid-service readiness gate. No payments are collected in this release. | Owner and accountant verify requirements before paid service. |
+| L-57 | Out of scope | Prior Terms 8.3 and 8.9 (v0.4 numbering; v0.5 reuses 8.3–8.8 for the beta) | Paid service invoices and tax collection and remittance. | Historical paid-service readiness gate. No payments are collected in this release. | Owner and accountant verify requirements before paid service. |
+| L-58 | Gate | Terms summary, 8.3–8.8, 16.6; Privacy 3.3 | The beta terms match the deployed beta: production `SELAHCUE_BETA_PLAN_CODE=BETA` and `SELAHCUE_BETA_ENDS_AT=2027-05-06T00:00:00+00:00`, migration 0011's BETA values, the oldest-device rule after the end, and the marketing `betaOffer` copy | Source matches (DEC-020, migration 0011, `limits.py`, `services.py`, `betaOffer.ts`). Production env not observed. **Conflict:** ticket 17tnw2bhkd8 says 31 Mar 2027; DEC-020 and the design say 5 May 2027. **Watermark:** the desktop draws no watermark today (DEC-020), so Terms 8.4's "no watermark" is true now, but Terms 7.2's Free watermark becomes accurate only once the desktop enforces it (L-19); the support quick start makes no Free-watermark claim | Operations confirms the production env at release; owner corrects 17tnw2bhkd8. DEC-020's release obligation: the Terms are published before the beta env is set. Before publication, either the watermark is enforced or Terms 7.2 is qualified |
+| L-59 | Gate | Privacy summary, 3.5, 3.7, 3.12, 6.1, 7.1, 8; Terms 13.1 | The Sentry disclosure matches the shipped integration: server error reporting gated by the DSN; desktop crash reporting opt-in and off by default (Settings → Security → Send crash reports); the report contents and removals listed in Privacy 3.12; the Sentry region and retention | **Resolved in source:** desktop reporting is opt-in per ADR-0011 (PR #480, head b78273f0, Settings → Security → Send crash reports, off by default); the text follows §6e "What crash reports contain" in `docs/ops/DEPLOYMENT.md` on `claude/sentry-reporting`. Still to check at release: the merged code matches §6e. The design (W5) also lists mobile, which the Controller policy does not cover | Owner turns on *Prevent Storing of IP Addresses*, *Data Scrubber* and *Use Default Scrubbers* in both Sentry projects (Privacy 3.12 says the connecting address is not stored), picks the data region and fills `{{SENTRY_HOSTING_REGION}}` and `{{CRASH_REPORT_RETENTION}}`; engineering re-checks 3.12 against the merged `error_reporting.py` and `selahcue-crash`; if mobile ships Sentry, update `PRIVACY.md` and the store forms first |
+| L-60 | Gate | Terms 8.5, 12.1; Privacy 3.8 | The cloud wording holds with cloud AI on or off. If it is off at launch, nothing in the app or site promises it | Server switches exist (`SELAHCUE_CLOUD_STT_ENABLED`, `SELAHCUE_CLOUD_NOTES_ENABLED`); the publisher accepts `cloud_ai: server_disabled`. Whether the desktop sends notes text to SelahCue before learning a feature is off was not verified, so Privacy 3.8 only promises nothing goes to Deepgram and nothing is processed with OpenAI | Engineering confirms the switched-off behaviour on the beta build |
+| L-61 | Gate | Terms 5.5; support article `getting-started/install-selahcue`; download page | Unsigned installers (DEC-022) are disclosed consistently, and the published manifest carries each installer's SHA-256 | Download page shows SHA-256 and signature states; the Windows SmartScreen note and support steps were added with v0.5 | Release owner checks the live download page against the published manifest |
+| L-62 | Gate | Privacy and Terms headers | The effective date is set at publication | `{{EFFECTIVE_DATE}}` (owner) | Owner at sign-off |
 
-All 58 gate IDs are retained, including prior rows now out of scope. Keep actual package/deployment
-proof and counsel sign-off with this matrix as evidence arrives.
+All 63 gate IDs (L-1 to L-62, with L-29 split) are retained, including prior rows now out of scope.
+Keep actual package/deployment proof and counsel sign-off with this matrix as evidence arrives.
 
 ## 5. Placeholder register
 
@@ -184,9 +223,33 @@ visible in the Privacy draft. The Terms draft retains its warning and the applic
 | `{{SECURITY_AND_USAGE_RETENTION}}` | Verify retention of audit, licence, device and content-free usage records | L-27, L-28 |
 | `{{SUPPORT_RETENTION}}` | Verify support-message handling and retention | L-28 |
 | `{{RIGHTS_REQUEST_PROCESS_AND_TIMING}}` | Verify request response, identity, deletion, copy and escalation procedures and timing | L-29a, L-29b, L-30 |
+| `{{SENTRY_HOSTING_REGION}}` | New in v0.5. Where Sentry stores the reports (the Sentry organisation's data region) | L-59 |
+| `{{CRASH_REPORT_RETENTION}}` | New in v0.5. How long Sentry keeps the reports (plan and project settings) | L-59 |
+| `{{EFFECTIVE_DATE}}` | New in v0.5, in both policies. Date the signed-off version takes effect | L-62 |
 
-The entity particulars, contact address and effective-date entry remain as supplied in §1.
+The entity particulars and contact address remain as supplied in §1.
 The existing NDI attribution remains in Terms 13.1. See L-51 for package notice evidence.
+
+Tokens that appear elsewhere in these notes (§2, §8, §10, §12, §13, §14) quote earlier drafts and
+audit entries. They are history, not open fields, and are not counted here.
+
+### 5.1 Owner-only facts still open (v0.5)
+
+Nothing below was invented. Each stays a visible placeholder until the owner (or counsel, where
+marked) supplies it.
+
+| Document | Token or marker | What only the owner or counsel can supply |
+|---|---|---|
+| Platform Privacy, Terms | `{{EFFECTIVE_DATE}}` | Effective date of the signed-off version |
+| Platform Privacy | `{{SENTRY_HOSTING_REGION}}`, `{{CRASH_REPORT_RETENTION}}` | Sentry data region and retention |
+| Platform Privacy | `{{TRANSACTIONAL_EMAIL_PROVIDER}}`, `{{SERVICE_HOSTING_LOCATIONS}}`, `{{TRANSFER_SAFEGUARDS_SUMMARY}}`, `{{CLOUD_PROVIDER_RETENTION_AND_USE}}` | Actual providers, locations, safeguards and provider retention (operations, counsel) |
+| Platform Privacy | `{{ACCOUNT_RETENTION}}`, `{{SESSION_RECORD_RETENTION}}`, `{{CREDENTIAL_RECORD_RETENTION}}`, `{{OPERATIONAL_LOG_RETENTION}}`, `{{SECURITY_AND_USAGE_RETENTION}}`, `{{SUPPORT_RETENTION}}`, `{{RIGHTS_REQUEST_PROCESS_AND_TIMING}}` | Retention periods and the rights-request process (operations, counsel) |
+| Controller `PRIVACY.md`, `TERMS.md` | `{{DATE}}` | Effective date at store submission |
+| Controller `PRIVACY.md` | `{{PRIVACY_POLICY_URL}}` | Public URL for the Controller policy (the site serves only the platform policy at `/privacy`) |
+| Controller `PRIVACY.md`, `TERMS.md` | `{{LEGAL: …}}` and the store-form confirmation marker | Counsel: warranty, liability cap, dispute and EULA clauses; COPPA/age declaration; final store-form check |
+| All | Legal form | No entity suffix (for example Ltd) was supplied for First Pavilion Technologies |
+| All | Data protection officer | None appointed (accepted risk, §7); confirm that remains the decision |
+| All | Governing law and forum | Nigeria and the courts of Abeokuta are owner-supplied drafts; counsel review pending (L-54). The Controller Terms now state the same law, with a `{{LEGAL: …}}` marker to confirm law and forum |
 
 ## 6. Proposed risk allocations and commitments
 
@@ -204,6 +267,10 @@ decided. Each needs owner and counsel acceptance (checklist row L-50) before pub
 | Terms 22.2 | 30 days of good-faith negotiation before formal disputes | Process commitment |
 | Terms 23.2 | Administrators re-accept material changes and the service records acceptance | Requires L-8 evidence. Earlier paid refund language is deferred. |
 | Privacy 11.2 | Account closure and deletion requests by email | Verify the actual handling under L-29a. Earlier audit anonymisation was a design proposal. |
+| Terms 8.5 (v0.5) | Cloud Features may be off during the beta; allowances are maximums, not a promise | Risk allocation that keeps the Terms true if cloud AI launches switched off |
+| Terms 8.6 (v0.5) | After the beta only the first-activated Device stays connected | Decided product rule (DEC-020); publishing it makes it contractual |
+| Terms 8.7 (v0.5) | 30 days' notice before ending the beta early or reducing it | Process commitment. Nothing in the product ends a grant early today (DEC-020 follow-up), so the period is a drafting choice for the owner |
+| Terms 16.6 (v0.5) | No warranty, and 16.1's care-and-skill warranty disapplied, for the free beta | Risk allocation; consumer law may not allow it everywhere (16.5 and 18 preserved) |
 
 ## 7. Accepted risks (owner decision 2026-10-01)
 
@@ -574,6 +641,11 @@ targeting those markets; a tax adviser on VAT as seller of record.
   Fill them with the same values.
 - `PRIVACY.md` still has inline drafting markers for children and store forms (written by the mobile
   engineer); align its children's posture with `{{MINIMUM_ACCOUNT_AGE}}` and the generic posture.
+- **v0.5 update.** The Controller documents now carry the owner-supplied publisher, address,
+  `support@selahcueapp.com` and (Terms) Nigerian governing law. `PRIVACY.md` §6 now states the 18+
+  account age used by the platform drafts. Left open: `{{DATE}}`, `{{PRIVACY_POLICY_URL}}` and the
+  counsel markers (§5.1). The Controller app ships no crash reporting; `PRIVACY.md` now warns that
+  adding Sentry to it (as the beta design's W5 proposes) requires a policy and store-form change first.
 
 ## 14. Historical ClickUp audit entries
 
@@ -640,3 +712,13 @@ Draft: docs/legal/PRIVACY-POLICY-PLATFORM-DRAFT.md; docs/legal/TERMS-OF-SERVICE-
 - Pending ClickUp: daily quota exhausted. Check the designated legal-audit list for the existing SelahCue
   platform-policy matter, then log this v0.4 revision and the draft paths with status
   `awaiting facts / decisions` when audit access and authorization are available.
+
+[AUDIT] SelahCue — Platform Privacy Policy and Terms of Service, Controller documents — public beta
+revision — 2026-11-30
+
+- Version 0.5, draft — pending owner sign-off (ClickUp 17tnw2bhkde), then later counsel review.
+- Basis: DEC-020, DEC-022, migrations 0002/0007/0011, `apps/devices/limits.py` and `services.py`,
+  `DEPLOYMENT.md`, `betaOffer.ts`, and §6e of `docs/ops/DEPLOYMENT.md` on `claude/sentry-reporting`
+  with desktop opt-in per ADR-0011 (L-59).
+- Scope: drafts and generated website pages only. The pages stay in draft mode with `noindex` while
+  any placeholder or the DRAFT banner remains. Nothing published, signed, filed or sent.

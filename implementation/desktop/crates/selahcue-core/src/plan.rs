@@ -363,6 +363,16 @@ pub(crate) fn sanitize_label(s: &str) -> String {
 }
 
 impl ItemContent {
+    /// The link target's last known display name — a deck link's `label` — or `None` for a link
+    /// kind that carries none. Read-only; lets a caller describe a link (the plan-bundle import
+    /// preview, FR-139) without matching on, or ever touching, its local library number.
+    pub fn display_label(&self) -> Option<&str> {
+        match self {
+            ItemContent::Deck { label, .. } => label.as_deref(),
+            ItemContent::Scripture { .. } | ItemContent::Media { .. } => None,
+        }
+    }
+
     /// Serialize to a stable, reversible, single-line string for persistence
     /// (the data layer stores this opaque value in one column — keeping the codec
     /// pure and in the domain, with no serde in core). Fields are TAB-separated; text fields are
@@ -601,6 +611,19 @@ pub fn stanzas_to_text(stanzas: &[Stanza]) -> String {
         .collect::<Vec<_>>()
         .join("\n\n")
 }
+
+/// Upper bound, in bytes, on one item's stanza text (the [`stanzas_to_text`] form) when it
+/// arrives from an IMPORT — a plan bundle (FR-139) or the bundle-import commands that carry one
+/// to the host. One definition for the bundle parser and the host so the two cannot disagree on
+/// which bundles are importable.
+///
+/// Far above any real song (a long hymn is under 3 KiB of text), and small enough that one item
+/// always fits one control-link frame (64 KiB) even with JSON escaping, which is what lets the
+/// import be sent in bounded chunks at all. Over-long text is REFUSED, not truncated: a lyric cut
+/// mid-verse is a silent content change.
+pub const MAX_IMPORT_STANZA_BYTES: usize = 8 * 1024;
+
+const _: () = assert!(MAX_IMPORT_STANZA_BYTES >= 1024 && MAX_IMPORT_STANZA_BYTES * 6 < 64 * 1024);
 
 /// Hard cap on the number of items in a service plan (audit M1/M2 no-leak rule).
 /// Far above any real run sheet (a large conference order is well under ~100 items),

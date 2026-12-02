@@ -33,9 +33,24 @@ SOURCE_COUNT, SOURCE_BYTES = 497, 20137093  # Includes root rust-toolchain.toml:
 MAX_FILES, MAX_SOURCE_BYTES = 600, 32 * 1024**2
 POLICY_SHA = '1178af0821a4d10221e516a5f5b170c5203e7064be88ac25743804110a99014d'
 OWNER_SHA = '684937aa63ab251c37fd84d1cb863e0c0c8ff8e938df4c2cdce9871b5a0e9e97'
+# Owner decision 2026-12-01 (RUSTSEC-2026-0592): the scratch lock moved url
+# 2.5.8 -> 2.5.9 (form_urlencoded 1.2.2 -> 1.2.3 is url 2.5.9's floor) while the
+# frozen owner lock at NORMATIVE keeps the vulnerable pair. These two exact
+# substitutions are the ONLY registry tuples the scratch lock may hold that the
+# owner lock does not; each must be present on both sides.
+OWNER_LOCK_REPINS = {
+    ('url', '2.5.8', 'registry+https://github.com/rust-lang/crates.io-index',
+     'ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed'):
+    ('url', '2.5.9', 'registry+https://github.com/rust-lang/crates.io-index',
+     'f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a'),
+    ('form_urlencoded', '1.2.2', 'registry+https://github.com/rust-lang/crates.io-index',
+     'cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf'):
+    ('form_urlencoded', '1.2.3', 'registry+https://github.com/rust-lang/crates.io-index',
+     'afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e'),
+}
 INPUT_PINS = {
     'Cargo.toml': (751, '71cd48fb470a9fe9cb3fef092b46878429a7f9e4fc985651bfe5cf0f15344ef3'),
-    'Cargo.lock': (13676, 'a78dcb39e5e302086a11c214800ab6875a07d4d7413ce428e1e0d068ab3c0718'),
+    'Cargo.lock': (13676, '0f2437b6f9e52d7639c1ba10a3ed25ec7f7b7fbe5235d3af1275b609fab9046a'),
     'src/main.rs': (8490, 'fce22c69defa8cd1e98150f8791a1a6f3a9939d6f709043d2fb8eb38834b8da5'),
 }
 FEATURES = {'coverage-native-golden': [], 'selahcue-cloud': ['openai'],
@@ -338,7 +353,11 @@ class Mirror:
         owner=tomllib.loads(regular(self.root/'source/implementation/desktop/Cargo.lock').decode())['package']
         def tuples(packages):
             return {(p['name'],p['version'],p['source'],p['checksum']) for p in packages if p.get('source')}
-        require(len(tuples(lock)) == 56 and tuples(lock) <= tuples(owner), 'exact registry tuple subset of owner')
+        scratch, owner = tuples(lock), tuples(owner)
+        require(set(OWNER_LOCK_REPINS) <= owner and set(OWNER_LOCK_REPINS.values()) <= scratch
+                and not set(OWNER_LOCK_REPINS) & scratch, 'owner lock re-pin identity')
+        owner = {OWNER_LOCK_REPINS.get(row, row) for row in owner}
+        require(len(scratch) == 56 and scratch <= owner, 'exact registry tuple subset of owner')
 
     def prepare(self):
         data,_=inputs(self.repo)  # Authenticate before creating any stage.

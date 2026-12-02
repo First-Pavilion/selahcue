@@ -358,6 +358,27 @@ fn delayed_head_and_slow_body_really_close_the_client_at_one_deadline() {
     for head in [false, true] {
         let trace = Trace::new();
         let mut fixture = CloseFixture::start(head, None, trace.clone());
+        // Building a client on Linux reads and parses the whole OS trust store
+        // (rustls-platform-verifier -> rustls-native-certs, every file under
+        // /etc/ssl/certs). The first build in a freshly started test binary also
+        // pays cold-start costs (trust-store files and TLS code pages not yet
+        // resident). Hosted run 46547022129 (job 142300449933, the workspace
+        // test right after the full workspace build) recorded that first build
+        // at 484 ms against this case's 120 ms admission, so the transport
+        // correctly refused before dispatch -- the setup-expiry behaviour that
+        // `forced_setup_expiry_refuses_without_accepting_request_bytes` covers --
+        // and this in-flight case failed with no request. One throwaway build
+        // BEFORE admission absorbs those one-time costs. The measured client is
+        // still built inside the same 120 ms admission and every bound below is
+        // unchanged.
+        drop(
+            DeadlineTransport::new_for_loopback_tests(
+                lease(60_000),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap(),
+        );
+        trace.mark("warm-build-done");
         let started = Instant::now();
         trace.mark("admission-entry");
         let deadline = lease(120);

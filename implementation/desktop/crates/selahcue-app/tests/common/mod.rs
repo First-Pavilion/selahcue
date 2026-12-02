@@ -8,8 +8,8 @@
 #![allow(dead_code, clippy::unwrap_used)]
 
 use selahcue_lan::protocol::{
-    AutosaveSlotView, DenyReason, RemoteDeviceView, ScriptureHitView, SermonNoteDraftView,
-    ServerMessage, ThumbView, VerseView,
+    AutosaveSlotView, DenyReason, RemoteDeviceView, ScriptureHitView, ScriptureRecallView,
+    SermonNoteDraftView, ServerMessage, ThumbView, VerseView,
 };
 use selahcue_lan::server::Handler;
 use selahcue_lan::session::{DeviceId, SessionRegistry, SessionToken};
@@ -25,7 +25,7 @@ pub const SECRET: &str = "SECRET-LIVE-TEXT-7f3a";
 /// wildcard, so adding a variant stops this file compiling until it has an index; bump this
 /// constant with it, and [`every_reply`] then refuses to build until the sample list has an entry
 /// for the new variant too.
-pub const VARIANT_COUNT: usize = 15;
+pub const VARIANT_COUNT: usize = 18;
 
 pub fn variant_index(m: &ServerMessage) -> usize {
     match m {
@@ -44,6 +44,9 @@ pub fn variant_index(m: &ServerMessage) -> usize {
         ServerMessage::SermonNoteRegenerationState { .. } => 12,
         ServerMessage::AutosaveSlots { .. } => 13,
         ServerMessage::Error { .. } => 14,
+        ServerMessage::ScriptureRecall { .. } => 15,
+        ServerMessage::TranscriptsMerged { .. } => 16,
+        ServerMessage::PlanDocument { .. } => 17,
     }
 }
 
@@ -169,6 +172,43 @@ pub fn every_reply(marker: &str) -> Vec<ServerMessage> {
         },
         ServerMessage::Error {
             message: format!("{marker}-error"),
+        },
+        ServerMessage::TranscriptsMerged {
+            transcript_id: 7,
+            gap_ms: 30_000,
+            moved_segments: 2,
+            discarded_note: true,
+        },
+        ServerMessage::PlanDocument {
+            name: format!("{marker}-plan"),
+            revision: 3,
+            total: 1,
+            from: 0,
+            items: vec![selahcue_lan::protocol::PlanDocumentItemView {
+                kind: "song".into(),
+                title: format!("{marker}-title"),
+                planned_secs: None,
+                owner: Some(format!("{marker}-owner")),
+                theme: None,
+                lyrics: Some(format!("{marker}-lyrics")),
+                link: None,
+            }],
+        },
+        ServerMessage::ScriptureRecall {
+            history: vec![ScriptureRecallView {
+                id: 1,
+                reference: format!("{marker}-history-ref"),
+                translation: format!("{marker}-history-tr"),
+                presented_at_ms: Some(1),
+                unavailable: Some(format!("{marker}-history-why")),
+            }],
+            favourites: vec![ScriptureRecallView {
+                id: 2,
+                reference: format!("{marker}-fav-ref"),
+                translation: format!("{marker}-fav-tr"),
+                presented_at_ms: None,
+                unavailable: Some(format!("{marker}-fav-why")),
+            }],
         },
     ];
     let mut seen = [0usize; VARIANT_COUNT];

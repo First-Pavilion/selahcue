@@ -23,7 +23,9 @@ pub mod theme;
 pub mod tokens;
 pub mod trash;
 
-pub use compose::{compose_authored_slide, compose_slide, compose_slide_masked, LayerMask};
+pub use compose::{
+    compose_authored_slide, compose_slide, compose_slide_masked, LayerMask, LiveLayer,
+};
 pub use deck::{
     crossfade, media_usage, AuthoredSlide, DeckId, DeckSession, SlideDeck, SlideId, Transition,
     UsageReport, MAX_DECK_SLIDES, MAX_NOTES_LEN,
@@ -33,7 +35,8 @@ pub use present::Presenter;
 pub use qr::{compose_qr, qr_modules};
 pub use slide::{Slide, SongAttribution, MAX_SONG_ATTRIBUTION_FIELD_LEN};
 pub use stage::{
-    compose_identify, compose_stage, StageContext, StageDisplay, StageTheme, TimerView, WallClock,
+    compose_identify, compose_stage, StageContext, StageDisplay, StageTheme, TimeUpLabel,
+    TimeUpMode, TimerView, WallClock, DEFAULT_TIME_UP_LABEL, MAX_TIME_UP_LABEL_CHARS,
 };
 pub use theme::{
     Background, Band, Element, Fit, GradientBackground, ImageBackground, RegionStyle, Theme,

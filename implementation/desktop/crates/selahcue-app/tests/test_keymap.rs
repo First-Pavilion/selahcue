@@ -162,7 +162,10 @@ fn operator_webview_mirrors_the_canonical_keymap_and_pierces_modals() {
         "case \"Backspace\":",
         "case \"Escape\":",
         "clearAll()",
-        // Backspace still aliases to Clear-all until per-layer clearing lands.
+        // Backspace clears the TEXT layer (86ajpy59e), mirroring
+        // `CanonicalAction::ClearLayer` -> `Command::ClearLayer { layer: "text" }`.
+        "clearLayer(\"text\")",
+        "invoke(\"clear_layer\", { layer })",
         "86ajpy59e",
     ] {
         assert!(html.contains(needle), "webview keymap missing {needle:?}");
@@ -187,8 +190,10 @@ fn operator_webview_mirrors_the_canonical_keymap_and_pierces_modals() {
     // MODAL-PIERCE: the chords must be handled BEFORE the input-focus early
     // return, so they fire even while a text field / dialog owns focus. Assert
     // that ordering structurally (chord positions precede the input bail-out).
-    let input_bailout =
-        "if (tag === \"INPUT\" || tag === \"SELECT\" || tag === \"TEXTAREA\") return;";
+    // The bail-out covers every editable kind, contenteditable included (86ajpy59e:
+    // Backspace in a contenteditable must delete a character, never clear a layer).
+    let input_bailout = "if (tag === \"INPUT\" || tag === \"SELECT\" || tag === \"TEXTAREA\" \
+                         || (e.target && e.target.isContentEditable)) return;";
     let bail = html
         .find(input_bailout)
         .expect("input-focus bail-out present");
@@ -198,6 +203,29 @@ fn operator_webview_mirrors_the_canonical_keymap_and_pierces_modals() {
         blackout_at < bail && clear_at < bail,
         "emergency chords must be matched before the input-focus early return \
          (else they would not pierce a focused field/dialog)"
+    );
+
+    // DIALOG GUARD (17tnw2bm4bd, owner decision 2026-11-29, UX-CANONICAL §3): only the
+    // chords pierce an open dialog. Every dialog carries the `.pm-confirm-back` sentinel
+    // (scDialog / scDialogOpen), and the keymap returns on it — disarming the double-Esc —
+    // AFTER the two chords and BEFORE the command palette (⌘K) and every plain live key.
+    // The behavioural half (B, Esc Esc, Enter, arrows in each dialog never reach Live) is
+    // the headless gate's DLG-1..3 probes.
+    let dialog_guard = "if (document.querySelector(\".pm-confirm-back\")) {\n          disarm();\n          return;\n        }";
+    let guard_at = html
+        .find(dialog_guard)
+        .expect("the keymap's dialog guard (return on .pm-confirm-back, disarming Esc) is present");
+    let palette_at = html
+        .find("if (window.__cmdPalette) window.__cmdPalette.open();")
+        .expect("the ⌘K palette handler is present");
+    assert!(
+        blackout_at < guard_at && clear_at < guard_at && guard_at < palette_at && guard_at < bail,
+        "the dialog guard must sit after the emergency chords (they pierce) and before ⌘K and \
+         the plain live keys (they must not)"
+    );
+    assert!(
+        html.contains("h.back.classList.add(\"pm-confirm-back\", \"sc-dlg-back\");"),
+        "scDialogOpen must put the .pm-confirm-back sentinel on every registered dialog"
     );
 }
 
@@ -216,4 +244,9 @@ fn host_handled_keys_disarm_via_the_disarm_api() {
         None,
         "the Esc after a host key is a fresh first tap"
     );
+}
+
+#[test]
+fn clear_layer_targets_text() {
+    assert_eq!(selahcue_app::keymap::CLEAR_LAYER_DEFAULT_TAG, "text");
 }

@@ -12,8 +12,8 @@
 //                                  dropdown a reflection of the radio").
 //
 // HONESTY: everything else this page's Figma frame draws — per-row "show in picker" + drag-to-
-// reorder, verses-per-slide / verse-number style / reference-header formatting, history length +
-// favourites, rebuild-keyword-index, side-by-side comparison (Figma's own SOON badge), custom
+// reorder, verses-per-slide / verse-number style / reference-header formatting, a configurable
+// history length, rebuild-keyword-index, side-by-side comparison (Figma's own SOON badge), custom
 // layouts (Figma's own SOON badge), and "Add a translation"'s import/API-key flow — has no
 // backend mutation to call (checked against every #[tauri::command] registered in
 // selahcue-operator/src/main.rs). Each renders as a real, disabled control with an honest note,
@@ -222,8 +222,48 @@
     }
   }
 
+  // ---------- history + favourites (FR-031; 86ak0qn2u) ----------
+  // Real commands: list_scripture_recall (counts) and clear_scripture_history. The host owns both
+  // lists; this page only shows how many there are and clears the history (after a confirming
+  // second click, because it cannot be undone).
+  function showRecallCounts(lists) {
+    var h = document.getElementById("sc-history-count");
+    var f = document.getElementById("sc-fav-count");
+    var hn = lists && Array.isArray(lists.history) ? lists.history.length : null;
+    var fn = lists && Array.isArray(lists.favourites) ? lists.favourites.length : null;
+    if (h) h.textContent = hn == null ? "—" : hn + " of 100";
+    if (f) f.textContent = fn == null ? "—" : fn + " saved";
+    var btn = document.getElementById("sc-history-clear");
+    if (btn) btn.disabled = !hn;
+  }
+  function loadRecall() {
+    invoke("list_scripture_recall").then(showRecallCounts).catch(function () { showRecallCounts(null); });
+  }
+  function onClearHistory() {
+    if (typeof window.pmConfirm !== "function") return;
+    window.pmConfirm({
+      title: "Clear scripture history?",
+      body: "Every recently presented passage is removed. Favourites are kept.",
+      warning: "This cannot be undone.",
+      confirmLabel: "Clear history",
+      onConfirm: function () {
+        invoke("clear_scripture_history").then(function (lists) {
+          showRecallCounts(lists);
+          // The console's Scriptures panel lists the same history: let it re-read.
+          if (window.__recallRefresh) window.__recallRefresh();
+        }).catch(loadRecall);
+      },
+    });
+  }
+
   window.settingsScriptureActivate = function () {
     loadTranslations();
+    loadRecall();
+    var clearBtn = document.getElementById("sc-history-clear");
+    if (clearBtn && !clearBtn.dataset.wired) {
+      clearBtn.dataset.wired = "1";
+      clearBtn.addEventListener("click", onClearHistory);
+    }
     renderInertSegmented("sc-versenum", ["Superscript", "Inline", "Hidden"], 0);
     var transHost = document.getElementById("sc-translations-list");
     if (transHost && !transHost.dataset.wired) {

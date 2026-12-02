@@ -542,6 +542,69 @@ const MIGRATIONS: &[&str] = &[
         SELECT RAISE(ABORT, 'the deck number high-water mark can only be raised');
     END;
     "#,
+    // v25 -> v26: SCRIPTURE HISTORY and FAVOURITES (FR-031; 86ak0qn2u). Two fresh tables, so an
+    // older database opens unchanged with an empty history and no favourites.
+    //
+    // A row is a (reference, translation) PAIR: KJV and WEB number verses differently in six
+    // chapters (86ajxvvek), so the same reference in two translations is two entries, and a row
+    // re-stages in the translation it was shown in. `translation` is the wire code (`KJV`, `WEB`, ...).
+    //
+    // History is a bounded ring (`scripture_recall_repo::MAX_HISTORY_ENTRIES`), newest by `id`
+    // (AUTOINCREMENT: monotonic, never the wall clock, for the same reason as `autosave_slot`).
+    // Presenting a pair again deletes its old row and inserts a new one, so it moves to the top
+    // and the pair is never listed twice (the UNIQUE constraint backs that up).
+    //
+    // Favourites are ordered by `position` (0-based, dense, rewritten on every reorder), bounded by
+    // `scripture_recall_repo::MAX_FAVOURITES`, and never evicted: a full list refuses a new one.
+    // The length CHECKs mirror the repo's own write-side bounds.
+    r#"
+    CREATE TABLE scripture_history (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        reference       TEXT NOT NULL CHECK (length(reference) BETWEEN 1 AND 128),
+        translation     TEXT NOT NULL CHECK (length(translation) BETWEEN 1 AND 32),
+        presented_at_ms INTEGER NOT NULL,
+        UNIQUE (reference, translation)
+    );
+    CREATE TABLE scripture_favourite (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        reference   TEXT NOT NULL CHECK (length(reference) BETWEEN 1 AND 128),
+        translation TEXT NOT NULL CHECK (length(translation) BETWEEN 1 AND 32),
+        position    INTEGER NOT NULL,
+        UNIQUE (reference, translation)
+    );
+    "#,
+    // v26 -> v27: TRANSCRIPT GAPS (17tnw2bm3y3). When listening stops mid-sermon and restarts, one
+    // sermon is saved as two transcripts; `transcript_repo::merge` folds the later one into the
+    // earlier one. Each merge records one row here: the merged-in segments start after `after_ord`
+    // in `transcript_id` (a merge that moves no segments records none), and listening was off
+    // for `gap_ms` between the two halves (the real
+    // clock gap, never negative). The transcript view draws a gap marker there (FR-170), and
+    // `merged_at` (caller-supplied epoch ms) tells the notes view that a draft generated before
+    // that moment covers only part of the transcript. A fresh table, so an older database opens
+    // unchanged with no gaps; deleting the transcript removes its gaps.
+    r#"
+    CREATE TABLE transcript_gap (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        transcript_id INTEGER NOT NULL REFERENCES transcript(id) ON DELETE CASCADE,
+        after_ord     INTEGER NOT NULL,
+        gap_ms        INTEGER NOT NULL CHECK (gap_ms >= 0),
+        merged_at     INTEGER NOT NULL
+    );
+    CREATE INDEX idx_transcript_gap_transcript_id ON transcript_gap(transcript_id);
+    "#,
+    // v27 -> v28: MULTIPLE TIMERS (W3; 17tnw2bawu7). The live session used to hold one countdown
+    // (the `timer_*` columns); it now holds a bounded collection of at most `MAX_TIMERS` named
+    // timers, each with its own TIME UP message and behaviour. `timers` is that whole collection
+    // as opaque JSON written by `selahcue-app` (the same opaque-text precedent as `custom_theme`),
+    // on both the singleton row and each autosave slot (they share one `SessionState`). The
+    // `timer_*` columns keep carrying the SELECTED timer, and are the fallback when `timers` is
+    // NULL: every existing row is NULL here, so an older database opens unchanged and its one
+    // timer recovers as a single selected timer. The length CHECK is a ceiling far above eight
+    // timers' worth of record (about 2 KB), so a damaged write cannot store an unbounded value.
+    r#"
+    ALTER TABLE session_state ADD COLUMN timers TEXT CHECK (timers IS NULL OR length(timers) <= 16384);
+    ALTER TABLE autosave_slot ADD COLUMN timers TEXT CHECK (timers IS NULL OR length(timers) <= 16384);
+    "#,
 ];
 
 /// The schema version this build expects (== `MIGRATIONS.len()`).

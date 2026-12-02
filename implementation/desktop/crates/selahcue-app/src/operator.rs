@@ -11,9 +11,9 @@ use crate::controller::LiveController;
 use crate::operator_reply as reply;
 use selahcue_lan::protocol::{
     AutosaveSlotView, Command, ContentLinkView, DetectionView, ImportItemView, OperatorStateView,
-    OutputHealthView, PlanItemView, PlanSummaryView, PlanTemplateView, PublishStateView,
-    SavedThemeView, ScaleFit, ScreenThemeView, ScreenView, SessionHealthView, StorageHealthView,
-    TimerSnapshot, TranscriptSegmentView, ViewerView,
+    OutputHealthView, PlanDocumentItemView, PlanItemView, PlanSummaryView, PlanTemplateView,
+    PublishStateView, SavedThemeView, ScaleFit, ScreenThemeView, ScreenView, SessionHealthView,
+    StorageHealthView, TimerSnapshot, TranscriptSegmentView, ViewerView,
 };
 use selahcue_lan::Role;
 use selahcue_present::FrameBuffer;
@@ -90,6 +90,8 @@ pub struct OperatorView {
     /// ring — the deck editor's local `live` annotation can go stale when the console drives plan
     /// content, so the grid rings THIS instead.
     pub live_authored_id: Option<u64>,
+    /// Live layers currently cleared (per-layer clear), as tags in composite order.
+    pub cleared_layers: Vec<String>,
     /// Physical outputs and their display assignments (desktop host only).
     pub outputs: Vec<selahcue_lan::protocol::OutputStatusView>,
     /// Attached physical displays for the assignment picker (desktop host only).
@@ -147,6 +149,9 @@ pub struct OperatorView {
     pub viewer: Option<ViewerView>,
     /// The starter templates this host offers (FR-005), in picker order.
     pub plan_templates: Vec<PlanTemplateView>,
+    /// Every timer the host holds (at most `MAX_TIMERS`), in creation order (W3). `timer`
+    /// above is the selected one's countdown.
+    pub timers: Vec<selahcue_lan::protocol::TimerEntryView>,
 }
 
 /// Stamp a view built by the IN-PROCESS console with the console's own identity.
@@ -162,6 +167,103 @@ pub struct OperatorView {
 fn console_view(mut view: OperatorView) -> OperatorView {
     view.viewer = Some(ViewerView::for_role(Role::Operator));
     view
+}
+
+/// Whether `command` is one of the five timer-collection commands (W3) the operator shell's
+/// single `timer_command` entry point accepts. The legacy timer commands keep their own entry
+/// points and are not in this set.
+pub fn is_timer_collection_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::CreateTimer { .. }
+            | Command::RemoveTimer { .. }
+            | Command::SelectTimer { .. }
+            | Command::RenameTimer { .. }
+            | Command::ConfigureTimer { .. }
+    )
+}
+
+/// Scripture history (newest first) and favourites (operator order), as the host listed them
+/// (FR-031; 86ak0qn2u).
+pub type RecallLists = (
+    Vec<selahcue_lan::protocol::ScriptureRecallView>,
+    Vec<selahcue_lan::protocol::ScriptureRecallView>,
+);
+
+/// The controller refused a scripture history/favourites request: an invalid or full favourite,
+/// an unknown id, or a store it could not read. Carries nothing the operator typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecallRefused;
+
+/// The host refused a plan-bundle import step (FR-139), or the import could not be sent within
+/// the control link's frame cap. The plan is unchanged: nothing is installed before Commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleImportRefused;
+
+/// A fresh id for one plan-bundle import. Only has to differ from the previous import's, so a
+/// stray append from an abandoned import can never land in a new one.
+fn next_import_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    nanos
+        ^ NEXT
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .rotate_left(48)
+}
+
+/// Split `items` into [`Command::AppendPlanBundleItems`] commands, each of which serializes (in
+/// its `Request` envelope, with the widest possible request id) to at most `cap` bytes. `None`
+/// when one item alone would not fit (the import cannot be sent, so nothing is). Order is
+/// preserved; every item is in exactly one chunk.
+pub fn bundle_import_chunks(
+    import_id: u64,
+    items: Vec<PlanDocumentItemView>,
+    cap: usize,
+) -> Option<Vec<Command>> {
+    let frame_len = |cmd: &Command| -> Option<usize> {
+        selahcue_lan::protocol::to_json(&selahcue_lan::protocol::Request::new(
+            u64::MAX,
+            cmd.clone(),
+        ))
+        .ok()
+        .map(|s| s.len())
+    };
+    let base = frame_len(&Command::AppendPlanBundleItems {
+        import_id,
+        items: Vec::new(),
+    })?;
+    let mut chunks: Vec<Vec<PlanDocumentItemView>> = Vec::new();
+    let mut current: Vec<PlanDocumentItemView> = Vec::new();
+    let mut current_len = base;
+    for item in items {
+        let item_len = selahcue_lan::protocol::to_json(&item).ok()?.len();
+        if base + item_len > cap {
+            return None;
+        }
+        // `[a,b]`: every item after the first adds a comma.
+        if current_len + item_len + usize::from(!current.is_empty()) > cap {
+            chunks.push(std::mem::take(&mut current));
+            current_len = base;
+        }
+        current_len += item_len + usize::from(!current.is_empty());
+        current.push(item);
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    let mut commands = Vec::with_capacity(chunks.len());
+    for items in chunks {
+        let cmd = Command::AppendPlanBundleItems { import_id, items };
+        // Belt to the arithmetic above: measure the real frame.
+        if frame_len(&cmd)? > cap {
+            return None;
+        }
+        commands.push(cmd);
+    }
+    Some(commands)
 }
 
 /// An ergonomic, UI-facing wrapper over the shared [`LiveController`]. Each action
@@ -278,6 +380,13 @@ impl OperatorShell {
         self.act(&Command::Clear)
     }
 
+    /// Clear one layer (`background`, `text`, `lower-third`, `logo`) of the Live slide.
+    pub fn clear_layer(&self, layer: &str) -> OperatorView {
+        self.act(&Command::ClearLayer {
+            layer: layer.to_string(),
+        })
+    }
+
     /// Set the blackout state of the Live output.
     pub fn blackout(&self, on: bool) -> OperatorView {
         self.act(&Command::Blackout { on })
@@ -306,6 +415,17 @@ impl OperatorShell {
     /// Resume a paused countdown from its banked elapsed.
     pub fn resume_timer(&self) -> OperatorView {
         self.act(&Command::ResumeTimer)
+    }
+
+    /// Apply one timer-collection command (W3: create / remove / select / rename / configure).
+    /// Any other command is ignored and the current view returned, so this can never become a
+    /// general command channel.
+    pub fn timer_command(&self, command: &Command) -> OperatorView {
+        if is_timer_collection_command(command) {
+            self.act(command)
+        } else {
+            self.view()
+        }
     }
 
     /// Append a plan item (Operator-only via RBAC on the remote path).
@@ -369,6 +489,54 @@ impl OperatorShell {
         })
     }
 
+    /// The whole plan document for a plan-bundle export (FR-139): `(name, items)`. Read-only.
+    ///
+    /// Read page by page, exactly as a remote operator reads it, under ONE controller lock (so
+    /// no page can come from a different plan).
+    pub fn export_plan(
+        &self,
+    ) -> Result<(String, Vec<PlanDocumentItemView>), crate::PlanExportError> {
+        self.with(|c| {
+            let mut pages = crate::PlanDocumentPages::default();
+            while let Some(from) = pages.next_from() {
+                match c.apply(&Command::ExportPlan { from }) {
+                    crate::ControllerReply::Message(page) => pages.accept(page)?,
+                    _ => return Err(crate::PlanExportError::Refused),
+                }
+            }
+            pages.finish().ok_or(crate::PlanExportError::Malformed)
+        })
+    }
+
+    /// Install a bound plan bundle (FR-139) as the plan, whole: Begin, one Append, Commit, all
+    /// under ONE controller lock, so nothing else can interleave. `Err(())` when the controller
+    /// refused any step; the plan is then unchanged.
+    pub fn import_plan_bundle(
+        &self,
+        name: &str,
+        items: Vec<PlanDocumentItemView>,
+    ) -> Result<OperatorView, BundleImportRefused> {
+        self.with(|c| {
+            let import_id = next_import_id();
+            let total = u32::try_from(items.len()).map_err(|_| BundleImportRefused)?;
+            for command in [
+                Command::BeginPlanBundleImport {
+                    import_id,
+                    name: name.into(),
+                    total,
+                },
+                Command::AppendPlanBundleItems { import_id, items },
+                Command::CommitPlanBundleImport { import_id },
+            ] {
+                if !matches!(c.apply(&command), crate::ControllerReply::Ack) {
+                    return Err(BundleImportRefused);
+                }
+            }
+            c.tick(std::time::Instant::now());
+            Ok(console_view(c.operator_view()))
+        })
+    }
+
     /// Undo the last Service-Plan edit (plan-editing · undo/redo). Restores the plan DOCUMENT
     /// only — never changes what is on the Live audience output. Returns the fresh view.
     pub fn plan_undo(&self) -> OperatorView {
@@ -422,6 +590,21 @@ impl OperatorShell {
     /// rule ("offer Restore only when a slot exists") never surfaces a control this would fail.
     pub fn restore_autosave(&self, slot: i64) -> OperatorView {
         self.act(&Command::RestoreAutosave { slot })
+    }
+
+    /// Scripture history + favourites (FR-031; 86ak0qn2u): send one recall command and return
+    /// the lists, or [`RecallRefused`] when the controller refused it. Never touches Preview or
+    /// Live. `command` must be one of the recall commands.
+    pub fn scripture_recall(&self, command: &Command) -> Result<RecallLists, RecallRefused> {
+        self.with(|c| match c.apply(command) {
+            crate::ControllerReply::Message(
+                selahcue_lan::protocol::ServerMessage::ScriptureRecall {
+                    history,
+                    favourites,
+                },
+            ) => Ok((history, favourites)),
+            _ => Err(RecallRefused),
+        })
     }
 
     /// Stage a scripture reference in Preview (its verse text composes from the
@@ -791,6 +974,31 @@ impl OperatorShell {
         })
     }
 
+    /// Merge saved transcript `from_id` into `into_id` (17tnw2bm3y3). `None` when the store
+    /// refuses (not consecutive, still recording) or none is configured.
+    pub fn merge_transcripts(&self, into_id: i64, from_id: i64) -> Option<crate::MergeSummary> {
+        self.with(|c| {
+            match c.apply(&Command::MergeTranscripts {
+                into_transcript_id: into_id,
+                from_transcript_id: from_id,
+            }) {
+                crate::ControllerReply::Message(
+                    selahcue_lan::protocol::ServerMessage::TranscriptsMerged {
+                        gap_ms,
+                        moved_segments,
+                        discarded_note,
+                        ..
+                    },
+                ) => Some(crate::MergeSummary {
+                    gap_ms,
+                    moved_segments,
+                    discarded_note,
+                }),
+                _ => None,
+            }
+        })
+    }
+
     /// Accept the pending regeneration for `transcript_id` (FR-129), replacing the accepted
     /// draft with it. `None` on refusal (nothing pending, a would-be AI-generated-label
     /// downgrade, or no store configured).
@@ -910,6 +1118,7 @@ impl From<OperatorView> for OperatorStateView {
             live_scripture: v.live_scripture,
             live_free_text: v.live_free_text,
             live_authored_id: v.live_authored_id,
+            cleared_layers: v.cleared_layers,
             outputs: v.outputs,
             displays: v.displays,
             translations: v.translations,
@@ -931,6 +1140,7 @@ impl From<OperatorView> for OperatorStateView {
             publish: v.publish,
             viewer: v.viewer,
             plan_templates: v.plan_templates,
+            timers: v.timers,
         }
     }
 }
@@ -949,6 +1159,7 @@ impl From<OperatorStateView> for OperatorView {
             live_scripture: v.live_scripture,
             live_free_text: v.live_free_text,
             live_authored_id: v.live_authored_id,
+            cleared_layers: v.cleared_layers,
             outputs: v.outputs,
             displays: v.displays,
             translations: v.translations,
@@ -973,6 +1184,7 @@ impl From<OperatorStateView> for OperatorView {
             // client knows would replace the host's verdict with a guess.
             viewer: v.viewer,
             plan_templates: v.plan_templates,
+            timers: v.timers,
         }
     }
 }
@@ -1131,6 +1343,17 @@ impl RemoteOperator {
         self.act(Command::Clear).await
     }
 
+    /// Clear one layer of the host's Live slide.
+    pub async fn clear_layer(
+        &mut self,
+        layer: &str,
+    ) -> Result<OperatorView, selahcue_lan::TransportError> {
+        self.act(Command::ClearLayer {
+            layer: layer.to_string(),
+        })
+        .await
+    }
+
     /// Set the host's blackout state.
     pub async fn blackout(
         &mut self,
@@ -1170,6 +1393,19 @@ impl RemoteOperator {
         self.act(Command::ResumeTimer).await
     }
 
+    /// Send one timer-collection command (W3) to the host. Any other command is not sent and
+    /// the host's current view is returned.
+    pub async fn timer_command(
+        &mut self,
+        command: Command,
+    ) -> Result<OperatorView, selahcue_lan::TransportError> {
+        if is_timer_collection_command(&command) {
+            self.act(command).await
+        } else {
+            self.request_state().await
+        }
+    }
+
     /// Append a plan item on the host (requires the Operator role).
     /// `content` is the optional plain-text stanza body for songs (S8-1).
     /// Publish the plan on the HOST (FR-006). The host is authoritative for publish state, so
@@ -1205,6 +1441,69 @@ impl RemoteOperator {
         name: &str,
     ) -> Result<OperatorView, selahcue_lan::TransportError> {
         self.act(Command::DuplicatePlan { name: name.into() }).await
+    }
+
+    /// The host's whole plan document for a plan-bundle export (FR-139), read in pages
+    /// ([`Command::ExportPlan`]) of at most one frame each, so no reply exceeds the control
+    /// link's cap however long the plan is. `Ok(Err(_))` is an export that cannot complete (the
+    /// plan changed between pages, or the host refused one); `Err(_)` is a transport failure.
+    pub async fn export_plan(
+        &mut self,
+    ) -> Result<
+        Result<(String, Vec<PlanDocumentItemView>), crate::PlanExportError>,
+        selahcue_lan::TransportError,
+    > {
+        let mut pages = crate::PlanDocumentPages::default();
+        while let Some(from) = pages.next_from() {
+            let Some(page) = reply::expect_plan_document(
+                self.client.command(Command::ExportPlan { from }).await?,
+            )?
+            else {
+                return Ok(Err(crate::PlanExportError::Refused));
+            };
+            if let Err(e) = pages.accept(page) {
+                return Ok(Err(e));
+            }
+        }
+        Ok(pages.finish().ok_or(crate::PlanExportError::Malformed))
+    }
+
+    /// Install a bound plan bundle (FR-139) on the host as the plan, whole.
+    ///
+    /// The items go in bounded chunks ([`bundle_import_chunks`]), each measured against the
+    /// control link's frame cap, then one Commit. The host installs nothing until Commit, so a
+    /// refusal or a dropped link part-way leaves the host's plan exactly as it was. `Ok(Err(_))`
+    /// is a refusal (the host said no); `Err(_)` is a transport failure.
+    pub async fn import_plan_bundle(
+        &mut self,
+        name: &str,
+        items: Vec<PlanDocumentItemView>,
+    ) -> Result<Result<OperatorView, BundleImportRefused>, selahcue_lan::TransportError> {
+        let import_id = next_import_id();
+        let Ok(total) = u32::try_from(items.len()) else {
+            return Ok(Err(BundleImportRefused));
+        };
+        let Some(chunks) = bundle_import_chunks(import_id, items, selahcue_lan::MAX_MESSAGE_BYTES)
+        else {
+            return Ok(Err(BundleImportRefused));
+        };
+        let mut commands = Vec::with_capacity(chunks.len() + 2);
+        commands.push(Command::BeginPlanBundleImport {
+            import_id,
+            name: name.into(),
+            total,
+        });
+        commands.extend(chunks);
+        commands.push(Command::CommitPlanBundleImport { import_id });
+        for command in commands {
+            if Self::would_exceed_wire_cap(&command)? {
+                return Ok(Err(BundleImportRefused));
+            }
+            if !reply::expect_ack(self.client.command(command).await?)? {
+                return Ok(Err(BundleImportRefused));
+            }
+        }
+        Ok(Ok(self.request_state().await?))
     }
 
     /// Replace the host's plan with an imported run sheet.
@@ -1281,6 +1580,19 @@ impl RemoteOperator {
         slot: i64,
     ) -> Result<OperatorView, selahcue_lan::TransportError> {
         self.act(Command::RestoreAutosave { slot }).await
+    }
+
+    /// Scripture history + favourites on the host (FR-031; 86ak0qn2u): send one recall
+    /// command and return the lists. `Ok(Err(RecallRefused))` when the host refused it (an
+    /// invalid or full favourite, an unknown id); `Err` only for a transport fault.
+    pub async fn scripture_recall(
+        &mut self,
+        command: Command,
+    ) -> Result<Result<RecallLists, RecallRefused>, selahcue_lan::TransportError> {
+        Ok(
+            reply::expect_scripture_recall_or_denied(self.client.command(command).await?)?
+                .ok_or(RecallRefused),
+        )
     }
 
     /// Stage a scripture reference on the host (verse text from its bundle;
@@ -1809,6 +2121,23 @@ impl RemoteOperator {
             ),
             None => reply::expect_regeneration_state(self.client.command(command).await?),
         }
+    }
+
+    /// Merge saved transcript `from_id` into `into_id` on the host (17tnw2bm3y3). `Ok(None)`
+    /// when the host refuses; `Err` only for a transport/protocol failure.
+    pub async fn merge_transcripts(
+        &mut self,
+        into_id: i64,
+        from_id: i64,
+    ) -> Result<Option<crate::MergeSummary>, selahcue_lan::TransportError> {
+        reply::expect_transcripts_merged_or_denied(
+            self.client
+                .command(Command::MergeTranscripts {
+                    into_transcript_id: into_id,
+                    from_transcript_id: from_id,
+                })
+                .await?,
+        )
     }
 
     /// Accept the pending regeneration for `transcript_id` on the host (FR-129), replacing

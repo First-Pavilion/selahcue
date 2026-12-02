@@ -36,6 +36,34 @@ pub const MAX_FRAME_RATE: u16 = 60;
 /// tolerates longer, but a church stage needs only a short human-readable source name.
 pub const MAX_NDI_NAME_LEN: usize = 64;
 
+/// The most timers a host keeps at once (W3; FR-056). A bound, not a default: creating a
+/// ninth is denied, so neither the controller's collection, the operator view nor the
+/// persisted session can grow past it.
+pub const MAX_TIMERS: usize = 8;
+const _: () = assert!(
+    MAX_TIMERS >= 3,
+    "FR-056 requires at least three simultaneous timers"
+);
+/// Longest timer name, in characters. Longer names are denied, never truncated.
+pub const MAX_TIMER_NAME_LEN: usize = 40;
+/// Longest TIME UP message, in characters (FR-059). Longer messages are denied, never
+/// truncated. Equal to `selahcue_present::MAX_TIME_UP_LABEL_CHARS` (asserted where both meet).
+pub const MAX_TIME_UP_MESSAGE_LEN: usize = 24;
+
+/// What a countdown shows on stage once it reaches zero (FR-059/060). The default is the
+/// TIME UP state the single-timer build always showed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeUpBehaviour {
+    /// Show the timer's TIME UP message with the measured calm pulse and the overrun.
+    #[default]
+    ShowMessage,
+    /// Hold the readout at 0:00, steady: no message, no pulse, no overrun.
+    HoldAtZero,
+    /// Keep counting past zero as -M:SS, steady: no message, no pulse.
+    CountOver,
+}
+
 /// A command from a controller to the operator. `request_id` (in [`Request`])
 /// correlates the eventual [`ServerMessage::Ack`] / [`ServerMessage::Denied`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +85,10 @@ pub enum Command {
     SelectSlide { item_id: u64, slide_index: u32 },
     /// Clear the live output (return to logo/idle).
     Clear,
+    /// Clear ONE layer of the live title+body slide (per-layer clear, 86ajpy59e): `layer` is
+    /// one of `background`, `text`, `lower-third`, `logo`. Unknown tags (including `timer`)
+    /// are denied. Same `ClearLive` permission as [`Clear`]; additive/back-compatible.
+    ClearLayer { layer: String },
     /// Toggle blackout of the live output.
     Blackout { on: bool },
     /// Start a countdown/count-up timer on the live output.
@@ -433,6 +465,18 @@ pub enum Command {
     /// consistency, even though discarding cannot itself alter accepted content, because
     /// the whole regenerate lifecycle is one operator-console-only feature.
     DiscardSermonNoteRegeneration { transcript_id: i64 },
+    /// Fold saved transcript `from_transcript_id` into `into_transcript_id` (17tnw2bm3y3): the
+    /// repair for one sermon saved as two transcripts because listening stopped and restarted.
+    /// `from` must be the transcript immediately after `into` by start time, and neither may
+    /// still be recording. The merged-in transcript is deleted and its sermon-note draft, if any,
+    /// is discarded; `into` keeps its own label, plan and draft (see
+    /// `selahcue_data::transcript_repo::merge`). Reply: [`ServerMessage::TranscriptsMerged`];
+    /// [`ServerMessage::Denied`] with [`DenyReason::BadRequest`] when the desktop refuses it
+    /// (nothing changed). Requires [`crate::rbac::Permission::EditTranscripts`] — Operator only.
+    MergeTranscripts {
+        into_transcript_id: i64,
+        from_transcript_id: i64,
+    },
     /// Approve a queued scripture detection by id (R4): stage its verse in Preview (the
     /// operator Goes Live when ready — detections never auto-display, FR-115) and remove
     /// it from the queue. Requires `SearchScripture` (stages scripture).
@@ -569,6 +613,124 @@ pub enum Command {
     /// decision and resumes normal checkpointing on the already-running clean session. Only
     /// accepted while [`SessionHealthView::crash_loop`] is true; denied otherwise (86ajy0hxg).
     StartClean,
+    /// List the scripture history (the last passages that reached Live, newest first) and the
+    /// favourites (operator order). FR-031; 86ak0qn2u. Read-only; replies
+    /// [`ServerMessage::ScriptureRecall`]. Additive/back-compatible.
+    ListScriptureRecall,
+    /// Save a passage as a favourite (FR-031). `translation` is the code it re-stages in.
+    /// Replies [`ServerMessage::ScriptureRecall`] with the updated lists; a full list or an
+    /// invalid reference/translation is denied and nothing changes. Saving an existing favourite
+    /// is a no-op. Never touches Preview or Live.
+    AddScriptureFavourite {
+        reference: String,
+        translation: String,
+    },
+    /// Remove a favourite permanently (`id` from [`ScriptureRecallView::id`]). Replies
+    /// [`ServerMessage::ScriptureRecall`]; an unknown id is denied. Operator-only, like the
+    /// reorder and clear below: they destroy saved data.
+    RemoveScriptureFavourite { id: i64 },
+    /// Move a favourite to `to_index` (0-based; past the end means last). Replies
+    /// [`ServerMessage::ScriptureRecall`]; an unknown id is denied.
+    MoveScriptureFavourite { id: i64, to_index: u32 },
+    /// Delete the whole scripture history (favourites stay). Replies
+    /// [`ServerMessage::ScriptureRecall`].
+    ClearScriptureHistory,
+    /// Read ONE PAGE of the whole plan document — items with their stanza text, theme, owner,
+    /// duration and content link — for a portable plan-bundle export (FR-139, 86ak0qn15),
+    /// starting at item `from` (0 for the first page). Replies [`ServerMessage::PlanDocument`]
+    /// with as many items as fit one reply frame of [`MAX_PLAN_DOCUMENT_PAGE_BYTES`]: a 500-item
+    /// plan with lyrics is several MiB, so the whole document never travels in one message. The
+    /// client asks again from the next index until it holds `total` items, and refuses the
+    /// export if `name`, `revision` or `total` changed between pages. Changes nothing. Refused
+    /// when `from` is past the end, or when the item at `from` alone does not fit a frame.
+    ///
+    /// The operator turns deck links into identities (ADR-0031) before anything leaves the
+    /// machine; this reply is local wire only.
+    ExportPlan { from: u32 },
+    /// Begin a plan-bundle import (FR-139): open ONE pending import of `total` items under
+    /// `name`, identified by the client-chosen `import_id`. Nothing is visible until
+    /// [`Command::CommitPlanBundleImport`]; a new `Begin` discards any earlier pending import.
+    ///
+    /// The import is three commands rather than one because a plan with lyrics does not fit one
+    /// control-link frame (64 KiB): the items arrive in bounded chunks and are installed whole.
+    /// Refused when the name is invalid or `total` exceeds
+    /// [`selahcue_core::plan::MAX_PLAN_ITEMS`].
+    BeginPlanBundleImport {
+        import_id: u64,
+        name: String,
+        total: u32,
+    },
+    /// Append items to the pending import `import_id`. Every item is validated on arrival (kind,
+    /// title, owner, lyrics bound, link); any invalid item, a wrong id, or more items than the
+    /// `total` given at `Begin` refuses the command AND discards the pending import, so a
+    /// half-received import can never be committed.
+    AppendPlanBundleItems {
+        import_id: u64,
+        items: Vec<PlanDocumentItemView>,
+    },
+    /// Install the pending import `import_id` as the plan, whole — refused (and nothing changes)
+    /// unless exactly `total` items arrived. Replaces the open plan like
+    /// [`Command::ImportPlan`], with an undo snapshot, and never changes the live output.
+    CommitPlanBundleImport { import_id: u64 },
+    // --- Multiple timers (W3; FR-056/058/059, 17tnw2bawu7). The legacy timer commands above
+    // (`StartTimer`/`StopTimer`/`AdjustTimer`/`PauseTimer`/`ResumeTimer`) keep their shapes and
+    // act on the SELECTED timer, so an existing client (the Flutter controller) is unaffected.
+    /// Add an idle timer named `name` (blank = a generated `Timer N`). Denied when
+    /// [`MAX_TIMERS`] already exist or the name is longer than [`MAX_TIMER_NAME_LEN`]. The new
+    /// timer is selected only when no other timer exists, so creating one never changes what
+    /// the stage shows. Never touches Live.
+    CreateTimer { name: String },
+    /// Remove a timer. An unknown id is denied and nothing changes. Removing the selected timer
+    /// selects the first remaining one (or none).
+    RemoveTimer { timer_id: u32 },
+    /// Make `timer_id` the selected timer: the one the legacy commands act on and the one the
+    /// stage/confidence monitor shows. An unknown id is denied. Never touches Live.
+    SelectTimer { timer_id: u32 },
+    /// Rename a timer. Denied for an unknown id, a blank name or one longer than
+    /// [`MAX_TIMER_NAME_LEN`].
+    RenameTimer { timer_id: u32, name: String },
+    /// Set a timer's TIME UP message (blank = the default `TIME UP`; longer than
+    /// [`MAX_TIME_UP_MESSAGE_LEN`] is denied) and what it does at zero.
+    ConfigureTimer {
+        timer_id: u32,
+        time_up_message: String,
+        time_up_behaviour: TimeUpBehaviour,
+    },
+}
+
+/// The most bytes one serialized [`ServerMessage::PlanDocument`] page may take: the control
+/// link's frame cap (`selahcue_lan::MAX_MESSAGE_BYTES`, asserted equal at compile time in the
+/// crate root), so an export page is always a frame the link can carry, in either direction.
+pub const MAX_PLAN_DOCUMENT_PAGE_BYTES: usize = 64 * 1024;
+
+/// One plan item as a whole document row: [`ServerMessage::PlanDocument`] (export) and
+/// [`Command::AppendPlanBundleItems`] (import) of a plan bundle (FR-139).
+///
+/// Like [`ImportItemView`] it carries no host-derived state (live/staged flags, resolved link
+/// status), so an importing client cannot assert any. Unlike it, it carries the content: stanza
+/// text and the content link, because a bundle reproduces the plan rather than its outline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanDocumentItemView {
+    /// The stable item-kind tag. An unknown tag is refused.
+    pub kind: String,
+    /// Display title, validated like a plan name.
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_secs: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    /// Per-item theme override name. On import a theme the host does not have is dropped (the
+    /// item falls back to the global theme) rather than refusing the whole plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Stanza text (blank-line separated), bounded on import by
+    /// [`selahcue_core::plan::MAX_IMPORT_STANZA_BYTES`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lyrics: Option<String>,
+    /// The content link, in the same shape [`Command::SetItemContent`] takes. Its `status` is
+    /// ignored on import.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<ContentLinkView>,
 }
 
 /// A freshly generated sermon-note draft's content — [`Command::SaveSermonNoteDraft`]'s payload
@@ -839,8 +1001,37 @@ pub enum ServerMessage {
     /// Reply to [`Command::ListAutosaveSlots`] (FR-005 "last-3"; 86ajy0hxg): the bounded
     /// autosave-slot history, newest first.
     AutosaveSlots { slots: Vec<AutosaveSlotView> },
+    /// Reply to [`Command::ListScriptureRecall`] and the favourite/history edits (FR-031;
+    /// 86ak0qn2u): the history newest first (at most [`MAX_SCRIPTURE_HISTORY`]) and the
+    /// favourites in operator order (at most [`MAX_SCRIPTURE_FAVOURITES`]).
+    ScriptureRecall {
+        history: Vec<ScriptureRecallView>,
+        favourites: Vec<ScriptureRecallView>,
+    },
     /// A protocol-level or transport-level error not tied to a single request.
     Error { message: String },
+    /// Reply to [`Command::MergeTranscripts`] (17tnw2bm3y3): the merge happened. `transcript_id`
+    /// is the surviving transcript; `gap_ms` is how long listening was off between the two halves;
+    /// `discarded_note` says the merged-in transcript's sermon-note draft was deleted. Ids and
+    /// counts only, never transcript text (FR-082).
+    TranscriptsMerged {
+        transcript_id: i64,
+        gap_ms: i64,
+        moved_segments: i64,
+        discarded_note: bool,
+    },
+    /// Reply to [`Command::ExportPlan`] (FR-139): one page of the plan document, in run-sheet
+    /// order — `items` are the document's items `from..from + items.len()` of `total`. The whole
+    /// serialized message is at most [`MAX_PLAN_DOCUMENT_PAGE_BYTES`]. `revision` is the host's
+    /// plan-document revision when the page was read, so a client can tell that pages from
+    /// different moments do not belong to one plan.
+    PlanDocument {
+        name: String,
+        revision: u64,
+        total: u32,
+        from: u32,
+        items: Vec<PlanDocumentItemView>,
+    },
 }
 
 impl ServerMessage {
@@ -867,7 +1058,10 @@ impl ServerMessage {
             ServerMessage::SermonNoteDraft { .. } => "sermon_note_draft",
             ServerMessage::SermonNoteRegenerationState { .. } => "sermon_note_regeneration_state",
             ServerMessage::AutosaveSlots { .. } => "autosave_slots",
+            ServerMessage::ScriptureRecall { .. } => "scripture_recall",
             ServerMessage::Error { .. } => "error",
+            ServerMessage::TranscriptsMerged { .. } => "transcripts_merged",
+            ServerMessage::PlanDocument { .. } => "plan_document",
         }
     }
 }
@@ -892,6 +1086,35 @@ pub struct AutosaveSlotView {
     /// [`MAX_AUTOSAVE_LABEL_LEN`] by the host before this view is built.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+}
+
+/// Most history entries a [`ServerMessage::ScriptureRecall`] carries (FR-031: "last-N"). The
+/// desktop store holds exactly this many; the host never sends more.
+pub const MAX_SCRIPTURE_HISTORY: usize = 100;
+/// Most favourites a [`ServerMessage::ScriptureRecall`] carries; a full list refuses another.
+pub const MAX_SCRIPTURE_FAVOURITES: usize = 100;
+/// Longest scripture reference accepted by [`Command::AddScriptureFavourite`], in bytes.
+pub const MAX_SCRIPTURE_RECALL_REFERENCE_LEN: usize = 128;
+
+/// One scripture history entry or favourite (FR-031; 86ak0qn2u), as listed by
+/// [`ServerMessage::ScriptureRecall`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScriptureRecallView {
+    /// The row id: what [`Command::RemoveScriptureFavourite`] / [`Command::MoveScriptureFavourite`]
+    /// take for a favourite. A history id only identifies the row in this listing.
+    pub id: i64,
+    /// The reference as it was shown, e.g. `"Romans 8:28"`.
+    pub reference: String,
+    /// The translation code it was shown in, and re-stages in (e.g. `"KJV"`).
+    pub translation: String,
+    /// Epoch milliseconds the passage last reached Live. History only; absent for a favourite.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presented_at_ms: Option<i64>,
+    /// Why this entry cannot be staged right now (e.g. its translation is not installed), when
+    /// it cannot. Absent means it re-stages normally. A client must not offer to stage an entry
+    /// that carries a reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
 }
 
 /// A paired controller device for the operator's Remote Control list — a JS-friendly wire view of
@@ -1138,6 +1361,23 @@ pub struct TimerSnapshot {
     pub total_secs: Option<u32>,
 }
 
+/// One timer in the host's bounded collection (W3; FR-056), as the operator console lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimerEntryView {
+    /// Stable for the life of the timer (never reused while the session lives, and carried
+    /// across crash recovery).
+    pub id: u32,
+    pub name: String,
+    /// The words shown at TIME UP (FR-059).
+    pub time_up_message: String,
+    pub time_up_behaviour: TimeUpBehaviour,
+    /// The selected timer: the one the legacy timer commands act on and the stage shows.
+    pub selected: bool,
+    /// The countdown, when one is set; `None` = idle (created or stopped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<TimerSnapshot>,
+}
+
 /// A snapshot of the full operator view: the plan with per-item Live/Preview flags,
 /// plus the current live/staged indices, blackout, and any active timer. Carried by
 /// [`ServerMessage::OperatorState`] so a remote operator UI renders host-authoritative
@@ -1170,6 +1410,10 @@ pub struct OperatorStateView {
     /// when absent so the pinned v2 fixtures stay byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live_authored_id: Option<u64>,
+    /// The live layers currently cleared (per-layer clear, 86ajpy59e), as tags in composite
+    /// order. Omitted when empty so the pinned v2 fixtures stay byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cleared_layers: Vec<String>,
     /// The physical outputs (main/stage) and their display assignments — filled
     /// by the desktop host; empty (and omitted on the wire) elsewhere.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1282,6 +1526,12 @@ pub struct OperatorStateView {
     /// template the host cannot build the moment the two disagree.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plan_templates: Vec<PlanTemplateView>,
+    /// Every timer the host holds (at most [`MAX_TIMERS`]), in creation order (W3). `timer`
+    /// above stays the SELECTED timer's countdown, so a client that predates this field reads
+    /// exactly what it always did. Omitted when empty so the pinned v2 fixtures stay
+    /// byte-identical.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timers: Vec<TimerEntryView>,
 }
 
 /// The authenticated session a frame was built for, and the host's own verdict on what it may

@@ -1,0 +1,19 @@
+verdict: INCONCLUSIVE  METRIC-003: inconclusive  METRIC-001: pass
+continuous span 18930s of 43200s requested; window 3600.0s (PRD hour windows); 632 samples; 1 segment(s)
+  total            private  first    378.1 MiB  last    867.6 MiB  growth   +3.75%  fitted   +4.58%  slope +8.94 MiB/h
+  total            rss      first    607.4 MiB  last   1223.4 MiB  growth   +2.63%  fitted   +3.21%  slope +8.94 MiB/h
+  total            fds 111->134 (max 138)  threads 86->109 (max 111)
+  operator         private  first     68.1 MiB  last     72.3 MiB  growth   +0.01%  fitted   +0.01%  slope +0.00 MiB/h
+  operator         rss      first    163.4 MiB  last    198.9 MiB  growth   +0.00%  fitted   +0.00%  slope +0.00 MiB/h
+  operator         fds 41->49 (max 49)  threads 28->27 (max 28)
+  output           private  first    291.6 MiB  last    376.3 MiB  growth   +0.00%  fitted   -1.02%  slope -0.89 MiB/h
+  output           rss      first    355.8 MiB  last    444.3 MiB  growth   +0.00%  fitted   -0.86%  slope -0.89 MiB/h
+  output           fds 36->36 (max 40)  threads 41->41 (max 41)
+  webview-content  private  first      8.0 MiB  last    409.3 MiB  growth   +8.59%  fitted  +11.15%  slope +9.82 MiB/h
+  webview-content  rss      first     42.5 MiB  last    533.1 MiB  growth   +6.46%  fitted   +8.38%  slope +9.82 MiB/h
+  webview-content  fds 13->28 (max 28)  threads 6->32 (max 34)
+  webview-network  private  first     10.3 MiB  last      9.8 MiB  growth   +0.00%  fitted   +0.00%  slope +0.00 MiB/h
+  webview-network  rss      first     45.7 MiB  last     47.1 MiB  growth   +0.00%  fitted   +0.00%  slope +0.00 MiB/h
+  webview-network  fds 21->21 (max 21)  threads 11->9 (max 11)
+output checks 2414 (content 2303), unintended blanks 0, blackout failures 0; detector controls 55/55; steps 1893, step errors 0
+INCONCLUSIVE: continuous span 18930s is shorter than the requested 43200s

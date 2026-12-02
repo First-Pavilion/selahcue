@@ -78,6 +78,11 @@ pub enum Permission {
     /// only legitimate caller today is the operator console's own `transcript_generate_notes`
     /// flow, through `persist_generated_draft` (the same is true of Stage/Confirm/Discard).
     SaveSermonNotes,
+    /// Change a SAVED transcript: today, merge one transcript into another (17tnw2bm3y3), which
+    /// deletes the merged-in transcript and discards its sermon-note draft. Operator-only: a
+    /// destructive edit of saved congregation speech, so it is narrower than `Transcribe` (which a
+    /// paired Producer phone holds), on the same reasoning as `SaveSermonNotes`.
+    EditTranscripts,
 }
 
 impl Role {
@@ -98,6 +103,7 @@ impl Role {
                 EditPlan,
                 ConfigureOutputs,
                 SaveSermonNotes,
+                EditTranscripts,
             ],
             Role::Producer => &[
                 GoLive,
@@ -135,16 +141,34 @@ pub fn required_permission(cmd: &Command) -> Permission {
         | Command::Previous
         | Command::SelectItem { .. }
         | Command::SelectSlide { .. } => Navigate,
-        Command::Clear => ClearLive,
+        Command::Clear | Command::ClearLayer { .. } => ClearLive,
         Command::Blackout { .. } => Blackout,
         Command::StartTimer { .. }
         | Command::StopTimer
         | Command::AdjustTimer { .. }
         | Command::PauseTimer
-        | Command::ResumeTimer => Timer,
+        | Command::ResumeTimer
+        // Managing the timer collection (W3) is the same authority as driving a timer: a timer
+        // is stage-only, so none of these can change what the audience sees.
+        | Command::CreateTimer { .. }
+        | Command::RemoveTimer { .. }
+        | Command::SelectTimer { .. }
+        | Command::RenameTimer { .. }
+        | Command::ConfigureTimer { .. } => Timer,
         Command::ScriptureSearch { .. }
         | Command::StageScripture { .. }
         | Command::GetChapter { .. } => SearchScripture,
+        // Scripture history + favourites (FR-031; 86ak0qn2u) belong to the same scripture
+        // panel as search and staging, and none of them can change Preview or Live. Listing
+        // reveals only references that were already on the audience output, and adding a
+        // favourite only grows a bounded shortcut list: the SAME tier as searching.
+        Command::ListScriptureRecall | Command::AddScriptureFavourite { .. } => SearchScripture,
+        // Removing, reordering and clearing destroy the operator's own saved lists
+        // permanently, so a paired Assistant phone (an untrusted peer) must not be able to wipe
+        // them: Operator-only, the EditPlan tier (review of PR #439).
+        Command::RemoveScriptureFavourite { .. }
+        | Command::MoveScriptureFavourite { .. }
+        | Command::ClearScriptureHistory => EditPlan,
         // Approving / dismissing a detection merely stages or drops a scripture
         // candidate — the same privilege as staging scripture, not going live.
         Command::ApproveDetection { .. } | Command::DismissDetection { .. } => SearchScripture,
@@ -175,6 +199,7 @@ pub fn required_permission(cmd: &Command) -> Permission {
         | Command::StageSermonNoteRegeneration { .. }
         | Command::ConfirmSermonNoteRegeneration { .. }
         | Command::DiscardSermonNoteRegeneration { .. } => SaveSermonNotes,
+        Command::MergeTranscripts { .. } => EditTranscripts,
         Command::GetState
         | Command::GetOperatorState
         | Command::GetConsoleThumbnails { .. }
@@ -203,6 +228,13 @@ pub fn required_permission(cmd: &Command) -> Permission {
         | Command::TemplatePlan { .. }
         | Command::DuplicatePlan { .. }
         | Command::ImportPlan { .. }
+        // The plan bundle (FR-139). Importing replaces the plan, exactly like ImportPlan. EXPORT
+        // edits nothing but hands out the whole document (lyrics included) as a portable file,
+        // which is a plan-lifecycle action and not a monitoring read, so it is the same tier.
+        | Command::ExportPlan { .. }
+        | Command::BeginPlanBundleImport { .. }
+        | Command::AppendPlanBundleItems { .. }
+        | Command::CommitPlanBundleImport { .. }
         // Item Undo/Redo (86ajy0hxg) reverse/replay a plan edit — the same EditPlan privilege
         // as the edits themselves; no role may undo a change it could not have made.
         | Command::UndoPlan

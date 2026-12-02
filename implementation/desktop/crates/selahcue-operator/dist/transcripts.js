@@ -82,6 +82,7 @@
   var rowsHost = document.getElementById("tr-log-rows");
   var bottomSpacer = document.getElementById("tr-log-bottom-spacer");
   var liveEl = document.getElementById("tr-detail-live");
+  var pendingAnnounce = null; // 17tnw2bm3y3: prefixed to the next "Opened …" announcement
 
   // Detected scripture (86akgqdxr) — see the "Detected scripture" section below.
   var detEmptyEl = document.getElementById("tr-detections-empty");
@@ -179,12 +180,17 @@
     if (transcripts.length === 0) return;
     transcripts.forEach(function (t) { listEl.appendChild(trCard(t)); });
   }
+  var listLoadPromise = Promise.resolve();
+  // A fresh read even when one is already in flight: wait for it, then read again.
+  function reloadList() {
+    return listLoadPromise.then(loadList, loadList);
+  }
   function loadList() {
-    if (loading) return Promise.resolve();
+    if (loading) return listLoadPromise;
     loading = true;
     listEl.setAttribute("aria-busy", "true");
     errorEl.hidden = true;
-    return invoke("transcript_list")
+    return (listLoadPromise = invoke("transcript_list")
       .then(function (rows) {
         transcripts = Array.isArray(rows) ? rows : [];
         renderList();
@@ -199,7 +205,7 @@
         errorEl.hidden = false;
         loading = false;
         listEl.setAttribute("aria-busy", "false");
-      });
+      }));
   }
   if (retryBtn) retryBtn.addEventListener("click", loadList);
 
@@ -269,11 +275,12 @@
     }
     return Math.min(pos, fenN - 1);
   }
-  function estRowHeight(text) {
+  function estRowHeight(text, hasGap) {
     var len = (text || "").length || 1;
     var lines = Math.max(1, Math.ceil(len / CHARS_PER_LINE));
-    return lines * LINE_HEIGHT_PX + ROW_VPAD;
+    return lines * LINE_HEIGHT_PX + ROW_VPAD + (hasGap ? GAP_MARKER_PX : 0);
   }
+  var GAP_MARKER_PX = 30; // .tr-gap: 18px line + 4px padding + 10px margin, less a little
   // D4's "free improvement" (ADR-0026): calibrate CHARS_PER_LINE ONCE per transcript, from the
   // REAL rendered column width, before the first row is placed — safe under I1/I2, since it runs
   // before any row exists and only sets the STARTING baseline every future estimate is computed
@@ -323,7 +330,7 @@
     heights = new Int32Array(fenN);
     fenwick = new Int32Array(fenN + 1);
     for (var i = 0; i < fenN; i++) {
-      heights[i] = estRowHeight(segs[i].text);
+      heights[i] = estRowHeight(segs[i].text, segs[i].gapBeforeMs != null);
       fenAdd(i, heights[i]);
     }
     measuredIds = Object.create(null);
@@ -445,6 +452,13 @@
     var row = el("div", "tr-line");
     row.dataset.segId = String(s.id);
     row._idx = idx;
+    // 17tnw2bm3y3: listening was off just before this segment (a merged transcript's seam).
+    if (s.gapBeforeMs != null) {
+      row.classList.add("tr-line-has-gap");
+      var gap = el("div", "tr-gap", "Listening paused for " + fmtTimestamp(s.gapBeforeMs).replace(/^0/, ""));
+      gap.setAttribute("role", "separator");
+      row.appendChild(gap);
+    }
     row.appendChild(el("span", "tr-line-t", fmtTimestamp(s.start_ms)));
     // 86akgqdxr: the "editable correction layer" 86ajtxzrn's schema reserved, made REACHABLE
     // from this screen — read-only in this ticket (see the linked follow-up for actual editing).
@@ -903,8 +917,17 @@
         segs.forEach(function (s) {
           if (Object.prototype.hasOwnProperty.call(corrById, s.id)) s.correctedText = corrById[s.id];
         });
+        // 17tnw2bm3y3: a merged transcript's gap markers, placed on the segment after each gap.
+        var gapBefore = {};
+        (Array.isArray(t.gaps) ? t.gaps : []).forEach(function (g) {
+          if (g.before_segment_id != null) gapBefore[g.before_segment_id] = g.gap_ms;
+        });
+        segs.forEach(function (s) {
+          if (Object.prototype.hasOwnProperty.call(gapBefore, s.id)) s.gapBeforeMs = gapBefore[s.id];
+        });
         buildHeights();
         renderDetailHeader(t);
+        renderMergeControls(t);
         // 86akgqdxr: detections + the saved draft's real content, alongside the transcript — one
         // workspace, not three separate places to piece together.
         renderDetections(t);
@@ -912,8 +935,11 @@
         renderWindow(0, Math.min(segs.length, WINDOW_ROWS));
         logEl.scrollTop = 0; // D5-exempt(init): before any scroll/animation can exist on this container
         logEl.focus();
-        liveEl.textContent = "Opened " + (t.label || "transcript") + ", " + fmtSegCount(segs.length) +
+        // 17tnw2bm3y3: an action that reopened this transcript (a merge) leads the announcement.
+        liveEl.textContent = (pendingAnnounce ? pendingAnnounce + " " : "") +
+          "Opened " + (t.label || "transcript") + ", " + fmtSegCount(segs.length) +
           ", " + (Array.isArray(t.detections) ? t.detections.length : 0) + " detected reference(s).";
+        pendingAnnounce = null;
       })
       .catch(function (e) {
         console.error("[SelahCue] transcript_get failed", e);
@@ -932,6 +958,118 @@
     // (always present) rather than leaving focus on a now-hidden element.
     var focusTarget = listEl.querySelector(".tr-card-open") || retryBtn;
     if (focusTarget) focusTarget.focus();
+  });
+
+  // ---------- Merge the next transcript in (17tnw2bm3y3) ----------
+  // One sermon saved as two transcripts because listening stopped and restarted: fold the one
+  // recorded right after this one back into it. The host does the merge and is the judge of
+  // what may merge; this only offers it when the loaded list says it can work (both finished,
+  // and the other is the very next transcript by start time).
+  var mergeBtn = document.getElementById("tr-merge-next");
+  var mergeBox = document.getElementById("tr-merge-confirm");
+  var mergeText = document.getElementById("tr-merge-confirm-text");
+  var mergeGo = document.getElementById("tr-merge-go");
+  var mergeCancel = document.getElementById("tr-merge-cancel");
+  var mergeErr = document.getElementById("tr-merge-error");
+  var notesPartialEl = document.getElementById("tr-notes-partial");
+  var mergeInto = null, mergeFrom = null, merging = false;
+  // The exact pair the open confirm step names. Merge sends only this pair, so a re-read that
+  // re-picks the next transcript can never redirect a click to one the operator was not shown.
+  var confirmPair = null;
+  function nextTranscriptAfter(t) {
+    var ordered = transcripts.slice().sort(function (a, b) {
+      return (a.started_at_ms - b.started_at_ms) || (a.id - b.id);
+    });
+    for (var i = 0; i < ordered.length; i++) {
+      if (ordered[i].id === t.id) return ordered[i + 1] || null;
+    }
+    return null;
+  }
+  function closeMergeConfirm() {
+    confirmPair = null;
+    if (mergeGo) mergeGo.hidden = false;
+    if (mergeBox) mergeBox.hidden = true;
+    if (mergeErr) { mergeErr.hidden = true; mergeErr.textContent = ""; }
+  }
+  var mergeDetail = null; // the open transcript the merge controls were last built for
+  function renderMergeControls(t) {
+    closeMergeConfirm();
+    if (notesPartialEl) notesPartialEl.hidden = !t.notes_partial;
+    mergeDetail = t;
+    syncMergeButton();
+  }
+  function syncMergeButton() {
+    var t = mergeDetail;
+    if (!t) return;
+    var next = t.ended_at_ms != null ? nextTranscriptAfter(t) : null;
+    mergeInto = next && next.ended_at_ms != null ? t : null;
+    mergeFrom = mergeInto ? next : null;
+    if (mergeBtn) mergeBtn.hidden = !mergeFrom;
+  }
+  if (mergeBtn) mergeBtn.addEventListener("click", function () {
+    if (!mergeFrom || !mergeInto || merging) return;
+    // Re-read the list so the notes warning reflects the store now, not when the list loaded
+    // (Shadow, review round 1). If B is no longer next (merged elsewhere, a new one started),
+    // the button updates instead of opening a confirm step for a merge that would be refused.
+    var clickedId = openId;
+    mergeBtn.disabled = true;
+    reloadList()
+      .then(function () {
+        // Still the transcript the operator clicked on, and the list actually read (a failed read
+        // keeps the old list): only then offer the merge.
+        if (openId !== clickedId || !errorEl.hidden) return;
+        syncMergeButton();
+        if (mergeFrom && mergeInto) openMergeConfirm();
+      })
+      .then(function () { mergeBtn.disabled = false; }, function () { mergeBtn.disabled = false; });
+  });
+  function openMergeConfirm() {
+    var gapMs = Math.max(0, mergeFrom.started_at_ms - mergeInto.ended_at_ms);
+    var text = "\u201c" + (mergeFrom.label || "Untitled transcript") + "\u201d (" + fmtDate(mergeFrom.started_at_ms) +
+      ") will be added to the end of this transcript, after a " + fmtDuration(0, gapMs) +
+      " gap marker, and then removed from the list. This cannot be undone.";
+    text += mergeFrom.notes_generated
+      ? " Its sermon notes will be discarded; this transcript\u2019s notes are kept."
+      : " If it has sermon notes, they will be discarded; this transcript\u2019s notes are kept.";
+    mergeText.textContent = text;
+    confirmPair = { intoId: mergeInto.id, fromId: mergeFrom.id };
+    mergeGo.hidden = false;
+    mergeErr.hidden = true;
+    mergeBox.hidden = false;
+    mergeGo.focus();
+  }
+  if (mergeCancel) mergeCancel.addEventListener("click", function () {
+    closeMergeConfirm();
+    if (mergeBtn) mergeBtn.focus();
+  });
+  if (mergeGo) mergeGo.addEventListener("click", function () {
+    if (merging || !confirmPair) return;
+    merging = true;
+    mergeGo.disabled = true;
+    var intoId = confirmPair.intoId, fromId = confirmPair.fromId;
+    invoke("transcript_merge", { intoId: intoId, fromId: fromId })
+      .then(function (r) {
+        if (!r || !r.ok) {
+          mergeErr.textContent = (r && r.message) || "The merge did not happen.";
+          mergeErr.hidden = false;
+          // This confirm step is now stale: retire its Merge so it cannot be sent again, and let
+          // the button (re-read below) open a fresh one if a merge is still possible.
+          confirmPair = null;
+          mergeGo.hidden = true;
+          return reloadList().then(syncMergeButton);
+        }
+        closeMergeConfirm();
+        return reloadList().then(function () {
+          if (openId === intoId) { pendingAnnounce = "Transcripts merged."; openTranscript(intoId); }
+          else liveEl.textContent = "Transcripts merged.";
+        });
+      })
+      .catch(function (e) {
+        console.error("[SelahCue] transcript_merge failed", e);
+        mergeErr.textContent = "The merge did not happen. Check the connection and try again.";
+        mergeErr.hidden = false;
+      })
+      .then(function () { merging = false; mergeGo.disabled = false; });
   });
 
   // ---------- Generate Sermon Notes from this stored transcript (86akcffy0; FR-122/130) --------
@@ -1361,7 +1499,7 @@
       (currentDraft.degraded ? "Draft ready" : "Sermon notes ready")));
     r.appendChild(ready);
     renderDraftHeader(r);
-    renderRegenerationBanner(r);
+    renderRegenerationPending(r);
     if (d.summary) {
       r.appendChild(el("p", "pp-gen-summary", d.summary));
     } else if (showEmptyState && hasEmptySectionCaveat(d, "Summary")) {
@@ -1731,34 +1869,173 @@
   // there is no "navigate away and back" recovery path on THIS surface at all if the banner
   // itself is what gets wiped.
   var regenError = null;
-  function renderRegenerationBanner(host) {
+  // 17tnw2bm4bd (owner, 2026-11-29): the accept/discard decision is a DIALOG (the shared scDialog
+  // in app.js), no longer an inline banner. Everything else is unchanged: nothing is replaced or
+  // discarded until the operator presses "Use this draft" or "Keep my current notes" (each still a
+  // separate host command), a refusal stays INLINE in the dialog with both buttons reachable, and
+  // the new draft also stays drawn in #tr-gen-result behind it. Esc / × ("Decide later") only
+  // closes the dialog: the regeneration stays pending, and "Review new draft" reopens it. While it
+  // is open the `.pm-confirm-back` sentinel keeps every plain live key (B, Esc Esc, Enter, arrows)
+  // from reaching Live; only the Ctrl/Cmd+Shift emergency chords pierce.
+  // The shared dialog helpers live in app.js; these two fall back to plain DOM when it is absent
+  // (scripts/test_pilot_access.js loads this file on its own in a fake DOM).
+  function dlgFocus(n) {
+    if (!n) return;
+    if (typeof window.scDialogFocus === "function") window.scDialogFocus(n); else if (n.focus) n.focus();
+  }
+  function dlgHeader(o) {
+    if (typeof window.scDialogHeader === "function") return window.scDialogHeader(o);
+    var head = el("div", "sc-dlg-head");
+    var title = el("h2", "sc-dlg-title " + o.titleClass, o.title);
+    title.id = o.titleId;
+    head.appendChild(title);
+    var x = el("button", "sc-dlg-x", "✕");
+    x.type = "button";
+    x.id = o.closeId;
+    x.setAttribute("aria-label", o.closeLabel);
+    head.appendChild(x);
+    return { head: head, title: title, x: x };
+  }
+  var regenDialog = null;   // the open scDialog handle, or null
+  var regenAutoOpen = false; // open it when the next pending draft renders (a fresh result only)
+  function renderRegenerationPending(host) {
     if (!currentDraft.pendingConfirmation) return;
+    var row = el("div", "tr-regen-pending");
+    row.appendChild(el("p", "pp-gen-note", "A new draft is waiting for your decision. Your saved notes have not changed."));
+    var review = el("button", "pp-gen-edit-btn", "Review new draft");
+    review.type = "button";
+    review.id = "tr-gen-regen-review";
+    review.addEventListener("click", function () { openRegenDialog(); });
+    row.appendChild(review);
+    // Review fix 2: a refusal is also kept on the page, so it is never lost once the dialog is
+    // closed with "Decide later". Hidden while the dialog (which shows it too) is open.
+    if (regenError) {
+      var rowErr = el("p", "pp-gen-regen-error", regenError);
+      rowErr.id = "tr-gen-regen-row-error";
+      rowErr.setAttribute("role", "alert");
+      rowErr.hidden = !!regenDialog;
+      row.appendChild(rowErr);
+    }
+    host.appendChild(row);
+  }
+  function syncRegenRowError() {
+    var rowErr = document.getElementById("tr-gen-regen-row-error");
+    if (rowErr) rowErr.hidden = !!regenDialog;
+  }
+  // A read-only preview of the NEW (pending) draft inside the dialog, so the decision is made
+  // looking at what would replace the saved notes. Untrusted text → el() / textContent only.
+  function regenPreview() {
+    var d = currentDraft.draft || {};
+    var box = el("div", "tr-regen-preview");
+    box.id = "tr-gen-regen-preview";
+    box.tabIndex = 0;
+    box.setAttribute("aria-label", "New draft");
+    box.appendChild(el("p", "pp-gen-title", d.title || "Sermon notes"));
+    if (d.summary) box.appendChild(el("p", "pp-gen-summary", d.summary));
+    (d.sections || []).forEach(function (sec) {
+      box.appendChild(el("p", "pp-gen-sec-h", sec.heading || ""));
+      var ul = el("ul", "pp-gen-list");
+      (sec.items || []).forEach(function (it) { ul.appendChild(el("li", null, it)); });
+      (sec.points || []).forEach(function (pt) { ul.appendChild(el("li", "pp-gen-point", (pt && pt.text) || "")); });
+      if (ul.childNodes.length) box.appendChild(ul);
+    });
+    return box;
+  }
+  function fillRegenDialog(dlg) {
+    var keep = dlg.querySelector(".tr-dlg-body");
+    if (keep) keep.remove();
     var prev = currentDraft.previousDraft || {};
-    var banner = el("div", "pp-gen-regen-banner");
-    banner.setAttribute("role", "status");
-    banner.appendChild(el("p", "pp-gen-regen-title", "A new draft has been generated."));
-    banner.appendChild(el("p", "pp-gen-regen-desc",
+    var body = el("div", "tr-dlg-body");
+    var desc = el("p", "pp-gen-regen-desc",
       "Your currently saved notes (“" + (prev.title || "Sermon notes") + "”) have " +
-      "not been changed. Use this new draft to replace them, or keep what you already have."));
+      "not been changed. Use this new draft to replace them, or keep what you already have.");
+    desc.id = "tr-gen-regen-desc";
+    body.appendChild(desc);
     if (regenError) {
       var err = el("p", "pp-gen-regen-error", regenError);
+      err.id = "tr-gen-regen-error";
       err.setAttribute("role", "alert");
-      banner.appendChild(err);
+      body.appendChild(err);
     }
+    body.appendChild(regenPreview());
     var actions = el("div", "pp-gen-actions pp-gen-regen-actions");
     var discardBtn = el("button", "pp-gen-regen-discard", "Keep my current notes");
     discardBtn.type = "button";
     discardBtn.id = "tr-gen-regen-discard";
+    discardBtn.disabled = regenActing;
     discardBtn.addEventListener("click", discardRegeneration);
     actions.appendChild(discardBtn);
     var confirmBtn = el("button", "pp-gen-regen-confirm", "Use this draft");
     confirmBtn.type = "button";
     confirmBtn.id = "tr-gen-regen-confirm";
+    confirmBtn.disabled = regenActing;
     confirmBtn.addEventListener("click", confirmRegeneration);
     actions.appendChild(confirmBtn);
-    banner.appendChild(actions);
-    host.appendChild(banner);
+    body.appendChild(actions);
+    dlg.appendChild(body);
+    dlg.setAttribute("aria-describedby", "tr-gen-regen-desc" + (regenError ? " tr-gen-regen-error" : ""));
+    return discardBtn;
   }
+  function openRegenDialog() {
+    if (!currentDraft || !currentDraft.pendingConfirmation || currentDraft.notSaved) return;
+    if (regenDialog) { dlgFocus(document.getElementById("tr-gen-regen-discard")); return; }
+    if (typeof window.scDialog !== "function") return;
+    var api = window.scDialog({
+      title: "A new draft has been generated.",
+      titleId: "tr-gen-regen-title",
+      titleClass: "pp-gen-regen-title",
+      size: "md",
+      className: "tr-dlg pp-gen-regen-banner",
+      backId: "tr-gen-regen-back",
+      closeId: "tr-gen-regen-close",
+      closeLabel: "Decide later (the new draft stays pending)",
+      // Review fix 2: not while Use/Keep is in flight. Its answer (a refusal) is drawn in this
+      // dialog, so the dialog must still be there to show it.
+      onEscape: function () { if (!regenActing) closeRegenDialog(true); },
+    });
+    if (!api) return; // another dialog is up; "Review new draft" reopens it later
+    api.dlg.id = "tr-gen-regen-dialog";
+    regenDialog = api;
+    regenAutoOpen = false;
+    syncRegenRowError();
+    // Keep is focused: the safe default (nothing changes on the host).
+    dlgFocus(fillRegenDialog(api.dlg));
+  }
+  function closeRegenDialog(refocus) {
+    if (!regenDialog) return;
+    var api = regenDialog;
+    regenDialog = null;
+    api.close();
+    syncRegenRowError();
+    if (!refocus) return;
+    var target = document.getElementById("tr-gen-regen-review") || document.getElementById("tr-gen-edit") ||
+      document.getElementById("tr-regenerate");
+    if (target) target.focus();
+  }
+  // After a refused Use/Keep the dialog was refilled while its buttons were busy (disabled, so
+  // they could not take focus): put focus back on the safe default once they are enabled again.
+  function refocusRegenDialog() {
+    if (regenDialog && !regenDialog.dlg.contains(document.activeElement)) {
+      dlgFocus(document.getElementById("tr-gen-regen-discard"));
+    }
+  }
+  // Called after every draft render: keeps the dialog in step with the pending state.
+  function syncRegenDialog() {
+    var pending = !!(currentDraft && currentDraft.pendingConfirmation && !currentDraft.notSaved && !editingDraft);
+    if (!pending) { closeRegenDialog(!!regenDialog); return; }
+    if (regenDialog) {
+      var hadFocus = regenDialog.dlg.contains(document.activeElement);
+      var keep = fillRegenDialog(regenDialog.dlg);
+      if (!hadFocus || !regenDialog.dlg.contains(document.activeElement)) dlgFocus(keep);
+      return;
+    }
+    // Review fix 1: a staged draft that lands while the operator is on another surface (they
+    // pressed Regenerate, then went to the Live Console) must NEVER pop a modal over Live. The
+    // flag is kept; the dialog opens when Transcripts is shown again (trActivate), and "Review new
+    // draft" is always there.
+    if (regenAutoOpen && regenSurfaceActive()) openRegenDialog();
+  }
+  function regenSurfaceActive() { return !!(root && root.classList.contains("active")); }
 
   function applyResolvedRegeneration(res) {
     regenError = null;
@@ -1802,6 +2079,9 @@
         regenActing = false;
         var b = document.getElementById("tr-gen-regen-confirm");
         if (b) { b.disabled = false; b.removeAttribute("aria-busy"); }
+        var k = document.getElementById("tr-gen-regen-discard");
+        if (k) k.disabled = false;
+        refocusRegenDialog();
       });
   }
 
@@ -1828,6 +2108,9 @@
         regenActing = false;
         var b = document.getElementById("tr-gen-regen-discard");
         if (b) { b.disabled = false; b.removeAttribute("aria-busy"); }
+        var c = document.getElementById("tr-gen-regen-confirm");
+        if (c) c.disabled = false;
+        refocusRegenDialog();
       });
   }
 
@@ -1885,6 +2168,7 @@
     renderPdfExport(r);
     draftRendered = true;
     syncGenerateControls();
+    syncRegenDialog();
   }
 
   // Populates `currentDraft` from `transcript_get`'s OWN response (86akgqdxr) — the saved
@@ -1945,6 +2229,8 @@
     // Null ids are conservatively read-only even from a host predating the explicit flag.
     currentDraft.notSaved = res.not_saved === true || currentDraft.transcriptId == null;
     if (currentDraft.notSaved) currentDraft.pendingConfirmation = false;
+    // A freshly staged regeneration opens the decision dialog once (17tnw2bm4bd).
+    regenAutoOpen = !!currentDraft.pendingConfirmation;
     editingDraft = false;
     notesEmptyEl.hidden = true;
     // Quinn D7: a draft now exists for this transcript (saved, or staged over a saved one), so the
@@ -1963,8 +2249,37 @@
     }
   }
 
+  // The consent step ("Review before sending") is a DIALOG (17tnw2bm4bd, owner 2026-11-29; it was an
+  // inline role=group). #tr-gen-preview itself is lifted into a `.pm-confirm-back` scrim and
+  // registered on the shared dialog stack (app.js scDialogOpen), then put back where it lives when
+  // it closes. What is sent, the consent wording and every disabled state are unchanged: the
+  // dialog holds the same nodes openGenPreview always built, and nothing is sent until Confirm.
+  // Esc, × and the backdrop all mean Cancel (nothing leaves the device).
+  var genPreviewMount = null; // { back, handle, parent, next } while it is a dialog
+  function mountGenPreview(box) {
+    if (genPreviewMount || typeof window.scDialogOpen !== "function") return;
+    var back = el("div", "tr-gen-preview-back");
+    back.id = "tr-gen-preview-back";
+    genPreviewMount = { back: back, parent: box.parentNode, next: box.nextSibling, handle: null };
+    back.appendChild(box);
+    document.body.appendChild(back);
+    genPreviewMount.handle = window.scDialogOpen({
+      back: back, dlg: box,
+      onEscape: function () { closeGenPreview(true); },
+      backdrop: function () { closeGenPreview(true); },
+    });
+  }
+  function unmountGenPreview() {
+    var m = genPreviewMount;
+    if (!m) return;
+    genPreviewMount = null;
+    window.scDialogRelease(m.handle);
+    if (m.parent) m.parent.insertBefore(genPreviewBox, m.next && m.next.parentNode === m.parent ? m.next : null);
+    m.back.remove();
+  }
   function closeGenPreview(refocusButton) {
     if (genPreviewBox) { genPreviewBox.hidden = true; genPreviewBox.textContent = ""; }
+    unmountGenPreview();
     syncGenerateControls();
     if (refocusButton) { var entry = genEntryBtn(); if (entry && !entry.hidden) entry.focus(); }
   }
@@ -1978,6 +2293,9 @@
     generateAllowed = false;
     generateHasExistingDraft = false;
     if (genPreviewBox) { genPreviewBox.hidden = true; genPreviewBox.textContent = ""; }
+    unmountGenPreview();
+    closeRegenDialog(false);
+    regenAutoOpen = false;
     if (genResultBox) { genResultBox.hidden = true; genResultBox.textContent = ""; genResultBox.className = "pp-gen-result"; }
     if (generateBtn) { generateBtn.hidden = false; generateBtn.disabled = false; generateBtn.removeAttribute("aria-busy"); }
     draftRendered = false;
@@ -2073,10 +2391,18 @@
     var id = openId;
     var providerName = "the configured provider";
 
-    var heading = el("h3", "pp-gen-preview-title", "Review before sending");
-    heading.id = "tr-gen-preview-title";
+    // The shared dialog header: the title and the one × (Cancel — nothing is sent).
+    var hd = dlgHeader({
+      title: "Review before sending",
+      titleId: "tr-gen-preview-title",
+      titleClass: "pp-gen-preview-title",
+      closeId: "tr-gen-preview-close",
+      closeLabel: "Cancel — send nothing",
+    });
+    var heading = hd.title;
     heading.tabIndex = -1;
-    box.appendChild(heading);
+    hd.x.addEventListener("click", function () { closeGenPreview(true); });
+    box.appendChild(hd.head);
 
     var pilot = pilotUI && pilotUI.current();
     if (pilot && pilot.notes_uses_pilot) {
@@ -2088,13 +2414,15 @@
     var willClamp = typeof limit === "number" && totalChars > limit;
     var sentText = willClamp ? firstUnicodeChars(transcript, limit) : transcript;
 
-    box.appendChild(el("p", "pp-gen-preview-desc",
+    var sendDesc = el("p", "pp-gen-preview-desc",
       willClamp
         ? ("This transcript is " + totalChars.toLocaleString() + " characters. The first " +
            limit.toLocaleString() + " (shown below) will be sent to " + providerName +
            ". Nothing leaves this device until you press Confirm.")
         : ("This exact text (" + totalChars.toLocaleString() + " characters) will be sent to " +
-           providerName + ". Nothing leaves this device until you press Confirm.")));
+           providerName + ". Nothing leaves this device until you press Confirm."));
+    sendDesc.id = "tr-gen-preview-desc";
+    box.appendChild(sendDesc);
 
     // Honest for THIS flow (86akcffy0): the operator explicitly selected this transcript from
     // the Transcripts list, and this is its COMPLETE stored text — every recorded segment, not
@@ -2147,11 +2475,15 @@
     actions.appendChild(confirm);
     box.appendChild(actions);
 
-    box.setAttribute("role", "group");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-modal", "true");
     box.setAttribute("aria-labelledby", "tr-gen-preview-title");
+    box.setAttribute("aria-describedby", "tr-gen-preview-desc");
+    box.classList.add("sc-dlg", "sc-dlg-lg", "tr-dlg");
     box.hidden = false;
+    mountGenPreview(box);
     syncGenerateControls();
-    heading.focus();
+    dlgFocus(heading);
   }
 
   function onGenerate() {
@@ -2204,14 +2536,20 @@
     var confirm = document.getElementById("tr-gen-preview-confirm");
     if (confirm) {
       confirm.disabled = pilotNotesBlocked();
-      if (confirm.disabled && document.activeElement === confirm && notice) {
-        notice.tabIndex = -1; notice.focus();
+      if (confirm.disabled && document.activeElement === confirm) {
+        // Review fix 4: while the step is a dialog, the page notice is behind its scrim; keep focus
+        // inside, on the dialog's own pilot line (or Cancel).
+        var inDialog = genPreviewMount && previewNote && !previewNote.hidden ? previewNote :
+          (genPreviewMount ? document.getElementById("tr-gen-preview-cancel") : notice);
+        if (inDialog) { if (inDialog === previewNote || inDialog === notice) inDialog.tabIndex = -1; inDialog.focus(); }
       }
     }
     syncGenerateControls();
   }
   if (pilotUI) pilotUI.watch(function () { return root.classList.contains("active"); }, syncPilotAccess);
   window.trActivate = function () {
+    // A regeneration staged while another surface was showing opens its decision now (fix 1).
+    if (regenAutoOpen && currentDraft && currentDraft.pendingConfirmation && !regenDialog) syncRegenDialog();
     if (pilotUI) pilotUI.visibilityChanged();
     showList();
     loadList();

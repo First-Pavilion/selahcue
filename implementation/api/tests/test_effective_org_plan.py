@@ -35,13 +35,17 @@ def church(zone="UTC", *, pk=None):
     )
 
 
-def licence(org, code="FREE", *, length=30):
+def licence(org, code="FREE", *, length=30, at=NOW):
+    # `at` anchors the licence's validity window. Tests that pass an explicit clock keep the
+    # fixed NOW; tests that go through the real wall clock (HTTP views, device-token
+    # authentication, a subprocess) pass `timezone.now()` so the licence never expires
+    # under them as the calendar moves on (17tnw2bmgen).
     key = uuid4().hex
     row = AppLicenseKey.objects.create(
         customer=org, key_type=LicenseKeyType.PAID, status=LicenseKeyStatus.ACTIVATED,
         key_prefix="fixture", key_suffix="0000", masked_key="fixture...0000",
         secret_hash="fixture", secret_fingerprint=key,
-        starts_at=NOW-timedelta(days=5), expires_at=NOW+timedelta(days=length),
+        starts_at=at-timedelta(days=5), expires_at=at+timedelta(days=length),
         generated_by_actor_id="fixture", generated_reason="Weekly fixture", idempotency_key=key,
         feature_scope="CHURCH",
     )

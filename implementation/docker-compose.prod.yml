@@ -51,6 +51,10 @@ x-api-env: &api-env
   SECURE_HSTS_INCLUDE_SUBDOMAINS: ${SECURE_HSTS_INCLUDE_SUBDOMAINS:-0}
   SECURE_HSTS_PRELOAD: ${SECURE_HSTS_PRELOAD:-0}
   SELAHCUE_ENTITLEMENT_SIGNING_KEY: ${SELAHCUE_ENTITLEMENT_SIGNING_KEY:?set SELAHCUE_ENTITLEMENT_SIGNING_KEY}
+  # Public beta (DEC-020): both set (BETA, 2027-05-06T00:00:00+00:00) grants new churches the
+  # beta plan; either empty switches it off and new churches get plain Free. Read at process start.
+  SELAHCUE_BETA_PLAN_CODE: ${SELAHCUE_BETA_PLAN_CODE:-}
+  SELAHCUE_BETA_ENDS_AT: ${SELAHCUE_BETA_ENDS_AT:-}
   SQL_ENGINE: django.db.backends.postgresql
   SQL_HOST: db
   SQL_PORT: "5432"
@@ -68,6 +72,12 @@ x-api-env: &api-env
   DEFAULT_EMAIL: ${DEFAULT_EMAIL:-info@firstpavitech.com}
   SELAHCUE_PILOT_REGISTRATION_ENABLED: "0"
   SELAHCUE_PILOT_GRANT_ENABLED: "0"
+  # Sentry error reporting (17tnw2bme8h). Empty DSN = off: the SDK is never imported and nothing
+  # is sent. SENTRY_ENVIRONMENT empty = the ENVIRONMENT value; SENTRY_RELEASE empty =
+  # selahcue-api@<package version>. What a report contains: docs/ops/DEPLOYMENT.md section 6e.
+  SENTRY_DSN: ${SENTRY_DSN:-}
+  SENTRY_ENVIRONMENT: ${SENTRY_ENVIRONMENT:-}
+  SENTRY_RELEASE: ${SENTRY_RELEASE:-}
 
 # Shared by every process that runs the API image: web, worker, beat, migrate.
 x-api-common: &api-common

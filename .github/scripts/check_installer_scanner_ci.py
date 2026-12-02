@@ -49,10 +49,10 @@ BASELINE_SIGNATURES = frozenset({
     "SELAHCUE_UNSAFE_STT_DEVELOPER_OVERRIDE_V1",
 })
 OPERATOR = "implementation/desktop/crates/selahcue-operator"
+# The NDI runtime dll left this baseline with 17tnw2bmc7j: no installer bundles NDI any more.
 BASELINE_TARGETS = frozenset({
     f"{OPERATOR}/target/release/selahcue-operator.exe",
     f"{OPERATOR}/binaries/selahcue-output-*.exe",
-    f"{OPERATOR}/binaries/Processing.NDI.Lib.x64.dll",
     f"{OPERATOR}/target/release/bundle/nsis/*-setup.exe",
 })
 POLICY_FIELDS = (
@@ -68,14 +68,14 @@ def check_scanner_policy(policy: dict) -> None:
     assert BASELINE_SIGNATURES <= declared, "lost declared scanner baseline signature"
     assert BASELINE_SIGNATURES <= policy["REQUIRED_SIGNATURES"], "lost required scanner baseline signature"
     assert policy["REQUIRED_SIGNATURE_COUNT"] >= 9, "scanner signature floor below9"
-    assert policy["SELF_TEST_CASE_FLOOR"] >= 47, "scanner self-test floor below47"
+    assert policy["SELF_TEST_CASE_FLOOR"] >= 46, "scanner self-test floor below46"
     assert {"utf-8", "utf-16-le"} <= set(policy["ENCODINGS"]), "lost baseline encoding"
     assert {"utf-8", "utf-16-le"} <= policy["REQUIRED_ENCODINGS"], "lost encoding pin"
     assert policy["REQUIRED_ENCODING_COUNT"] >= 2, "encoding floor below2"
     targets = {name: minimum for name, minimum, _reason in policy["TARGETS"]}
     assert BASELINE_TARGETS <= targets.keys(), "lost baseline artifact target"
     assert BASELINE_TARGETS <= policy["REQUIRED_TARGETS"], "lost baseline target pin"
-    assert policy["REQUIRED_TARGET_COUNT"] >= 4, "target floor below4"
+    assert policy["REQUIRED_TARGET_COUNT"] >= 3, "target floor below3"
     assert all(targets[name] >= 1_000_000 for name in BASELINE_TARGETS), "lowered target byte floor"
     assert policy["MIN_ARTEFACT_BYTES"] >= 1_000_000, "lowered artifact byte floor"
     assert policy["ARTEFACT_FLOOR_MINIMUM"] >= 1_000_000, "lowered floor pin"
@@ -111,7 +111,7 @@ def scanner_policy_controls() -> int:
     removed = next(iter(BASELINE_TARGETS))
     mutant["TARGETS"] = tuple(row for row in mutant["TARGETS"] if row[0] != removed)
     mutant["REQUIRED_TARGETS"] -= {removed}
-    mutant["REQUIRED_TARGET_COUNT"] = 3
+    mutant["REQUIRED_TARGET_COUNT"] = 2
     mutants.append(mutant)
     mutant = deepcopy(policy)
     mutant["TARGETS"] = tuple((name, 0, reason) for name, _minimum, reason in mutant["TARGETS"])
@@ -160,7 +160,7 @@ def main() -> None:
         except AssertionError:
             continue
         raise AssertionError("a broken CI control passed")
-    print(f"installer scanner CI: 8 event/path cases, {len(mutations)} rejected wiring bypasses and {baseline_mutants} rejected scanner baseline regressions passed (9 signatures/47 controls)")
+    print(f"installer scanner CI: 8 event/path cases, {len(mutations)} rejected wiring bypasses and {baseline_mutants} rejected scanner baseline regressions passed (9 signatures/46 controls)")
 
 
 if __name__ == "__main__":

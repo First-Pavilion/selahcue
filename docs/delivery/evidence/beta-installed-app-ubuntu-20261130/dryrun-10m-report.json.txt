@@ -1,0 +1,19 @@
+verdict: INCONCLUSIVE  METRIC-003: inconclusive  METRIC-001: pass
+continuous span 600s of 600s requested; window 50.0s (scaled: duration/12 = 50.0s (run shorter than 12 h)); 21 samples; 1 segment(s)
+  total            private  first    382.5 MiB  last    803.0 MiB  growth   +9.90%  fitted  +12.05%  slope +583.05 MiB/h
+  total            rss      first    609.1 MiB  last   1158.6 MiB  growth   +6.69%  fitted   +8.13%  slope +583.05 MiB/h
+  total            fds 111->134 (max 134)  threads 86->109 (max 110)
+  operator         private  first     68.3 MiB  last     70.4 MiB  growth   +0.04%  fitted   +0.04%  slope +0.20 MiB/h
+  operator         rss      first    163.5 MiB  last    196.9 MiB  growth   +0.01%  fitted   +0.02%  slope +0.20 MiB/h
+  operator         fds 41->49 (max 49)  threads 28->27 (max 28)
+  output           private  first    295.9 MiB  last    367.8 MiB  growth  +12.06%  fitted  +13.81%  slope +296.68 MiB/h
+  output           rss      first    357.5 MiB  last    435.8 MiB  growth   +9.99%  fitted  +11.44%  slope +296.68 MiB/h
+  output           fds 36->36 (max 36)  threads 41->41 (max 41)
+  webview-content  private  first      8.0 MiB  last    355.1 MiB  growth  +10.15%  fitted  +13.20%  slope +286.17 MiB/h
+  webview-content  rss      first     42.5 MiB  last    478.8 MiB  growth   +7.39%  fitted   +9.61%  slope +286.16 MiB/h
+  webview-content  fds 13->28 (max 28)  threads 6->32 (max 33)
+  webview-network  private  first     10.3 MiB  last      9.7 MiB  growth   +0.00%  fitted   +0.00%  slope +0.00 MiB/h
+  webview-network  rss      first     45.6 MiB  last     47.1 MiB  growth   +0.00%  fitted   +0.00%  slope +0.00 MiB/h
+  webview-network  fds 21->21 (max 21)  threads 11->9 (max 11)
+output checks 76 (content 72), unintended blanks 0, blackout failures 0; detector controls 2/2; steps 60, step errors 0
+INCONCLUSIVE: run of 600s is shorter than the 12 h METRIC-003 definition: scaled-window growth is indicative only (it would read: total: growth 9.90% >= 5.0%; total: fitted growth 12.05% >= 5.0% (steady leak); output: growth 12.06% >= 5.0%; output: fitted growth 13.81% >= 5.0% (steady leak))

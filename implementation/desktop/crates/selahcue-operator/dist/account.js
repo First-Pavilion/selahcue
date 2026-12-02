@@ -6,6 +6,8 @@
     invalid_credentials: "The email or password could not be verified.",
     account_not_active: "This account can’t sign in yet. Check your email for a verification link or contact your administrator.",
     unknown_key: "We don’t recognise that key. Check for typos or ask your administrator for a new one.",
+    // Refused for a device that is already activated (a refresh after the beta, for example).
+    policy_denied_activated: "This computer isn’t included in your church’s current plan. On the Free plan, only the first computer you set up stays connected. SelahCue keeps working here, but it can’t refresh its licence or use cloud features.",
     policy_denied: "This device could not be activated under the organisation’s activation policy. Ask your administrator for help.",
     permission_denied: "This account doesn’t have permission to activate this device. Ask your administrator for help.",
     no_active_license: "This account has no active SelahCue plan. Ask your administrator to check the plan.",
@@ -58,6 +60,45 @@
       inactive: "Licence inactive",
     },
   };
+
+  const months = ["January", "February", "March", "April", "May", "June", "July", "August",
+    "September", "October", "November", "December"];
+
+  // "5 May 2027" in UTC. Built by hand so the month name never depends on the ICU locale data
+  // (en-GB abbreviates September as "Sept" in newer engines). Unparseable input comes back
+  // unchanged, so a surprising value is shown rather than hidden.
+  // Only an explicit UTC marker or numeric offset is trusted: a timezone-less value would be read
+  // as local time and shift the day.
+  const zoned = /(Z|[+-]\d{2}:\d{2})$/;
+
+  // The error text for the view. POLICY_DENIED on an already-activated device (credential present)
+  // can only come from a refresh or another call on it, never from activating.
+  function viewError(view) {
+    const code = view.error_code;
+    return code === "policy_denied" && view.device_state === "credential_present" ?
+      errors.policy_denied_activated : errors[code];
+  }
+
+  function formatAccountDate(rfc3339) {
+    if (typeof rfc3339 !== "string" || !zoned.test(rfc3339)) return rfc3339;
+    const when = new Date(rfc3339);
+    if (Number.isNaN(when.getTime())) return rfc3339;
+    return when.getUTCDate() + " " + months[when.getUTCMonth()] + " " + when.getUTCFullYear();
+  }
+
+  // An exclusive end such as the plan end: the last day it covers is the day before the instant,
+  // so midnight UTC on 6 May reads "5 May 2027".
+  function formatAccountEndDate(rfc3339) {
+    if (typeof rfc3339 !== "string" || !zoned.test(rfc3339)) return rfc3339;
+    const when = new Date(rfc3339);
+    if (Number.isNaN(when.getTime())) return rfc3339;
+    return formatAccountDate(new Date(when.getTime() - 1).toISOString());
+  }
+
+  function planLine(view) {
+    if (!view.plan_label) return null;
+    return view.plan_ends_at ? view.plan_label + " until " + formatAccountEndDate(view.plan_ends_at) : view.plan_label;
+  }
 
   function needsSignIn(view) {
     return view.device_state === "reauthentication_needed" || view.error_code === "reauthentication_required";
@@ -267,7 +308,7 @@
   }
 
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { createAccount };
+    module.exports = { createAccount, formatAccountDate, formatAccountEndDate };
     return;
   }
 
@@ -284,16 +325,46 @@
   let lastSource = null;
   let lastStage = null;
   let returnFocus = null;
+  // 17tnw2bm4bd (owner, 2026-11-29; overrides A0–A8's "no overlay, scrim, or focus trap"): the setup
+  // card is a DIALOG, both on first run and when opened from Settings › Account. #account-first-run
+  // is its scrim (moved to <body>, outside the console) and the card is the dialog; while it is up
+  // it is on the shared dialog stack (app.js scDialogOpen), so the `.pm-confirm-back` sentinel
+  // keeps B, Esc Esc, Enter and the arrows from reaching Live from a focused card control (they
+  // used to), the scrim stops 56px above the emergency bar, Tab stays inside, and Esc (or the ×)
+  // does what the card's own dismiss button says ("Skip — set up later", "Continue offline",
+  // "Back to Account"). Only the Ctrl/Cmd+Shift emergency chords pierce.
+  let dialogHandle = null;
+  const closeX = $("account-close");
+  document.body.append(firstRun);
+  firstRun.removeAttribute("aria-label"); // a scrim, not a page region; the card names itself
+  card.setAttribute("role", "dialog");
+  card.setAttribute("aria-modal", "true");
+  card.classList.add("sc-dlg", "sc-dlg-md");
+  for (const heading of card.querySelectorAll("[data-account-view] > h2")) {
+    heading.id = "account-view-title-" + heading.parentElement.dataset.accountView;
+  }
+  function dismissFromKeyboard() {
+    const dismiss = $("account-dismiss");
+    if (dismiss && !dismiss.hidden && !dismiss.disabled) dismiss.click();
+  }
+  function syncDialog(open) {
+    if (open && !dialogHandle && typeof window.scDialogOpen === "function") {
+      dialogHandle = window.scDialogOpen({ back: firstRun, dlg: card, onEscape: dismissFromKeyboard });
+    } else if (!open && dialogHandle) {
+      window.scDialogRelease(dialogHandle);
+      dialogHandle = null;
+    }
+  }
 
   function put(id, value) {
     const element = $(id);
     if (element.textContent !== value) element.textContent = value;
   }
 
-  function optionalField(id, value) {
+  function optionalField(id, value, text = value) {
     const field = $(id);
     field.closest("dl > div").hidden = value == null || value === "";
-    put(id, value ?? "");
+    put(id, text ?? "");
     if (field.tagName === "TIME") field.dateTime = value ?? "";
   }
 
@@ -325,10 +396,13 @@
     $("account-entitlement-chip").hidden = view.entitlement_state !== "current";
     $("account-status-banner").classList.toggle("account-entitlement-current",
       view.device_state === "credential_present" && view.entitlement_state === "current");
-    optionalField("account-plan-label", view.plan_label);
+    optionalField("account-plan-label", planLine(view));
     optionalField("account-license-status", statuses.license[view.license_state]);
-    optionalField("account-license-expiry", view.license_expires_at);
-    optionalField("account-manifest-expiry", view.manifest_expires_at);
+    // The <time> keeps the machine-readable value; the text is the readable date.
+    optionalField("account-license-expiry", view.license_expires_at,
+      view.license_expires_at && formatAccountDate(view.license_expires_at));
+    optionalField("account-manifest-expiry", view.manifest_expires_at,
+      view.manifest_expires_at && formatAccountDate(view.manifest_expires_at));
     optionalField("account-last-checked", view.last_checked_at);
     const counts = Number.isInteger(view.instances_used) && Number.isInteger(view.instance_limit);
     optionalField("account-instance-count", counts ? view.instances_used + " of " + view.instance_limit + " used" : null);
@@ -341,7 +415,7 @@
     }
     let issue = "";
     if (localError) issue = errors.worker_unavailable;
-    else if (view.error_code) issue = errors[view.error_code] || "SelahCue couldn’t confirm the account status.";
+    else if (view.error_code) issue = viewError(view) || "SelahCue couldn’t confirm the account status.";
     setError("account-status-error", state.source === "settings" ? "" : issue);
     setError("account-preparation-error", errors[view.preparation_error_code] || "");
     put("account-cleanup-status", errors[view.cleanup_error_code] ||
@@ -373,16 +447,16 @@
       enrollmentKey.value = "";
       if (stage === "signIn" && formError === "reauthentication_required") $("account-email").value = "";
     }
-    if (locationChanged && source) {
-      (source === "startup" ? firstRun : $("account-settings-setup")).append(card);
-    }
-    firstRun.hidden = source !== "startup";
-    firstRun.parentElement.classList.toggle("account-first-run-open", source === "startup");
+    // Release BEFORE hiding: the sentinel class sets display, which would defeat [hidden].
+    if (!source) syncDialog(false);
+    firstRun.hidden = !source;
     card.hidden = !source;
+    if (source) syncDialog(true);
     card.classList.toggle("account-card-pending", stage === "pending");
     for (const item of card.querySelectorAll("[data-account-view]")) {
       item.hidden = item.dataset.accountView !== stage;
     }
+    card.setAttribute("aria-labelledby", "account-view-title-" + stage);
     if (stage === "enroll" && (locationChanged || stageChanged)) {
       $("account-device-display-name").value = view.display_name || "";
     }
@@ -402,10 +476,10 @@
     $("account-email").setAttribute("aria-invalid", String(formError === "invalid_credentials"));
     password.setAttribute("aria-invalid", String(formError === "invalid_credentials"));
     enrollmentKey.setAttribute("aria-invalid", String(formError === "unknown_key"));
-    put("account-policy-message", errors[view.error_code] || errors.policy_denied);
+    put("account-policy-message", viewError(view) || errors.policy_denied);
     put("account-offline-message", errors[view.error_code] || errors.network_unavailable);
     put("account-attention-message", localError ? errors.worker_unavailable :
-      errors[view.error_code] || "Check your device status in Settings › Account, or try setting up again.");
+      viewError(view) || "Check your device status in Settings › Account, or try setting up again.");
     for (const form of forms) {
       form.querySelector("button[type=submit]").disabled = state.operationPending || view.operation_state === "busy";
     }
@@ -415,6 +489,8 @@
     const dismiss = $("account-dismiss");
     dismiss.textContent = source === "settings" ? "Back to Account" :
       showRetry ? "Continue offline" : "Skip — set up later";
+    // The shared dialog × does exactly what the dismiss button says.
+    closeX.setAttribute("aria-label", dismiss.textContent);
     dismiss.classList.toggle("account-action-secondary", showRetry);
     $("account-skip-retry").hidden = !state.skipError;
     const skipMessage = state.skipError ? "Setup was closed, but SelahCue couldn’t remember your choice." :
@@ -446,6 +522,12 @@
       } else if (feedback.top < bounds.top) {
         region.scrollTop += Math.floor(feedback.top - bounds.top);
       }
+    }
+    // A modal dialog takes focus when it opens, including the first-run one that opens without a
+    // focus request: otherwise focus stays on the console behind the scrim.
+    if (source && locationChanged && !card.contains(document.activeElement)) {
+      const heading = card.querySelector("[data-account-view]:not([hidden]) h2");
+      if (heading) heading.focus({ preventScroll: true });
     }
     lastStage = stage;
     lastSource = source;
@@ -485,6 +567,7 @@
   });
 
   $("account-dismiss").onclick = () => account.dismiss();
+  closeX.onclick = () => $("account-dismiss").click();
   $("account-skip-retry").onclick = () => account.dismiss();
   $("account-card-retry").onclick = () => account.retry();
   $("account-start-setup").onclick = () => account.openSettings();

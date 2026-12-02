@@ -364,3 +364,5 @@ ADR-0027's own list ("Needed before Accepted") adds the independent re-review an
 ## Rollback
 
 Docs only today. Once built: minting can be switched off per provider (the desktop falls back to on-device transcription; notes show "unavailable"), and settlement tables are additive. Revoking every `ProviderCredential` stops new sessions but not open ones (D3).
+
+**Amendment (2026-11-30, DEC-023, ClickUp 17tnw2bmdc9).** The operational off switch is now built, for all cloud AI rather than per provider: a database-backed global switch (default off) plus a per-org off, changed by staff with `manage.py set_cloud_ai` and audited. When it is off, credential requests and renewals refuse with `CLOUD_AI_DISABLED`, no reservation is created and nothing is minted or provisioned; quota reports `cloud_ai_disabled`. As above, it stops new sessions and renewals, not a socket that is already open. See [DEPLOYMENT.md](../../../DEPLOYMENT.md#cloud-ai-switch-server-side-no-redeploy).

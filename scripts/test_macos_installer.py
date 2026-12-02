@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -15,7 +17,6 @@ class MacOSPackagingTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.scratch = Path(scratch.name).resolve()
         self.desktop = self.scratch / "desktop"
-        self.sdk = self.desktop / "vendor/ndi/macos"
         self.target_dir = self.scratch / "target"
 
     def test_build_environments_exclude_developer_values_and_pin_portable_operator(self):
@@ -28,13 +29,15 @@ class MacOSPackagingTests(unittest.TestCase):
             "RUSTFLAGS": "-C target-cpu=native", "GGML_NATIVE": "ON", "DYLD_LIBRARY_PATH": "/developer",
         }
         with patch("build_macos_installer.Path.home", return_value=Path("/release/home")):
-            sidecar = build.build_environment(self.sdk)
-            operator = build.build_environment(self.sdk, operator_target_dir=self.target_dir)
+            sidecar = build.build_environment()
+            operator = build.build_environment(operator_target_dir=self.target_dir)
             with patch.dict("os.environ", incoming, clear=True):
-                self.assertEqual(build.build_environment(self.sdk), sidecar)
+                self.assertEqual(build.build_environment(), sidecar)
                 self.assertEqual(
-                    build.build_environment(self.sdk, operator_target_dir=self.target_dir), operator
+                    build.build_environment(operator_target_dir=self.target_dir), operator
                 )
+        self.assertNotIn("NDI_SDK_DIR", sidecar)
+        self.assertNotIn("NDI_SDK_DIR", operator)
         self.assertEqual(sidecar["CARGO_BUILD_JOBS"], "1")
         self.assertEqual(sidecar["MACOSX_DEPLOYMENT_TARGET"], "13.0")
         self.assertNotIn("GGML_NATIVE", sidecar)
@@ -162,6 +165,62 @@ class MacOSPackagingTests(unittest.TestCase):
                 build.publish_dmg(source, destination)
         self.assertEqual(destination.read_bytes(), b"other disk image")
         self.assertEqual(set(self.scratch.iterdir()), {source, destination})
+
+    def app_bundle(self, *, sidecar=True, extra=()):
+        app = self.scratch / "SelahCue Operator.app"
+        (app / "Contents/Frameworks").mkdir(parents=True)
+        (app / "Contents/MacOS").mkdir()
+        (app / "Contents/Resources").mkdir()
+        if sidecar:
+            (app / "Contents/MacOS/selahcue-output").write_bytes(b"sidecar")
+        for relative in extra:
+            path = app / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"ndi runtime")
+        return app
+
+    def test_app_bundle_without_ndi_and_with_a_universal_sidecar_passes(self):
+        app = self.app_bundle(extra=("Contents/Resources/licenses/ndi-attribution.txt",
+                                     "Contents/Frameworks/libbinding.dylib"))
+        with patch("build_macos_installer.architectures", return_value={"arm64", "x86_64"}):
+            build.check_app_bundle(app)
+
+    def test_app_bundle_failures_each_bite(self):
+        cases = [
+            ({"extra": ("Contents/Frameworks/libndi.dylib",)}, {"arm64", "x86_64"}, "ships an NDI runtime"),
+            ({"extra": ("Contents/Resources/libndi_advanced.dylib",)}, {"arm64", "x86_64"}, "ships an NDI runtime"),
+            ({"extra": ("Contents/MacOS/LIBNDI.DYLIB",)}, {"arm64", "x86_64"}, "ships an NDI runtime"),
+            ({"extra": ("Contents/Resources/Processing.NDI.Lib.x64.dll",)}, {"arm64", "x86_64"}, "ships an NDI runtime"),
+            ({"sidecar": False}, {"arm64", "x86_64"}, "selahcue-output sidecar"),
+            ({}, {"arm64"}, "universal"),
+        ]
+        for index, (bundle, slices, message) in enumerate(cases):
+            with self.subTest(message=message, bundle=bundle):
+                sub = self.scratch / f"case-{index}"
+                sub.mkdir()
+                with patch.object(self, "scratch", sub):
+                    app = self.app_bundle(**bundle)
+                with patch("build_macos_installer.architectures", return_value=slices):
+                    with self.assertRaisesRegex(build.PackagingError, message):
+                        build.check_app_bundle(app)
+
+    def test_a_symlinked_ndi_runtime_is_refused_too(self):
+        app = self.app_bundle()
+        (app / "Contents/Frameworks/libndi.dylib").symlink_to("/usr/local/lib/libndi.dylib")
+        with patch("build_macos_installer.architectures", return_value={"arm64", "x86_64"}):
+            with self.assertRaisesRegex(build.PackagingError, "ships an NDI runtime"):
+                build.check_app_bundle(app)
+
+    def test_the_tauri_config_bundles_no_ndi_framework(self):
+        root = Path(__file__).resolve().parents[1]
+        operator = root / "implementation/desktop/crates/selahcue-operator"
+        mac = json.loads((operator / "tauri.macos.conf.json").read_text())
+        frameworks = mac.get("bundle", {}).get("macOS", {}).get("frameworks", [])
+        self.assertFalse([f for f in frameworks if "ndi" in f.lower()], frameworks)
+        base = json.loads((operator / "tauri.conf.json").read_text())
+        resources = base.get("bundle", {}).get("resources", {})
+        names = list(resources) + list(resources.values()) if isinstance(resources, dict) else list(resources)
+        self.assertFalse([n for n in names if build.NDI_RUNTIME_NAMES.match(Path(n).name)], names)
 
     def test_old_dmg_cannot_be_mistaken_for_the_current_build(self):
         package = self.scratch / "old.dmg"

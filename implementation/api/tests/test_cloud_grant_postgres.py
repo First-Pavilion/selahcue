@@ -45,27 +45,41 @@ def real_postgresql():
         pytest.skip("PostgreSQL is required for Task 5 authority, locking and runtime integration")
 
 
-def token_for(install):
+def wall_clock():
+    """The real current time, for fixtures used by tests that run on the wall clock.
+
+    Tests that inject a clock run at the fixed NOW, so their week geometry is
+    deterministic. Tests that go through the HTTP views, `authenticate_device_token`
+    or a subprocess are checked against the real clock instead, so their token and
+    licence must be minted relative to it or they expire as the calendar moves on
+    (they did on 2026-11-29, 17tnw2bmgen).
+    """
+    from django.utils import timezone
+
+    return timezone.now()
+
+
+def token_for(install, at=NOW):
     raw = f"synthetic-{uuid4().hex}"
     token = DeviceToken.objects.create(
         device=install, token_prefix="fixture", token_suffix="test", masked_token="fixture...test",
         token_hash="synthetic", token_fingerprint=devices._fingerprint(raw),
-        issued_at=NOW - timedelta(days=1), expires_at=NOW + timedelta(days=20),
+        issued_at=at - timedelta(days=1), expires_at=at + timedelta(days=20),
     )
     return token, raw
 
 
 @pytest.fixture
 def live_org(provider_mounts):
-    def setup(plan="FREE"):
+    def setup(plan="FREE", *, at=NOW):
         org = church()
-        key = licence(org, plan)
+        key = licence(org, plan, at=at)
         provider_mounts("provisioner")
         initialize_provider_runtime(entrypoint="operator")
         ready = active_mapping(org)
         provider_mounts("web", stt=True, provisioning=True, capable=True)
         initialize_provider_runtime(entrypoint="wsgi")
-        token, raw = token_for(device(key))
+        token, raw = token_for(device(key), at)
         return org, key, token, raw, ready
     return setup
 
@@ -448,7 +462,7 @@ def test_http_direct_and_replay_spend_one_real_budget_each(client, live_org, rea
     from selahcue_api.apps.throttling.cloud import evaluate_cloud_budget
 
     store, prefix = real_budget
-    org, _, token, raw, _ = live_org()
+    org, _, token, raw, _ = live_org(at=wall_clock())
     got = []
 
     def count(**kwargs):
@@ -466,7 +480,7 @@ def test_http_direct_and_replay_spend_one_real_budget_each(client, live_org, rea
     assert response.json()["provider"]["credential"] == ONGRANT.decode()
     with pytest.raises(SessionRejected, match="ALREADY_ISSUED"):
         sessions.issue_stt_session(devices.authenticate_device_token(raw), first)
-    rotated, new_raw = token_for(token.device)
+    rotated, new_raw = token_for(token.device, wall_clock())
     DeviceToken.objects.filter(pk=token.pk).update(status="REVOKED")
     with pytest.raises(SessionRejected, match="POLICY_CHANGED"):
         sessions.issue_stt_session(
@@ -480,7 +494,7 @@ def test_http_direct_and_replay_spend_one_real_budget_each(client, live_org, rea
 
 
 def test_retry_hint_is_preserved_with_no_device_audit(client, live_org, monkeypatch):
-    org, _, _, raw, _ = live_org()
+    org, _, _, raw, _ = live_org(at=wall_clock())
     command_to_deny = command()
 
     def deny(**_):
@@ -519,7 +533,7 @@ def test_seventy_minute_pro_chain_uses_distinct_real_renewal_budget(live_org, re
 
 
 def test_quota_is_read_only_for_authenticated_commercially_ineligible_token(client, live_org, real_budget):
-    org, key, token, raw, _ = live_org()
+    org, key, token, raw, _ = live_org(at=wall_clock())
     type(key).objects.filter(pk=key.pk).update(status="SUSPENDED", prior_status="ACTIVATED")
     # Inspect parameterized statements before debug capture interpolates values.
     rejection = []
@@ -639,7 +653,7 @@ def test_abrupt_process_death_keeps_only_durable_evidence(live_org, real_budget,
     import sys
 
     store, prefix = real_budget
-    org, _, token, raw, _ = live_org()
+    org, _, token, raw, _ = live_org(at=wall_clock())
     request = command()
     path_vars = {
         key: getattr(settings, key)
@@ -654,6 +668,10 @@ def test_abrupt_process_death_keeps_only_durable_evidence(live_org, real_budget,
         "SQL_HOST": db["HOST"], "SQL_PORT": db["PORT"], "SQL_USER": db["USER"], "SQL_PASSWORD": db["PASSWORD"],
         "CACHE_URL": settings.CACHES["default"]["LOCATION"],
         **path_vars,
+        # The child authenticates on its own wall clock. If this run's clock is
+        # overridden (libfaketime), the child must share the override, or parent and
+        # child disagree about whether the token is current.
+        **{name: value for name, value in os.environ.items() if name == "LD_PRELOAD" or name.startswith("FAKETIME")},
     }
     code = """
 import json, os, signal, sys
@@ -788,7 +806,7 @@ def test_original_token_revoked_while_admission_waits_for_its_lock(live_org):
 def test_clock_failure_after_valid_mint_preserves_discard_and_no_delivery(live_org):
     from django.utils import timezone
 
-    _, _, token, _, _ = live_org()
+    _, _, token, _, _ = live_org(at=wall_clock())
     first = command()
     invalid_clock = False
 
@@ -872,9 +890,9 @@ def test_provisioning_clock_failure_records_one_denial(
 
     store, prefix = real_budget
     org = church()
-    token, raw = token_for(device(licence(org)))
-    first = command()
     at = timezone.now()
+    token, raw = token_for(device(licence(org, at=at)), at)
+    first = command()
     samples = []
     outbox_count = ProviderProvisioningOutbox.objects.filter(pool=admitted_pool).count()
 

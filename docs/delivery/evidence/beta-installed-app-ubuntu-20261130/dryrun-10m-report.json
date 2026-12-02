@@ -1,0 +1,250 @@
+{
+  "schema": "selahcue-soak/1",
+  "verdict": "inconclusive",
+  "metric_003": "inconclusive",
+  "metric_001": "pass",
+  "reasons_fail": [],
+  "reasons_inconclusive": [
+    "run of 600s is shorter than the 12 h METRIC-003 definition: scaled-window growth is indicative only (it would read: total: growth 9.90% >= 5.0%; total: fitted growth 12.05% >= 5.0% (steady leak); output: growth 12.06% >= 5.0%; output: fitted growth 13.81% >= 5.0% (steady leak))"
+  ],
+  "requested_duration_s": 600.0,
+  "continuous_span_s": 600.0,
+  "total_elapsed_s": 600.0,
+  "segments": 1,
+  "window_s": 50.0,
+  "window_definition": "scaled: duration/12 = 50.0s (run shorter than 12 h)",
+  "primary_metric": "private",
+  "samples": 21,
+  "memory": {
+    "total": {
+      "rss": {
+        "growth_pct": 6.687176743356519,
+        "fitted_growth_pct": 8.133979351207815,
+        "slope_bytes_per_hour": 611368960.0,
+        "first": 638709760,
+        "last": 1214902272,
+        "max": 1236140032
+      },
+      "private": {
+        "growth_pct": 9.903092636466646,
+        "fitted_growth_pct": 12.046131191309573,
+        "slope_bytes_per_hour": 611375858.5263158,
+        "first": 401059840,
+        "last": 841977856,
+        "max": 863219712
+      },
+      "fds": {
+        "first": 111,
+        "last": 134,
+        "max": 134,
+        "leak": false
+      },
+      "threads": {
+        "first": 86,
+        "last": 109,
+        "max": 110,
+        "leak": false
+      }
+    },
+    "operator": {
+      "rss": {
+        "growth_pct": 0.014880804753921093,
+        "fitted_growth_pct": 0.01576263022082012,
+        "slope_bytes_per_hour": 212992.0,
+        "first": 171401216,
+        "last": 206471168,
+        "max": 206471168
+      },
+      "private": {
+        "growth_pct": 0.041633128868411556,
+        "fitted_growth_pct": 0.0441002772457989,
+        "slope_bytes_per_hour": 212992.0,
+        "first": 71634944,
+        "last": 73818112,
+        "max": 73818112
+      },
+      "fds": {
+        "first": 41,
+        "last": 49,
+        "max": 49,
+        "leak": false
+      },
+      "threads": {
+        "first": 28,
+        "last": 27,
+        "max": 28,
+        "leak": false
+      }
+    },
+    "output": {
+      "rss": {
+        "growth_pct": 9.989550061122284,
+        "fitted_growth_pct": 11.439189380841984,
+        "slope_bytes_per_hour": 311090768.84210527,
+        "first": 374915072,
+        "last": 456986624,
+        "max": 456986624
+      },
+      "private": {
+        "growth_pct": 12.058982796684301,
+        "fitted_growth_pct": 13.809457343251216,
+        "slope_bytes_per_hour": 311087319.57894737,
+        "first": 310308864,
+        "last": 385667072,
+        "max": 385671168
+      },
+      "fds": {
+        "first": 36,
+        "last": 36,
+        "max": 36,
+        "leak": false
+      },
+      "threads": {
+        "first": 41,
+        "last": 41,
+        "max": 41,
+        "leak": false
+      }
+    },
+    "webview-content": {
+      "rss": {
+        "growth_pct": 7.390932861614292,
+        "fitted_growth_pct": 9.61088376589436,
+        "slope_bytes_per_hour": 300065199.15789473,
+        "first": 44568576,
+        "last": 502046720,
+        "max": 523292672
+      },
+      "private": {
+        "growth_pct": 10.152098654761414,
+        "fitted_growth_pct": 13.201852420342025,
+        "slope_bytes_per_hour": 300075546.94736844,
+        "first": 8359936,
+        "last": 372314112,
+        "max": 393560064
+      },
+      "fds": {
+        "first": 13,
+        "last": 28,
+        "max": 28,
+        "leak": false
+      },
+      "threads": {
+        "first": 6,
+        "last": 32,
+        "max": 33,
+        "leak": false
+      }
+    },
+    "webview-network": {
+      "rss": {
+        "growth_pct": 0.0,
+        "fitted_growth_pct": 0.0,
+        "slope_bytes_per_hour": 0.0,
+        "first": 47824896,
+        "last": 49397760,
+        "max": 49397760
+      },
+      "private": {
+        "growth_pct": 0.0,
+        "fitted_growth_pct": 0.0,
+        "slope_bytes_per_hour": 0.0,
+        "first": 10756096,
+        "last": 10178560,
+        "max": 10756096
+      },
+      "fds": {
+        "first": 21,
+        "last": 21,
+        "max": 21,
+        "leak": false
+      },
+      "threads": {
+        "first": 11,
+        "last": 9,
+        "max": 11,
+        "leak": false
+      }
+    }
+  },
+  "output_checks": {
+    "checks": 76,
+    "content_checks": 72,
+    "violations": 0,
+    "blackout_failures": 0,
+    "detector_controls": 2,
+    "detector_controls_detected": 2
+  },
+  "steps": 60,
+  "step_errors": 0,
+  "step_error_examples": [],
+  "events": [
+    {
+      "type": "event",
+      "event": "app_launched",
+      "segment": 0,
+      "pid": 23017,
+      "t": 1796064265.147
+    },
+    {
+      "type": "event",
+      "event": "control_connected",
+      "segment": 0,
+      "role": "operator",
+      "t": 1796064266.152
+    },
+    {
+      "type": "event",
+      "event": "plan_ready",
+      "items": [
+        {
+          "id": 1,
+          "kind": "song",
+          "slides": 4
+        },
+        {
+          "id": 2,
+          "kind": "scripture",
+          "slides": 3
+        },
+        {
+          "id": 3,
+          "kind": "announcement",
+          "slides": 1
+        },
+        {
+          "id": 4,
+          "kind": "announcement",
+          "slides": 1
+        },
+        {
+          "id": 5,
+          "kind": "song",
+          "slides": 3
+        },
+        {
+          "id": 6,
+          "kind": "media",
+          "slides": 1
+        }
+      ],
+      "t": 1796064266.166
+    },
+    {
+      "type": "event",
+      "event": "completed",
+      "segment": 0,
+      "elapsed": 600.0,
+      "t": 1796064866.167
+    }
+  ],
+  "host": {
+    "system": "Linux",
+    "release": "6.18.44-fc-v880",
+    "machine": "x86_64",
+    "python": "3.13.18",
+    "cpus": 4
+  },
+  "app": "/usr/bin/selahcue-operator",
+  "started": "2026-11-30T18:44:25+0000"
+}

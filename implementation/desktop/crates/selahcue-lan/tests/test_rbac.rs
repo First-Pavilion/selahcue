@@ -278,6 +278,39 @@ fn list_autosave_slots_is_monitor_tier() {
     );
 }
 
+/// Scripture history + favourites (FR-031; 86ak0qn2u): listing and adding are scripture-panel
+/// actions (SearchScripture, so an Assistant may and a Viewer may not); removing, reordering and
+/// clearing destroy saved data and are Operator-only (EditPlan). None can change Live.
+#[test]
+fn scripture_recall_commands_are_tiered_by_what_they_can_destroy() {
+    for cmd in [
+        Command::RemoveScriptureFavourite { id: 1 },
+        Command::MoveScriptureFavourite { id: 1, to_index: 0 },
+        Command::ClearScriptureHistory,
+    ] {
+        assert_eq!(required_permission(&cmd), Permission::EditPlan, "{cmd:?}");
+        assert!(authorize(Role::Operator, &cmd), "operator {cmd:?}");
+        assert!(!authorize(Role::Producer, &cmd), "producer {cmd:?}");
+        assert!(!authorize(Role::Assistant, &cmd), "assistant {cmd:?}");
+    }
+    let cmds = [
+        Command::ListScriptureRecall,
+        Command::AddScriptureFavourite {
+            reference: "John 3:16".into(),
+            translation: "KJV".into(),
+        },
+    ];
+    for cmd in cmds {
+        assert_eq!(
+            required_permission(&cmd),
+            Permission::SearchScripture,
+            "{cmd:?}"
+        );
+        assert!(authorize(Role::Assistant, &cmd), "assistant {cmd:?}");
+        assert!(!authorize(Role::Viewer, &cmd), "viewer {cmd:?}");
+    }
+}
+
 #[test]
 fn viewer_can_only_monitor() {
     assert!(authorize(Role::Viewer, &Command::GetState));
@@ -711,6 +744,18 @@ fn plan_edit_cmds() -> Vec<Command> {
         Command::RestoreAutosave { slot: 1 },
         Command::Resume,
         Command::StartClean,
+        // The plan bundle (FR-139): export hands out the whole document, import replaces it.
+        Command::ExportPlan { from: 0 },
+        Command::BeginPlanBundleImport {
+            import_id: 1,
+            name: "Imported".into(),
+            total: 0,
+        },
+        Command::AppendPlanBundleItems {
+            import_id: 1,
+            items: vec![],
+        },
+        Command::CommitPlanBundleImport { import_id: 1 },
     ]
 }
 
@@ -796,5 +841,74 @@ fn the_view_only_verdict_never_widens_what_a_role_may_do() {
                 "{role:?} was allowed {cmd:?} despite reading as view-only"
             );
         }
+    }
+}
+
+#[test]
+fn clear_layer_is_clear_live_privilege_producer_and_up() {
+    let cmd = Command::ClearLayer {
+        layer: "text".into(),
+    };
+    assert_eq!(required_permission(&cmd), Permission::ClearLive);
+    assert!(authorize(Role::Operator, &cmd), "operator");
+    assert!(authorize(Role::Producer, &cmd), "producer");
+    assert!(!authorize(Role::Assistant, &cmd), "assistant");
+    assert!(!authorize(Role::Viewer, &cmd), "viewer");
+}
+
+#[test]
+fn merging_transcripts_is_operator_only() {
+    // Merging deletes one transcript and discards its notes draft (17tnw2bm3y3): a destructive
+    // edit of saved congregation speech, so a paired Producer phone (which holds Transcribe) must
+    // not be able to do it.
+    let cmd = Command::MergeTranscripts {
+        into_transcript_id: 7,
+        from_transcript_id: 8,
+    };
+    assert!(authorize(Role::Operator, &cmd));
+    assert!(!authorize(Role::Producer, &cmd));
+    assert!(!authorize(Role::Assistant, &cmd));
+    assert!(!authorize(Role::Viewer, &cmd));
+    assert_eq!(required_permission(&cmd), Permission::EditTranscripts);
+}
+
+/// The timer-collection commands (W3) sit in EXACTLY the legacy timer tier: for every role the
+/// verdict equals `StartTimer`'s, and the permission is `Timer`. A future split of the match arm
+/// that handed (say) `RemoveTimer` to an Assistant fails here.
+#[test]
+fn timer_collection_commands_share_the_legacy_timer_tier() {
+    use selahcue_lan::protocol::TimeUpBehaviour;
+    let legacy = Command::StartTimer { seconds: 60 };
+    for cmd in [
+        Command::CreateTimer {
+            name: "Sermon".into(),
+        },
+        Command::RemoveTimer { timer_id: 1 },
+        Command::SelectTimer { timer_id: 1 },
+        Command::RenameTimer {
+            timer_id: 1,
+            name: "Talk".into(),
+        },
+        Command::ConfigureTimer {
+            timer_id: 1,
+            time_up_message: "Wrap up".into(),
+            time_up_behaviour: TimeUpBehaviour::CountOver,
+        },
+    ] {
+        assert_eq!(required_permission(&cmd), Permission::Timer, "{cmd:?}");
+        for role in [
+            Role::Operator,
+            Role::Producer,
+            Role::Assistant,
+            Role::Viewer,
+        ] {
+            assert_eq!(
+                authorize(role, &cmd),
+                authorize(role, &legacy),
+                "{role:?} {cmd:?} must match the legacy timer verdict"
+            );
+        }
+        assert!(!authorize(Role::Assistant, &cmd), "assistant {cmd:?}");
+        assert!(!authorize(Role::Viewer, &cmd), "viewer {cmd:?}");
     }
 }

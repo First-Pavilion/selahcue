@@ -867,3 +867,67 @@ async fn assistant_cannot_ingest_but_can_action_detections_over_the_wire() {
     assert_eq!(v.staged_scripture.as_deref(), Some("1 Corinthians 13:1"));
     assert!(v.detections.is_empty());
 }
+
+/// Scripture history + favourites over the real pinned-TLS link (FR-031; 86ak0qn2u): the host
+/// records what reached Live, the remote console reads and edits the lists, and a refused edit
+/// is an answer (`Ok(Err(RecallRefused))`), not a transport fault.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_operator_reads_and_edits_scripture_recall_on_the_host() {
+    use selahcue_app::RecallRefused;
+    let (addr, pin, _controller) = setup().await;
+    let mut op = RemoteOperator::connect(addr, "localhost", pin, "producer", "tok-prod")
+        .await
+        .unwrap();
+
+    op.stage_scripture("John 3:16", Some("WEB")).await.unwrap();
+    op.go_live().await.unwrap();
+    let (history, favourites) = op
+        .scripture_recall(Command::ListScriptureRecall)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(
+        (
+            history[0].reference.as_str(),
+            history[0].translation.as_str()
+        ),
+        ("John 3:16", "WEB")
+    );
+    assert!(favourites.is_empty());
+
+    let (_, favourites) = op
+        .scripture_recall(Command::AddScriptureFavourite {
+            reference: "Psalm 23:1".into(),
+            translation: "KJV".into(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(favourites.len(), 1);
+
+    // Removing is Operator-only (EditPlan): a Producer's request is refused by RBAC before the
+    // controller sees it, and the refusal is an answer, not a transport fault. (The unknown-id
+    // path is covered at the controller in test_scripture_recall.rs.)
+    let fav_id = favourites[0].id;
+    let refused = op
+        .scripture_recall(Command::RemoveScriptureFavourite { id: fav_id })
+        .await
+        .unwrap();
+    assert_eq!(
+        refused,
+        Err(RecallRefused),
+        "a Producer cannot remove a favourite"
+    );
+
+    // The Assistant tier may use the panel too (SearchScripture).
+    let mut asst = RemoteOperator::connect(addr, "localhost", pin, "assistant", "tok-asst")
+        .await
+        .unwrap();
+    let (history, favourites) = asst
+        .scripture_recall(Command::ListScriptureRecall)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!((history.len(), favourites.len()), (1, 1));
+}

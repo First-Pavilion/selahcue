@@ -36,6 +36,10 @@ class ErrorCode(str, Enum):
     PROVIDER_PROVISIONING = "PROVIDER_PROVISIONING"
     PROVISIONING_CAPACITY_EXHAUSTED = "PROVISIONING_CAPACITY_EXHAUSTED"
     CLOUD_NOT_ENABLED = "CLOUD_NOT_ENABLED"
+    # Staff switched cloud AI off on the server, for everyone or for this org (17tnw2bmdc9).
+    # Deliberately distinct from CLOUD_NOT_ENABLED (this deployment has no cloud runtime): the
+    # message says "for now" and does not say which switch, or why.
+    CLOUD_AI_DISABLED = "CLOUD_AI_DISABLED"
     PROVIDER_UNAVAILABLE = "PROVIDER_UNAVAILABLE"
     RECONCILIATION_PENDING = "RECONCILIATION_PENDING"
     POLICY_CHANGED = "POLICY_CHANGED"
@@ -50,6 +54,7 @@ SAFE_MESSAGES = {
     ErrorCode.PROVIDER_PROVISIONING: "Cloud transcription is being prepared.",
     ErrorCode.PROVISIONING_CAPACITY_EXHAUSTED: "Cloud provisioning capacity is unavailable.",
     ErrorCode.CLOUD_NOT_ENABLED: "Cloud transcription is unavailable.",
+    ErrorCode.CLOUD_AI_DISABLED: "Cloud transcription is switched off for now.",
     ErrorCode.PROVIDER_UNAVAILABLE: "The cloud provider is unavailable.",
     ErrorCode.RECONCILIATION_PENDING: "Cloud usage reconciliation is pending.",
     ErrorCode.POLICY_CHANGED: "The cloud transcription policy has changed.",

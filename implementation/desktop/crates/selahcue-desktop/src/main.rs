@@ -41,7 +41,8 @@ use selahcue_core::plan::{ItemKind, ServicePlan};
 use selahcue_data::session_repo::SessionState;
 use selahcue_data::{
     autosave_repo, output_repo, plan_repo, saved_theme_repo, screen_config_repo, screen_repo,
-    screen_theme_repo, sermon_note_repo, session_repo, transcript_repo, DataError, Database,
+    screen_theme_repo, scripture_recall_repo, sermon_note_repo, session_repo, transcript_repo,
+    DataError, Database,
 };
 use selahcue_engine::raster::{Fit, FrameBuffer};
 use selahcue_lan::protocol::{
@@ -605,6 +606,26 @@ impl selahcue_app::TranscriptStoreWriter for RealTranscriptStore {
     }
 }
 
+/// Adapts `selahcue_data::transcript_repo::merge` to `selahcue_app::TranscriptEditor`
+/// (17tnw2bm3y3) — the sibling of [`RealSermonNoteStore`] below, for the same reason. The merge
+/// time is this binary's own clock read ([`now_ms`]). The store's error is reduced to a fixed
+/// message (it carries no transcript text, but nothing downstream needs its detail either).
+struct RealTranscriptEditor {
+    db: Database,
+}
+
+impl selahcue_app::TranscriptEditor for RealTranscriptEditor {
+    fn merge(&mut self, into_id: i64, from_id: i64) -> Result<selahcue_app::MergeSummary, String> {
+        transcript_repo::merge(&self.db, into_id, from_id, now_ms())
+            .map(|o| selahcue_app::MergeSummary {
+                gap_ms: o.gap_ms,
+                moved_segments: o.moved_segments,
+                discarded_note: o.discarded_note,
+            })
+            .map_err(|_| "transcript merge refused".to_owned())
+    }
+}
+
 /// Adapts `selahcue_data::sermon_note_repo` + `transcript_repo::most_recent_id` to
 /// `selahcue_app::SermonNoteStore` (86akgqdv0; PR #33 review, Sana F1 remediation) — the exact
 /// sibling of [`RealTranscriptStore`] just above, for the identical reason: `selahcue-app` must
@@ -757,6 +778,7 @@ fn state_to_snapshot(state: &SessionState) -> ControllerSnapshot {
         cursor_slide: state.cursor_slide,
         theme: state.theme.clone(),
         custom_theme: state.custom_theme.clone(),
+        timers: state.timers.clone(),
     }
 }
 
@@ -781,6 +803,77 @@ impl selahcue_app::AutosaveStore for RealAutosaveStore {
                     .collect()
             })
             .map_err(|e| e.to_string())
+    }
+}
+
+/// Adapts `selahcue_data::scripture_recall_repo` to `selahcue_app::ScriptureRecallStore`
+/// (FR-031; 86ak0qn2u) — the same shape as [`RealAutosaveStore`] just above, with its own
+/// `Database` connection (see [`SessionStore::open_scripture_recall_store`]). The history is
+/// stamped with this host's wall clock; ordering and pruning never depend on it.
+struct RealScriptureRecallStore {
+    db: Database,
+}
+
+fn recall_entry(
+    id: i64,
+    reference: String,
+    translation: String,
+    presented_at_ms: Option<i64>,
+) -> selahcue_app::RecallEntry {
+    selahcue_app::RecallEntry {
+        id,
+        reference,
+        translation,
+        presented_at_ms,
+    }
+}
+
+impl selahcue_app::ScriptureRecallStore for RealScriptureRecallStore {
+    fn record_presented(&mut self, reference: &str, translation: &str) -> Result<(), String> {
+        scripture_recall_repo::record_presented(&self.db, reference, translation, now_ms())
+            .map_err(|e| e.to_string())
+    }
+    fn history(&mut self) -> Result<Vec<selahcue_app::RecallEntry>, String> {
+        scripture_recall_repo::history(&self.db)
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|e| {
+                        recall_entry(e.id, e.reference, e.translation, Some(e.presented_at_ms))
+                    })
+                    .collect()
+            })
+            .map_err(|e| e.to_string())
+    }
+    fn clear_history(&mut self) -> Result<(), String> {
+        scripture_recall_repo::clear_history(&self.db).map_err(|e| e.to_string())
+    }
+    fn favourites(&mut self) -> Result<Vec<selahcue_app::RecallEntry>, String> {
+        scripture_recall_repo::favourites(&self.db)
+            .map(|rows| {
+                rows.into_iter()
+                    .map(|f| recall_entry(f.id, f.reference, f.translation, None))
+                    .collect()
+            })
+            .map_err(|e| e.to_string())
+    }
+    fn add_favourite(
+        &mut self,
+        reference: &str,
+        translation: &str,
+    ) -> Result<selahcue_app::FavouriteAdded, String> {
+        use scripture_recall_repo::AddFavourite;
+        match scripture_recall_repo::add_favourite(&self.db, reference, translation) {
+            Ok(AddFavourite::Added(_)) => Ok(selahcue_app::FavouriteAdded::Added),
+            Ok(AddFavourite::AlreadyPresent(_)) => Ok(selahcue_app::FavouriteAdded::AlreadyPresent),
+            Ok(AddFavourite::Full) => Ok(selahcue_app::FavouriteAdded::Full),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    fn remove_favourite(&mut self, id: i64) -> Result<bool, String> {
+        scripture_recall_repo::remove_favourite(&self.db, id).map_err(|e| e.to_string())
+    }
+    fn move_favourite(&mut self, id: i64, to_index: usize) -> Result<bool, String> {
+        scripture_recall_repo::move_favourite(&self.db, id, to_index).map_err(|e| e.to_string())
     }
 }
 
@@ -1109,6 +1202,16 @@ impl SessionStore {
         Some(Box::new(RealSermonNoteStore { db }))
     }
 
+    /// The saved-transcript editor (17tnw2bm3y3: merge), opened exactly like
+    /// [`Self::open_sermon_note_store`] and with the same best-effort degradation: `None` keeps
+    /// the controller's default, which refuses every edit.
+    fn open_transcript_editor() -> Option<Box<dyn selahcue_app::TranscriptEditor>> {
+        let dir = data_dir()?;
+        let path = dir.join("selahcue.db3");
+        let db = Self::open_db(&path, &dir).ok()?;
+        Some(Box::new(RealTranscriptEditor { db }))
+    }
+
     /// Load the persisted session: the plan + the live-state snapshot. `None` on a
     /// first run (or unusable store) — the caller seeds the demo plan.
     fn load_session(&mut self) -> Option<(ServicePlan, ControllerSnapshot)> {
@@ -1357,6 +1460,7 @@ impl SessionStore {
             cursor_slide: snap.cursor_slide,
             theme: snap.theme.clone(),
             custom_theme: snap.custom_theme.clone(),
+            timers: snap.timers.clone(),
         }
     }
 
@@ -1407,6 +1511,16 @@ impl SessionStore {
         let path = dir.join("selahcue.db3");
         let db = Self::open_db(&path, &dir).ok()?;
         Some(Box::new(RealAutosaveStore { db }))
+    }
+
+    /// Best-effort: open the durable scripture history + favourites store (FR-031; 86ak0qn2u),
+    /// the same way as [`open_autosave_store`](Self::open_autosave_store). `None` on any
+    /// failure — the controller keeps its in-memory default (history lasts the session only).
+    fn open_scripture_recall_store() -> Option<Box<dyn selahcue_app::ScriptureRecallStore>> {
+        let dir = data_dir()?;
+        let path = dir.join("selahcue.db3");
+        let db = Self::open_db(&path, &dir).ok()?;
+        Some(Box::new(RealScriptureRecallStore { db }))
     }
 
     /// Resolve a `Command::RestoreAutosave` slot (FR-005/FR-079; 86ajy0hxg) — called from
@@ -2895,6 +3009,18 @@ impl App {
         };
         let crash_loop = match launch_verdict {
             Some(guard::LaunchVerdict::CrashLoop { rapid_launches }) => {
+                // The journal is the only trace of a crash the panic hook could not see (an
+                // abort, a driver fault, a kill): file a fixed-text report for the operator to
+                // send, only if the user opted in (17tnw2bme8h; ADR-0011).
+                if let Some(dir) = data_dir() {
+                    let report = selahcue_crash::CrashReport::crash_loop(
+                        selahcue_crash::Process::Output,
+                        env!("CARGO_PKG_VERSION"),
+                        u32::try_from(rapid_launches).unwrap_or(u32::MAX),
+                    );
+                    let _ =
+                        selahcue_crash::CrashSpool::in_data_dir(&dir).write_if_consented(&report);
+                }
                 eprintln!(
                     "SelahCue: CRASH LOOP DETECTED ({rapid_launches} rapid restarts) — \
                      starting CLEAN with checkpointing DISABLED for this run, so the \
@@ -2959,9 +3085,17 @@ impl App {
             if let Some(store) = SessionStore::open_sermon_note_store() {
                 c.set_sermon_note_store(store);
             }
+            // Saved-transcript edits (17tnw2bm3y3: merge): same best-effort degradation.
+            if let Some(editor) = SessionStore::open_transcript_editor() {
+                c.set_transcript_editor(editor);
+            }
             // Autosave-slot store (FR-005 "last-3"; 86ajy0hxg): same best-effort degradation.
             if let Some(store) = SessionStore::open_autosave_store() {
                 c.set_autosave_store(store);
+            }
+            // Scripture history + favourites (FR-031; 86ak0qn2u): same best-effort degradation.
+            if let Some(store) = SessionStore::open_scripture_recall_store() {
+                c.set_scripture_recall_store(store);
             }
         }
         if let Ok(mut c) = controller.lock() {
@@ -3921,11 +4055,12 @@ impl ApplicationHandler for App {
                             .unwrap_or(true);
                         drive(&self.controller, &Command::Blackout { on });
                     }
-                    Some(CanonicalAction::ClearLayer) => {
-                        // Single-layer live output today: clearing the current
-                        // layer IS the full clear (per-layer arrives with 86ajpy59e).
-                        drive(&self.controller, &Command::Clear)
-                    }
+                    Some(CanonicalAction::ClearLayer) => drive(
+                        &self.controller,
+                        &Command::ClearLayer {
+                            layer: selahcue_app::keymap::CLEAR_LAYER_DEFAULT_TAG.into(),
+                        },
+                    ),
                     None => {}
                 }
             }
@@ -5342,6 +5477,17 @@ fn main() {
         print!("{USAGE}");
         return;
     }
+    // Crash reporting (17tnw2bme8h): if the user opted in (ADR-0011: off by default), a panic writes
+    // one scrubbed report to the local spool; the default hook runs as before either way. Nothing
+    // is sent from this process; the operator decides.
+    if let Some(dir) = data_dir() {
+        selahcue_crash::install_panic_hook(
+            selahcue_crash::CrashSpool::in_data_dir(&dir),
+            selahcue_crash::Process::Output,
+            env!("CARGO_PKG_VERSION"),
+            selahcue_crash::ScrubContext::from_env(),
+        );
+    }
     let event_loop = EventLoop::new().expect("event loop");
     event_loop.set_control_flow(ControlFlow::Wait);
     let mut app = App::new();
@@ -5900,6 +6046,195 @@ mod transcript_durability_tests {
             detail.ended_at_ms,
             Some(9_999),
             "a normally-ended transcript's ended_at must be left exactly as it was"
+        );
+    }
+}
+
+/// The transcript-merge adapter (17tnw2bm3y3) end to end: a real controller over a real SQLite
+/// store, through the `MergeTranscripts` command the operator sends.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod transcript_editor_tests {
+    use super::RealTranscriptEditor;
+    use selahcue_app::{ControllerReply, LiveController};
+    use selahcue_core::plan::ServicePlan;
+    use selahcue_data::transcript_repo::{self, NewTranscript};
+    use selahcue_data::Database;
+    use selahcue_lan::protocol::{Command, DenyReason, ServerMessage};
+    use selahcue_present::Theme;
+
+    fn open(dir_name: &str) -> (std::path::PathBuf, Database) {
+        let dir = std::env::temp_dir().join(format!("{dir_name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("selahcue.db3");
+        let db = Database::open(&path).unwrap();
+        (path, db)
+    }
+
+    fn transcript(db: &Database, label: &str, started_at_ms: i64) -> i64 {
+        transcript_repo::create(
+            db,
+            &NewTranscript {
+                label: label.into(),
+                provider: "manual".into(),
+                plan_id: None,
+                started_at_ms,
+            },
+        )
+        .unwrap()
+    }
+
+    fn controller(path: &std::path::Path) -> LiveController {
+        let mut c = LiveController::new(ServicePlan::new("Sunday"), 320, 180, Theme::dark());
+        c.set_transcript_editor(Box::new(RealTranscriptEditor {
+            db: Database::open(path).unwrap(),
+        }));
+        c
+    }
+
+    #[test]
+    fn merging_through_the_controller_folds_b_into_a_in_the_real_store() {
+        let (path, db) = open("selahcue-transcript-merge");
+        let a = transcript(&db, "Part 1", 1_000_000);
+        transcript_repo::append_segment(&db, a, 0, 900, "first").unwrap();
+        transcript_repo::end(&db, a, 1_060_000).unwrap();
+        let b = transcript(&db, "Part 2", 1_090_000);
+        transcript_repo::append_segment(&db, b, 0, 800, "second").unwrap();
+        transcript_repo::end(&db, b, 1_150_000).unwrap();
+
+        let reply = controller(&path).apply(&Command::MergeTranscripts {
+            into_transcript_id: a,
+            from_transcript_id: b,
+        });
+
+        assert_eq!(
+            reply,
+            ControllerReply::Message(ServerMessage::TranscriptsMerged {
+                transcript_id: a,
+                gap_ms: 30_000,
+                moved_segments: 1,
+                discarded_note: false,
+            })
+        );
+        let listed: Vec<i64> = transcript_repo::list(&db)
+            .unwrap()
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(listed, [a]);
+        let merged = transcript_repo::load(&db, a).unwrap();
+        assert_eq!(merged.segments.len(), 2);
+        assert!(
+            merged.gaps[0].merged_at_ms > 0,
+            "stamped from the host clock"
+        );
+    }
+
+    #[test]
+    fn merging_a_transcript_that_is_still_recording_is_denied_and_changes_nothing() {
+        let (path, db) = open("selahcue-transcript-merge-live");
+        let a = transcript(&db, "Part 1", 1_000_000);
+        transcript_repo::end(&db, a, 1_060_000).unwrap();
+        let b = transcript(&db, "Part 2", 1_090_000); // never ended: still recording
+
+        let reply = controller(&path).apply(&Command::MergeTranscripts {
+            into_transcript_id: a,
+            from_transcript_id: b,
+        });
+
+        assert_eq!(reply, ControllerReply::Deny(DenyReason::BadRequest));
+        assert_eq!(transcript_repo::list(&db).unwrap().len(), 2);
+    }
+}
+
+/// The durable scripture history + favourites adapter (FR-031; 86ak0qn2u) end to end: a real
+/// controller over a real SQLite store, through the LAN commands the operator sends.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod scripture_recall_store_tests {
+    use super::RealScriptureRecallStore;
+    use selahcue_app::{ControllerReply, FavouriteAdded, LiveController, ScriptureRecallStore};
+    use selahcue_core::plan::ServicePlan;
+    use selahcue_data::scripture_recall_repo::MAX_FAVOURITES;
+    use selahcue_data::Database;
+    use selahcue_lan::protocol::{Command, DenyReason, ServerMessage};
+    use selahcue_present::Theme;
+
+    #[test]
+    fn go_live_persists_history_and_favourites_survive_a_reopen() {
+        let dir =
+            std::env::temp_dir().join(format!("selahcue-scripture-recall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("selahcue.db3");
+        {
+            let mut c = LiveController::new(ServicePlan::new("Sunday"), 320, 180, Theme::dark());
+            c.set_scripture_recall_store(Box::new(RealScriptureRecallStore {
+                db: Database::open(&path).unwrap(),
+            }));
+            c.apply(&Command::StageScripture {
+                reference: "John 3:16".into(),
+                translation: Some("WEB".into()),
+            });
+            assert_eq!(c.apply(&Command::GoLive), ControllerReply::Ack);
+            c.apply(&Command::AddScriptureFavourite {
+                reference: "Psalm 23:1".into(),
+                translation: "KJV".into(),
+            });
+        }
+        let mut c = LiveController::new(ServicePlan::new("Sunday"), 320, 180, Theme::dark());
+        c.set_scripture_recall_store(Box::new(RealScriptureRecallStore {
+            db: Database::open(&path).unwrap(),
+        }));
+        let ControllerReply::Message(ServerMessage::ScriptureRecall {
+            history,
+            favourites,
+        }) = c.apply(&Command::ListScriptureRecall)
+        else {
+            panic!("expected ScriptureRecall");
+        };
+        assert_eq!(history.len(), 1);
+        assert_eq!(
+            (
+                history[0].reference.as_str(),
+                history[0].translation.as_str()
+            ),
+            ("John 3:16", "WEB")
+        );
+        assert!(history[0].presented_at_ms.is_some());
+        assert_eq!(favourites.len(), 1);
+        assert_eq!(favourites[0].reference, "Psalms 23:1");
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_full_durable_list_reports_full_and_the_controller_denies() {
+        let mut store = RealScriptureRecallStore {
+            db: Database::open_in_memory().unwrap(),
+        };
+        for i in 0..MAX_FAVOURITES {
+            assert_eq!(
+                store
+                    .add_favourite(&format!("Psalms {}:1", i + 1), "KJV")
+                    .unwrap(),
+                FavouriteAdded::Added
+            );
+        }
+        assert_eq!(
+            store.add_favourite("Jude 1:24", "KJV").unwrap(),
+            FavouriteAdded::Full,
+            "a full list is a refusal the operator is told about, not a storage error"
+        );
+        let mut c = LiveController::new(ServicePlan::new("Sunday"), 320, 180, Theme::dark());
+        c.set_scripture_recall_store(Box::new(store));
+        assert_eq!(
+            c.apply(&Command::AddScriptureFavourite {
+                reference: "Jude 1:24".into(),
+                translation: "KJV".into(),
+            }),
+            ControllerReply::Deny(DenyReason::BadRequest)
         );
     }
 }

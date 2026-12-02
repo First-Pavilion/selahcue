@@ -25,6 +25,21 @@ NORMATIVE = "1ea22e1ce6e52ab8aa2e0fd83fda1c9d90b094da"
 LOCK = Path("implementation/desktop/Cargo.lock")
 SPEC_HASH = "e27c305d911e5087539666087d299b15af52ea70aeadb9a9b1fba122bc5d85bd"
 ORIGINAL_SPEC = Path("/private/tmp/selahcue-notes-coverage-spec-20261114.md")
+# Owner decision 2026-12-01 (RUSTSEC-2026-0592): the scratch lock moved url
+# 2.5.8 -> 2.5.9 (form_urlencoded 1.2.2 -> 1.2.3 is url 2.5.9's floor) while the
+# frozen owner lock at NORMATIVE keeps the vulnerable pair. These two exact
+# substitutions are the ONLY registry tuples the scratch lock may hold that the
+# owner lock does not; each must be present on both sides.
+OWNER_LOCK_REPINS = {
+    ('url', '2.5.8', 'registry+https://github.com/rust-lang/crates.io-index',
+     'ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed'):
+    ('url', '2.5.9', 'registry+https://github.com/rust-lang/crates.io-index',
+     'f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a'),
+    ('form_urlencoded', '1.2.2', 'registry+https://github.com/rust-lang/crates.io-index',
+     'cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf'):
+    ('form_urlencoded', '1.2.3', 'registry+https://github.com/rust-lang/crates.io-index',
+     'afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e'),
+}
 SCOPE = (
     "implementation/desktop/crates/selahcue-core",
     "implementation/desktop/crates/selahcue-cloud",
@@ -116,7 +131,10 @@ def build(resolve):
     assert local == {"coverage-native-golden": [], "selahcue-cloud": ["openai"],
                      "selahcue-core": [], "selahcue-scripture": []}
     registry = registry_tuples(scratch_lock)
-    assert registry and registry <= registry_tuples(SOURCE / LOCK)
+    owner = registry_tuples(SOURCE / LOCK)
+    assert set(OWNER_LOCK_REPINS) <= owner and set(OWNER_LOCK_REPINS.values()) <= registry
+    assert not set(OWNER_LOCK_REPINS) & registry
+    assert registry and registry <= {OWNER_LOCK_REPINS.get(row, row) for row in owner}
     lock_digest = digest(scratch_lock)
     cargo("build", "--frozen", "--target-dir", TARGET, "--jobs", "2")
     features = cargo("tree", "--frozen", "--edges", "features")
@@ -130,7 +148,8 @@ def build(resolve):
     evidence["registry_tuples"] = sorted(registry)
     evidence["local_features"] = local
     evidence["owning_lock_sha256"] = digest(SOURCE / LOCK)
-    evidence["every_registry_tuple_matches_owning_lock"] = True
+    evidence["every_registry_tuple_matches_owning_lock_after_repins"] = True
+    evidence["owner_lock_repins"] = sorted([list(k), list(v)] for k, v in OWNER_LOCK_REPINS.items())
     (EVIDENCE / "feature-tree.txt").write_bytes(features)
     (EVIDENCE / "build.json").write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
 

@@ -37,6 +37,10 @@ class StaffPermission(str, Enum):
     # Internal pricing service only; no endpoint or role/default grant is introduced.
     MANAGE_PLAN_PRICING = "manage_plan_pricing"
     REVOKE_ENTITLEMENT = "revoke_entitlement"
+    # The server-side cloud AI switch (17tnw2bmdc9, DEC-023): global on/off and per-org off.
+    # Its own authority, not folded into GRANT_ENTITLEMENT: turning cloud AI on for everyone
+    # spends provider money on every church at once, which is not a per-customer grant.
+    MANAGE_CLOUD_AI = "manage_cloud_ai"
     VIEW_DIAGNOSTICS = "view_diagnostics"
     VIEW_AUDIT = "view_audit"
 
