@@ -56,7 +56,9 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     name: build Windows installer (NDI + STT)
     runs-on: windows-latest
-    timeout-minutes: 60
+    # 120, not 60: a cold run (no rust-cache hit) spends ~20 min building the output window, ~21 min
+    # compiling tauri-cli and 20+ min on the STT installer; RC1 (run 47061339349) hit 60 mid-build.
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: implementation/desktop
