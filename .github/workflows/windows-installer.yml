@@ -56,7 +56,10 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     name: build Windows installer (NDI + STT)
     runs-on: windows-latest
-    timeout-minutes: 60
+    # 120, not 60: a cold run (no cache hit) spends ~20 min building the output window, ~21 min
+    # compiling tauri-cli and 20+ min on the STT installer; RC1 (run 47061339349) hit 60 mid-build.
+    # Warm runs (rust-cache below) skip most of the first two.
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: implementation/desktop
@@ -88,8 +91,15 @@ jobs:
             run_attempt = $env:SOURCE_RUN_ATTEMPT
           } | ConvertTo-Json | Set-Content -Encoding utf8 release-metadata.json
       - uses: dtolnay/rust-toolchain@stable
+      # Caches the desktop workspace's dependencies and target (the output window build) plus
+      # ~/.cargo/bin (the pinned tauri-cli below). It saves even when the job fails or times out,
+      # so a cold run that dies late still warms the next one. The OPERATOR target is deliberately
+      # NOT cached: the portable-Whisper policy below requires it to start empty.
       - uses: Swatinem/rust-cache@v2
         with:
+          shared-key: windows-installer
+          cache-on-failure: true
+          cache-bin: true
           workspaces: |
             implementation/desktop
       # MSVC dev shell: the Whisper build drives CMake with the Ninja generator, which needs cl.exe
@@ -149,8 +159,12 @@ jobs:
           Copy-Item target/release/selahcue-output.exe `
             crates/selahcue-operator/binaries/selahcue-output-x86_64-pc-windows-msvc.exe -Force
 
+      # Exact version (was the floating "^2.0", which recompiled from source on every run and
+      # could change the bundler under us). Same minor as the tauri runtime in the operator lock
+      # (2.12.x), and the same pin as linux-installer.yml and build_macos_installer.py (2.12.4). With
+      # the binary restored from the cache above, cargo install is a no-op.
       - name: Install Tauri CLI v2
-        run: cargo install tauri-cli --version "^2.0" --locked
+        run: cargo install tauri-cli --version '=2.12.4' --locked
 
       - name: Self-test the Whisper CPU policy
         working-directory: ${{ github.workspace }}
