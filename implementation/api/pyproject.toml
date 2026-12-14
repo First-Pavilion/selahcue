@@ -68,7 +68,7 @@ dependencies = [
   # Crash and error reporting (17tnw2bme8h). Imported only when SENTRY_DSN is set; see
   # selahcue_api/error_reporting.py. 2.75.0 (2026-11-12) is the newest release outside uv's
   # 14-day exclude-newer window on 2026-11-30; it pulls in urllib3 and certifi.
-  "sentry-sdk==2.75.0",
+  "sentry-sdk==3.0.1",
 ]
 
 [project.optional-dependencies]
