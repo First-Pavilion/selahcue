@@ -225,6 +225,30 @@ void _moreTests() {
       expect(sw.elapsedMilliseconds, lessThan(500));
     });
 
+    test('a secret straddling the cut is never left half-visible', () {
+      final secrets = [
+        'pastor@church.org',
+        '192.168.1.20',
+        'Grace Church Operator._selahcue._tcp.local',
+        '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+      ];
+      for (final secret in secrets) {
+        // Put the output cut (8000 characters) 1..len-1 characters into the secret.
+        for (var inside = 1; inside < secret.length; inside += 3) {
+          final prefix = ('a ' * 4000).substring(0, 8000 - inside);
+          final out = scrubText(prefix + secret + ' tail' * 100);
+          final head = secret.substring(0, secret.length > 8 ? 8 : secret.length);
+          expect(out.contains(head), isFalse, reason: '$secret cut $inside chars in');
+        }
+      }
+    });
+
+    test('Unicode and punctuated church names in a service name are fully redacted', () {
+      expect(scrubText('lost Église Saint-Pierre._selahcue._tcp.local now'), contains('[service]'));
+      expect(scrubText('Grace & Truth, Lagos._selahcue._tcp.local'), '[service]');
+      expect(scrubText('Église Saint-Pierre._selahcue._tcp.local').contains('glise'), isFalse);
+    });
+
     test('Basic credentials are redacted but the words Basic/Digest are not', () {
       expect(scrubText('Authorization: Basic dXNlcjpwYXNz'), 'Authorization: Basic [Filtered]');
       expect(scrubText('Digest authentication not supported'), 'Digest authentication not supported');

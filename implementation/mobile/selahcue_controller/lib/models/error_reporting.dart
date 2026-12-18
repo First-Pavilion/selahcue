@@ -49,9 +49,11 @@ final RegExp _ipv6 = RegExp(
   r'|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4})(?:%\w+)?(?![\w:])',
   caseSensitive: false,
 );
-// `Grace Church Operator._selahcue._tcp.local`: the instance name is the church's name.
+// `Grace Church Operator._selahcue._tcp.local`: the instance name is the church's name. DNS-SD
+// instance names are any UTF-8 text up to 63 bytes (accents, `&`, commas), so take up to 63 of any
+// character on the line before the service type; a bounded run keeps this linear.
 final RegExp _mdnsService = RegExp(
-  r"[\w .'-]{1,80}\._[a-z0-9-]+\._(?:tcp|udp)\.local",
+  r'[^\n]{1,63}\._[a-z0-9-]+\._(?:tcp|udp)\.local',
   caseSensitive: false,
 );
 final RegExp _mdnsHost = RegExp(r'\b[A-Za-z0-9-]+\.local\b', caseSensitive: false);
@@ -60,14 +62,20 @@ final RegExp _query = RegExp(r'(?<=\S)\?[^\s#"<>)\]]+');
 // class name (a long identifier with no digit, such as a widget type, is kept).
 final RegExp _secretLike = RegExp(r'\b(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{32,}\b');
 
-/// Longest string the regex scrubbers run over. `beforeSend` runs on the UI isolate; a diagnostics
-/// dump of hundreds of KB must not stall the controller during a live service.
-const int _maxScrubLength = 8000;
+/// `beforeSend` runs on the UI isolate, so a diagnostics dump of hundreds of KB must not stall the
+/// controller. Scrub at most [_scrubWindow] characters, THEN cut the scrubbed output to
+/// [_maxOutputLength]: cutting the raw text first could split a secret across the cut and leave its
+/// first half. Because the output cap is far inside the window, nothing near the window edge (where
+/// a secret is only partly recognisable) is ever kept.
+const int _scrubWindow = 40000;
+const int _maxOutputLength = 8000;
 
 /// Remove anything that could identify a person, a church network or a credential.
 String scrubText(String input) {
-  final text = input.length > _maxScrubLength ? '${input.substring(0, _maxScrubLength)}…' : input;
-  return _scrub(text);
+  final out = _scrub(input.length > _scrubWindow ? input.substring(0, _scrubWindow) : input);
+  return out.length > _maxOutputLength || input.length > _scrubWindow
+      ? '${out.substring(0, out.length < _maxOutputLength ? out.length : _maxOutputLength)}…'
+      : out;
 }
 
 String _scrub(String text) => text
