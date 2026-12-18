@@ -8,6 +8,11 @@
         android:label="SelahCue Controller"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
+        <!-- Error reporting is opt-in and Dart-side only (lib/models/error_reporting.dart). Sentry's
+             NDK crash handler builds events that bypass the scrubber and stamps a per-install user
+             id, so it stays off; SentryAndroid.init reads these before the Dart options apply. -->
+        <meta-data android:name="io.sentry.ndk.enable" android:value="false" />
+        <meta-data android:name="io.sentry.anr.enable" android:value="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

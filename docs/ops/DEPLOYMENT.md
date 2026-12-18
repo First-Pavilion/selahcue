@@ -982,6 +982,40 @@ panic, relaunch, and check that the event arrives (this also confirms Sentry acc
 **Send crash reports** off, repeat, and confirm nothing arrives.
 
 ---
+### Mobile controller error reports (opt-in)
+
+Same rule as the desktop app: **off by default, opt-in only** (ADR-0011). Three gates must all be
+open before anything leaves the phone: the build was compiled with a DSN
+(`flutter build ... --dart-define=SENTRY_DSN=<dsn>`, optionally `--dart-define=SENTRY_RELEASE=<tag>`;
+without it the SDK is never started and the toggle is hidden), the person turned **Send crash
+reports** on in Config → PREFERENCES (saved; turning it off stops the client, even if it was still
+starting), and it is a release build (debug and profile builds never send, and do not show the
+toggle). The mobile build's DSN is an owner-held build value like the desktop's.
+
+**Dart-side errors only.** An uncaught Flutter or Dart error is reported with its type, scrubbed
+message, stack, operating system and app version. No tracing, no Session Replay, no screenshots,
+no view hierarchy, no user, no request, no breadcrumb data, and **no release-health sessions**.
+The Sentry **native layer is switched off** (native crash handler including Android's NDK handler
+via the manifest, ANR, iOS app-hang and watchdog reports, native breadcrumbs, session tracking): it builds events that bypass the scrubber and, on
+Android, stamps a per-install user id. The consequence is that an operating-system level native
+crash is **not reported** in this version; enabling it needs a device-verified scrubbing path first.
+
+Removed before sending (`lib/models/error_reporting.dart`): the user, request, server name, extra
+data, the Flutter framework's free-text error context, breadcrumb data, and in any remaining text
+(message, exception, tags, mechanism data, breadcrumb messages) the pairing invite
+(`selahcue://...` with its one-time token), IPv4 and IPv6 addresses including compressed forms (the
+operator's LAN address), mDNS service names (they carry the church name), `.local` host names,
+`Bearer` and `Basic` credentials, email addresses, URL queries and any 32+ character
+credential-like string that contains a digit. The iOS privacy manifest declares *Crash Data*, not
+linked, not tracking.
+
+**Release gate (owner/legal): do not ship a build with a DSN until the mobile privacy documents
+match.** `docs/legal/PRIVACY.md` states that no crash reporting exists and says itself that
+sections 1 and 3 and the store forms must change before such a build ships; the store crosswalk
+("Data Not Collected") and the platform policy draft (sections 3.12 and 6.1) must say that opted-in
+error reports go to Sentry. Merging the code sends nothing: without a compiled-in DSN the SDK is
+never started. Project settings to turn on for `selahcue-mobile`: *Prevent Storing of IP
+Addresses* and *Data Scrubber*.
 
 ## 7. What must never be committed
 
