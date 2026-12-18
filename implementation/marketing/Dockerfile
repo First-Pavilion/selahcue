@@ -17,6 +17,12 @@ COPY implementation/marketing/src/ ./src/
 # Pilot privacy imports this reviewed source notice outside the marketing directory.
 COPY docs/release/pilot-registration/notice.json /repo/docs/release/pilot-registration/notice.json
 
+# Error reporting is OFF unless these are set at build time (src/lib/errorReporting.ts). A browser
+# DSN is public by design (it ships in the bundle) but still never gets committed.
+ARG VITE_SENTRY_DSN=""
+ARG VITE_SENTRY_RELEASE=""
+ENV VITE_SENTRY_DSN=$VITE_SENTRY_DSN VITE_SENTRY_RELEASE=$VITE_SENTRY_RELEASE
+
 # Build production bundle
 RUN npm run build
 
