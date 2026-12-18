@@ -134,5 +134,12 @@ describe('error reporting with the real SDK and a fake transport', () => {
     assert.equal(scrubText('x token=abc&uid=7'), 'x token=[Filtered]&uid=7')
     assert.equal(scrubText('pastor%40church.org'), '[email]')
     assert.equal(scrubText('see item#3'), 'see item#3')
+    assert.equal(scrubText('GET x access_token=SECRET ok'), 'GET x access_token=[Filtered] ok')
+  })
+
+  test('scrubbing long inputs with no match stays fast (the scrubber runs on the page thread)', () => {
+    const started = performance.now()
+    for (const ch of ['x', 'a', '1', '.']) scrubText(ch.repeat(100_000))
+    assert.ok(performance.now() - started < 500, 'scrubText must be linear on long runs')
   })
 })

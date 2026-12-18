@@ -935,7 +935,7 @@ path **without** query string or fragment, the browser and operating system fami
 environment (`production`) and release (`RELEASE_TAG`) tags. Removed before sending (`src/lib/errorScrub.ts`):
 the user, cookies, request bodies and every request header except `Accept` and `User-Agent`,
 URL queries and fragments (the `?token=` on `/verify` and `/reset`), typed-input breadcrumbs, and
-in any remaining text email addresses and anything after an attached `?` or `#`. `nginx.conf`
+in any remaining text email addresses, anything after an attached `?` and `name=value` credential pairs (`token=`, `access_token=`, `password=`); a `#fragment` is removed from URL fields, not from prose. `nginx.conf`
 allows the Sentry ingest host in `connect-src` for this and nothing else.
 
 **Release gate (owner/legal): do not set `MARKETING_SENTRY_DSN` until the privacy policy says so.**
