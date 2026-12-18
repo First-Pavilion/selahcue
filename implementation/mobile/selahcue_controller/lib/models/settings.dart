@@ -57,6 +57,7 @@ class SettingsController extends ChangeNotifier {
   bool _keepAwake;
   bool _haptics;
   bool _reduceMotion;
+  bool _crashReports;
 
   SettingsController({
     SettingsStore store = const SecureSettingsStore(),
@@ -65,16 +66,21 @@ class SettingsController extends ChangeNotifier {
     bool keepAwake = false,
     bool haptics = true,
     bool reduceMotion = false,
+    bool crashReports = false,
   })  : _store = store,
         _wakelock = wakelock,
         _hapticSink = hapticSink ?? HapticFeedback.selectionClick,
         _keepAwake = keepAwake,
         _haptics = haptics,
-        _reduceMotion = reduceMotion;
+        _reduceMotion = reduceMotion,
+        _crashReports = crashReports;
 
   bool get keepAwake => _keepAwake;
   bool get haptics => _haptics;
   bool get reduceMotion => _reduceMotion;
+
+  /// Opt-in crash reporting (models/error_reporting.dart). OFF until the person turns it on.
+  bool get crashReports => _crashReports;
 
   /// Load persisted prefs and apply keep-awake. Best-effort — a storage/plugin
   /// failure falls back to defaults and never throws out of app startup.
@@ -86,6 +92,7 @@ class SettingsController extends ChangeNotifier {
         _keepAwake = j['keep_awake'] as bool? ?? _keepAwake;
         _haptics = j['haptics'] as bool? ?? _haptics;
         _reduceMotion = j['reduce_motion'] as bool? ?? _reduceMotion;
+        _crashReports = j['crash_reports'] as bool? ?? _crashReports;
       }
     } catch (_) {
       // Corrupt/absent — keep defaults.
@@ -113,6 +120,12 @@ class SettingsController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setCrashReports(bool value) async {
+    _crashReports = value;
+    await _persist();
+    notifyListeners();
+  }
+
   /// Fire a light haptic tick if haptics are enabled — call from key actions
   /// (GO LIVE, emergency). A no-op when the pref is off.
   void haptic() {
@@ -133,6 +146,7 @@ class SettingsController extends ChangeNotifier {
         'keep_awake': _keepAwake,
         'haptics': _haptics,
         'reduce_motion': _reduceMotion,
+        'crash_reports': _crashReports,
       }));
     } catch (_) {
       // Best-effort persistence.

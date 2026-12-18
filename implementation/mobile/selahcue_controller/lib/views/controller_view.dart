@@ -11,6 +11,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../controllers/live_controller.dart';
 import '../models/design_tokens.dart';
 import '../models/discovery.dart' show pinFingerprint;
+import '../models/error_reporting.dart';
 import '../models/rbac.dart';
 import '../models/selah_theme.dart';
 import '../models/session.dart';
@@ -516,6 +517,15 @@ class ConfigSheet extends StatelessWidget {
                         value: settings.reduceMotion,
                         onChanged: settings.setReduceMotion,
                       ),
+                      // Only in builds that can report at all (a DSN was compiled in).
+                      if (ErrorReporting.instance.available) ...[
+                        const Divider(color: DesignTokens.d2Border),
+                        SelahToggle(
+                          label: 'Send crash reports',
+                          value: settings.crashReports,
+                          onChanged: settings.setCrashReports,
+                        ),
+                      ],
                     ],
                   ),
                 ),

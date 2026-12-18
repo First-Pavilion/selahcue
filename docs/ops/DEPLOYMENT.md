@@ -18,7 +18,7 @@ obtain each one.
 | Windows NDI runtime | NDI broadcast in the Windows build | — | **Self-provisioning in CI**; nothing to do |
 | Windows code-signing cert | Authenticode signing | Owner | Record the final package's observed signature status |
 | Django API env vars | Running the Platform API | Owner | Deployment-time |
-| Sentry DSNs (API runtime, desktop build) | Crash and error reporting (§6e) | Owner | Off until set |
+| Sentry DSNs (API runtime, desktop build, mobile build) | Crash and error reporting (§6e) | Owner | Off until set |
 
 The translation publication workflow already references Actions secrets. Installer upload uses
 separate scoped credentials held by the release operator.
@@ -958,6 +958,23 @@ panic, relaunch, and check that the event arrives (this also confirms Sentry acc
 **Send crash reports** off, repeat, and confirm nothing arrives.
 
 ---
+### Mobile controller crash reports (opt-in)
+
+Same rule as the desktop app: **off by default, opt-in only** (ADR-0011). Three gates must all be
+open before anything leaves the phone: the build was compiled with a DSN
+(`flutter build ... --dart-define=SENTRY_DSN=<dsn>`, optionally `--dart-define=SENTRY_RELEASE=<tag>`;
+without it the SDK is never started and the toggle is hidden), the person turned **Send crash
+reports** on in Config → PREFERENCES (saved; turning it off closes the client immediately), and
+it is a release build (debug and profile builds never send). Errors and crashes only: no
+tracing, no Session Replay, no screenshots, no view hierarchy, no user, no request. A report
+contains the error type and scrubbed message, the stack, the operating system and app version.
+Removed before sending (`lib/models/error_reporting.dart`): the user, request, server name, extra
+data, breadcrumb data, and in any remaining text the pairing invite (`selahcue://...` with its
+one-time token), IPv4 and IPv6 addresses (the operator's LAN address), `.local` host names,
+`Bearer` tokens, email addresses, URL queries and any 32+ character credential-like string. The
+iOS privacy manifest declares *Crash Data*, not linked, not tracking. Project settings to turn on
+for `selahcue-mobile`: *Prevent Storing of IP Addresses* and *Data Scrubber*.
+
 
 ## 7. What must never be committed
 

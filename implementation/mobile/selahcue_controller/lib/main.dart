@@ -11,6 +11,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'models/design_tokens.dart';
+import 'models/error_reporting.dart';
 import 'models/selah_theme.dart';
 import 'models/session.dart';
 import 'models/settings.dart';
@@ -23,6 +24,11 @@ Future<void> main() async {
   // Load persisted preferences (and apply keep-awake) before the first frame.
   final settings = SettingsController();
   await settings.load();
+  // Crash reporting is opt-in and off unless this build has a DSN (models/error_reporting.dart).
+  // Re-reconcile on every settings change so turning the toggle off stops the client at once.
+  final reporting = ErrorReporting.instance;
+  await reporting.apply(settings.crashReports);
+  settings.addListener(() => reporting.apply(settings.crashReports));
   runApp(SelahCueApp(settings: settings));
 }
 
