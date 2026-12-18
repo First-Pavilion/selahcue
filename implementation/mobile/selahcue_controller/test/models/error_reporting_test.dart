@@ -222,7 +222,9 @@ void _moreTests() {
       final sw = Stopwatch()..start();
       scrubText(big);
       scrubText('a. ' * 70000);
-      expect(sw.elapsedMilliseconds, lessThan(500));
+      scrubText('a-' * 4000); // hyphen-heavy run: the credential rule must stay linear
+      scrubText('a-' * 100000);
+      expect(sw.elapsedMilliseconds, lessThan(1500));
     });
 
     test('a secret straddling the cut is never left half-visible', () {

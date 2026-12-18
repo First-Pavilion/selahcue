@@ -56,11 +56,13 @@ final RegExp _mdnsService = RegExp(
   r'[^\n]{1,63}\._[a-z0-9-]+\._(?:tcp|udp)\.local',
   caseSensitive: false,
 );
-final RegExp _mdnsHost = RegExp(r'\b[A-Za-z0-9-]+\.local\b', caseSensitive: false);
+// A DNS label is at most 63 characters; unbounded, this is quadratic on a long `a-a-a-` run.
+final RegExp _mdnsHost = RegExp(r'\b[A-Za-z0-9-]{1,63}\.local\b', caseSensitive: false);
 final RegExp _query = RegExp(r'(?<=\S)\?[^\s#"<>)\]]+');
 // A long run of letters/digits/_- that contains a digit is a credential or fingerprint, not a
 // class name (a long identifier with no digit, such as a widget type, is kept).
-final RegExp _secretLike = RegExp(r'\b(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{32,}\b');
+// The lookahead is bounded: unbounded, it rescans the whole run at every `-` boundary.
+final RegExp _secretLike = RegExp(r'\b(?=[A-Za-z_-]{0,200}\d)[A-Za-z0-9_-]{32,}\b');
 
 /// `beforeSend` runs on the UI isolate, so a diagnostics dump of hundreds of KB must not stall the
 /// controller. Scrub at most [_scrubWindow] characters, THEN cut the scrubbed output to
