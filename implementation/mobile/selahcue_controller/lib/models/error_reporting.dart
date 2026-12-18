@@ -1,4 +1,4 @@
-/// Opt-in crash and error reporting for the mobile controller (Sentry).
+/// Opt-in error reporting for the mobile controller (Sentry).
 ///
 /// Three independent gates, all of which must be open before anything leaves the phone:
 ///   1. [ErrorReporting.available] — a DSN was compiled in (`--dart-define=SENTRY_DSN=...`).
@@ -7,12 +7,15 @@
 ///      matching the desktop app, ADR-0011). Turning it off closes the client at once.
 ///   3. A release build. Debug and profile builds never send, even with a DSN.
 ///
-/// What is sent is errors and crashes only: no tracing, no Session Replay, no logs, no
-/// screenshots, no view hierarchy, no user, no request. [scrubEvent] is the `beforeSend`
-/// hook and does not trust the SDK options: the pairing invite (`selahcue://` URI with its
-/// one-time token), the operator's LAN address, bearer tokens and emails are removed from
-/// every string that remains. The phone talks only to the operator on the local network, so
-/// an address or token in a message is the main thing that could leak.
+/// What is sent is Dart-side errors only: no tracing, no Session Replay, no screenshots, no
+/// view hierarchy, no user, no request, no sessions. The Sentry NATIVE layer (iOS/Android
+/// crash handlers, ANR, app-hang and watchdog reports, native breadcrumbs, release-health
+/// sessions) is switched off in [configureOptions] because it builds events that bypass
+/// [scrubEvent] (and on Android stamps a per-install user id), so an OS-level native crash is
+/// NOT reported in this version. [scrubEvent] is the `beforeSend` hook: the pairing invite
+/// (`selahcue://` URI with its one-time token), the operator's LAN address, mDNS service
+/// names (which carry the church name), bearer/basic credentials and emails are removed from
+/// every string that remains.
 ///
 /// The Sentry client is injected ([ReportingBackend]) so tests never start the real SDK.
 library;
@@ -21,7 +24,7 @@ library;
 // can still fill it. The injected-dependency constructor maps named params to private fields.
 // ignore_for_file: deprecated_member_use, prefer_initializing_formals
 
-import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:flutter/foundation.dart' show ChangeNotifier, kReleaseMode;
 import 'package:sentry_flutter/sentry_flutter.dart';
 
 /// The build-time DSN. Empty means reporting does not exist in this build.
@@ -32,19 +35,34 @@ const String redacted = '[Filtered]';
 
 final RegExp _inviteUri = RegExp(r'selahcue://\S+', caseSensitive: false);
 final RegExp _bearer = RegExp(r'Bearer\s+[A-Za-z0-9._~+/=-]+', caseSensitive: false);
+final RegExp _basic = RegExp(r'(?:Basic|Digest)\s+[A-Za-z0-9+/=]{6,}', caseSensitive: false);
 final RegExp _email = RegExp(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}');
 final RegExp _ipv4 = RegExp(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])(?::\d{1,5})?');
-final RegExp _ipv6 = RegExp(r'\b(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}\b');
+// IPv6 has either a `::` (any compressed form: `::1`, `fe80::1`, `2001:db8::ff00:42:8329`, with
+// an optional `%en0` zone) or all eight groups.
+final RegExp _ipv6 = RegExp(
+  r'(?<![\w:])(?:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?::(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,6})?'
+  r'|(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4})(?:%\w+)?(?![\w:])',
+  caseSensitive: false,
+);
+// `Grace Church Operator._selahcue._tcp.local`: the instance name is the church's name.
+final RegExp _mdnsService = RegExp(
+  r"[\w .'-]+\._[a-z0-9-]+\._(?:tcp|udp)\.local",
+  caseSensitive: false,
+);
 final RegExp _mdnsHost = RegExp(r'\b[A-Za-z0-9-]+\.local\b', caseSensitive: false);
 final RegExp _query = RegExp(r'(?<=\S)\?[^\s#"<>)\]]+');
-// A long run of hex/base64url is a credential or fingerprint, not prose.
-final RegExp _secretLike = RegExp(r'\b[A-Za-z0-9_-]{32,}\b');
+// A long run of letters/digits/_- that contains a digit is a credential or fingerprint, not a
+// class name (a long identifier with no digit, such as a widget type, is kept).
+final RegExp _secretLike = RegExp(r'\b(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{32,}\b');
 
 /// Remove anything that could identify a person, a church network or a credential.
 String scrubText(String text) => text
     .replaceAll(_inviteUri, redacted)
     .replaceAll(_bearer, 'Bearer $redacted')
+    .replaceAll(_basic, 'Basic $redacted')
     .replaceAll(_email, '[email]')
+    .replaceAll(_mdnsService, '[service]')
     .replaceAll(_ipv4, '[ip]')
     .replaceAll(_ipv6, '[ip]')
     .replaceAll(_mdnsHost, '[host]')
@@ -57,17 +75,11 @@ SentryEvent scrubEvent(SentryEvent event) {
   event.request = null;
   event.serverName = null;
   event.extra = null;
-  event.breadcrumbs = event.breadcrumbs
-      ?.map(
-        (b) => Breadcrumb(
-          message: b.message == null ? null : scrubText(b.message!),
-          category: b.category,
-          level: b.level,
-          type: b.type,
-          timestamp: b.timestamp,
-        ),
-      )
-      .toList();
+  // The Flutter framework's free-text `context`/`information` land here; nothing else in
+  // contexts is free text we control.
+  event.contexts.remove('flutter_error_details');
+  event.tags = event.tags?.map((k, v) => MapEntry(k, scrubText(v)));
+  event.breadcrumbs = event.breadcrumbs?.map(_scrubCrumb).toList();
   final message = event.message;
   if (message != null) {
     event.message = SentryMessage(scrubText(message.formatted));
@@ -75,8 +87,50 @@ SentryEvent scrubEvent(SentryEvent event) {
   for (final e in event.exceptions ?? const <SentryException>[]) {
     final value = e.value;
     if (value != null) e.value = scrubText(value);
+    final mechanism = e.mechanism;
+    if (mechanism != null && mechanism.data.isNotEmpty) {
+      mechanism.data = mechanism.data.map((k, v) => MapEntry(k, v is String ? scrubText(v) : v));
+    }
   }
   return event;
+}
+
+Breadcrumb _scrubCrumb(Breadcrumb b) => Breadcrumb(
+      message: b.message == null ? null : scrubText(b.message!),
+      category: b.category,
+      level: b.level,
+      type: b.type,
+      timestamp: b.timestamp,
+    );
+
+/// Every SDK option, in one place so a test can assert them without starting the SDK.
+void configureOptions(SentryFlutterOptions o, String dsn, String? release) {
+  o.dsn = dsn;
+  o.release = release;
+  o.environment = 'production';
+  o.sendDefaultPii = false;
+  // Errors only.
+  o.tracesSampleRate = null;
+  o.attachScreenshot = false;
+  o.attachViewHierarchy = false;
+  o.reportViewHierarchyIdentifiers = false;
+  o.replay.sessionSampleRate = 0;
+  o.replay.onErrorSampleRate = 0;
+  o.enableUserInteractionBreadcrumbs = false;
+  o.enableUserInteractionTracing = false;
+  o.enableFramesTracking = false;
+  o.maxBreadcrumbs = 20;
+  // The native layer builds events that never pass through `beforeSend`, and sends a
+  // release-health session on every foreground: switch all of it off.
+  o.enableAutoSessionTracking = false;
+  o.enableNativeCrashHandling = false;
+  o.anrEnabled = false;
+  o.enableAppHangTracking = false;
+  o.enableWatchdogTerminationTracking = false;
+  o.enableAutoNativeBreadcrumbs = false;
+  o.enableNdkScopeSync = false;
+  o.beforeSend = (event, hint) => scrubEvent(event);
+  o.beforeBreadcrumb = (crumb, hint) => crumb == null ? null : _scrubCrumb(crumb);
 }
 
 /// Starts and stops the real Sentry client. Abstracted so tests inject a fake.
@@ -89,30 +143,8 @@ class SentryBackend implements ReportingBackend {
   const SentryBackend();
 
   @override
-  Future<void> start(String dsn, String? release) => SentryFlutter.init((o) {
-        o.dsn = dsn;
-        o.release = release;
-        o.environment = 'production';
-        o.sendDefaultPii = false;
-        // Errors and crashes only.
-        o.tracesSampleRate = null;
-        o.attachScreenshot = false;
-        o.attachViewHierarchy = false;
-        o.replay.sessionSampleRate = 0;
-        o.replay.onErrorSampleRate = 0;
-        o.enableUserInteractionBreadcrumbs = false;
-        o.maxBreadcrumbs = 20;
-        o.beforeSend = (event, hint) => scrubEvent(event);
-        o.beforeBreadcrumb = (crumb, hint) => crumb == null
-            ? null
-            : Breadcrumb(
-                message: crumb.message == null ? null : scrubText(crumb.message!),
-                category: crumb.category,
-                level: crumb.level,
-                type: crumb.type,
-                timestamp: crumb.timestamp,
-              );
-      });
+  Future<void> start(String dsn, String? release) =>
+      SentryFlutter.init((o) => configureOptions(o, dsn, release));
 
   @override
   Future<void> stop() => Sentry.close();
@@ -124,6 +156,8 @@ class ErrorReporting {
   final bool _releaseBuild;
   final ReportingBackend _backend;
   bool _running = false;
+  bool _consent = false;
+  Future<void> _queue = Future<void>.value();
 
   ErrorReporting({
     String dsn = _compiledDsn,
@@ -138,15 +172,26 @@ class ErrorReporting {
   /// Process-wide instance used by the app; tests build their own.
   static final ErrorReporting instance = ErrorReporting();
 
-  /// True when this build can report at all (a DSN was compiled in).
+  /// True when this build has a DSN compiled in.
   bool get available => _dsn.isNotEmpty;
+
+  /// True when reporting can actually happen in this build: a DSN AND a release build. The
+  /// Config toggle is shown only then, so it never appears where it would do nothing.
+  bool get canReport => available && _releaseBuild;
 
   bool get running => _running;
 
-  /// Reconcile the SDK with the person's choice. Best-effort: a failure here must never
-  /// reach app startup or the Config sheet.
-  Future<void> apply(bool consent) async {
-    final shouldRun = consent && available && _releaseBuild;
+  /// Reconcile the SDK with the person's latest choice. Calls are serialised and each one
+  /// re-reads the LATEST consent after any earlier start/stop finishes, so turning reports
+  /// off while the SDK is still starting always ends with it stopped. Best-effort: a failure
+  /// here must never reach app startup or the Config sheet.
+  Future<void> apply(bool consent) {
+    _consent = consent;
+    return _queue = _queue.then((_) => _reconcile());
+  }
+
+  Future<void> _reconcile() async {
+    final shouldRun = _consent && canReport;
     if (shouldRun == _running) return;
     try {
       if (shouldRun) {
@@ -159,4 +204,15 @@ class ErrorReporting {
       // Reporting is a convenience; never break the controller over it.
     }
   }
+}
+
+/// Apply [reporting] once now and again on every change of [source] (the settings controller).
+/// Kept as a function so the app wiring is testable without `main()`.
+Future<void> bindConsent(
+  ChangeNotifier source,
+  bool Function() consent,
+  ErrorReporting reporting,
+) {
+  source.addListener(() => reporting.apply(consent()));
+  return reporting.apply(consent());
 }

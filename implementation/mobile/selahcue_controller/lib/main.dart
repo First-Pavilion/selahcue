@@ -24,11 +24,9 @@ Future<void> main() async {
   // Load persisted preferences (and apply keep-awake) before the first frame.
   final settings = SettingsController();
   await settings.load();
-  // Crash reporting is opt-in and off unless this build has a DSN (models/error_reporting.dart).
-  // Re-reconcile on every settings change so turning the toggle off stops the client at once.
-  final reporting = ErrorReporting.instance;
-  await reporting.apply(settings.crashReports);
-  settings.addListener(() => reporting.apply(settings.crashReports));
+  // Crash reporting is opt-in and off unless this build has a DSN (models/error_reporting.dart);
+  // bindConsent re-reconciles on every settings change so turning the toggle off stops the client.
+  await bindConsent(settings, () => settings.crashReports, ErrorReporting.instance);
   runApp(SelahCueApp(settings: settings));
 }
 

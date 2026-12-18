@@ -517,8 +517,8 @@ class ConfigSheet extends StatelessWidget {
                         value: settings.reduceMotion,
                         onChanged: settings.setReduceMotion,
                       ),
-                      // Only in builds that can report at all (a DSN was compiled in).
-                      if (ErrorReporting.instance.available) ...[
+                      // Only in builds that can report at all (a DSN compiled in AND a release build).
+                      if (ErrorReporting.instance.canReport) ...[
                         const Divider(color: DesignTokens.d2Border),
                         SelahToggle(
                           label: 'Send crash reports',
