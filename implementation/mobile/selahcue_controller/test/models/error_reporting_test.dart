@@ -163,11 +163,12 @@ void _moreTests() {
       final s = SettingsController(store: _MemStore(), wakelock: _NoWakelock());
       await bindConsent(s, () => s.crashReports, r);
       expect(r.running, isFalse);
+      // No explicit apply: the settings change alone must flip the client (proves the listener).
       await s.setCrashReports(true);
-      await r.apply(true); // drain the queue
+      await r.idle;
       expect(r.running, isTrue);
       await s.setCrashReports(false);
-      await r.apply(false);
+      await r.idle;
       expect(r.running, isFalse);
       expect(b.calls, ['start:https://k@o1.ingest.sentry.io/1', 'stop']);
     });
@@ -216,6 +217,28 @@ void _moreTests() {
       expect(scrubText('Authorization: Basic dXNlcjpwYXNz'), 'Authorization: Basic [Filtered]');
     });
 
+    test('scrubbing a huge string with no match is fast', () {
+      final big = 'x' * 200000;
+      final sw = Stopwatch()..start();
+      scrubText(big);
+      scrubText('a. ' * 70000);
+      expect(sw.elapsedMilliseconds, lessThan(500));
+    });
+
+    test('Basic credentials are redacted but the words Basic/Digest are not', () {
+      expect(scrubText('Authorization: Basic dXNlcjpwYXNz'), 'Authorization: Basic [Filtered]');
+      expect(scrubText('Digest authentication not supported'), 'Digest authentication not supported');
+      expect(scrubText('Basic settings screen'), 'Basic settings screen');
+    });
+
+    test('a failed start is followed by a best-effort stop', () async {
+      final b = _FailStartBackend();
+      final r = ErrorReporting(dsn: 'x', releaseBuild: true, backend: b);
+      await r.apply(true);
+      expect(r.running, isFalse);
+      expect(b.calls, ['start', 'stop']);
+    });
+
     test('ordinary text survives: Dart paths, scoped names, times and long identifiers', () {
       expect(scrubText('Foo::bar threw'), 'Foo::bar threw');
       expect(scrubText('at 12:30:45 in package:selahcue/x.dart'), 'at 12:30:45 in package:selahcue/x.dart');
@@ -240,6 +263,18 @@ void _moreTests() {
       expect(out.exceptions!.first.mechanism!.data['m'], '[email]');
     });
   });
+}
+
+class _FailStartBackend implements ReportingBackend {
+  final List<String> calls = [];
+  @override
+  Future<void> start(String dsn, String? release) async {
+    calls.add('start');
+    throw StateError('half built');
+  }
+
+  @override
+  Future<void> stop() async => calls.add('stop');
 }
 
 class _ThrowingBackend implements ReportingBackend {

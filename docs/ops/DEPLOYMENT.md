@@ -966,14 +966,13 @@ open before anything leaves the phone: the build was compiled with a DSN
 without it the SDK is never started and the toggle is hidden), the person turned **Send crash
 reports** on in Config → PREFERENCES (saved; turning it off stops the client, even if it was still
 starting), and it is a release build (debug and profile builds never send, and do not show the
-toggle). The mobile build's DSN is an owner-held build value like the desktop's, listed with the
-other Sentry DSNs in the table at the top of this file.
+toggle). The mobile build's DSN is an owner-held build value like the desktop's.
 
 **Dart-side errors only.** An uncaught Flutter or Dart error is reported with its type, scrubbed
 message, stack, operating system and app version. No tracing, no Session Replay, no screenshots,
 no view hierarchy, no user, no request, no breadcrumb data, and **no release-health sessions**.
-The Sentry **native layer is switched off** (native crash handler, ANR, iOS app-hang and watchdog
-reports, native breadcrumbs, session tracking): it builds events that bypass the scrubber and, on
+The Sentry **native layer is switched off** (native crash handler including Android's NDK handler
+via the manifest, ANR, iOS app-hang and watchdog reports, native breadcrumbs, session tracking): it builds events that bypass the scrubber and, on
 Android, stamps a per-install user id. The consequence is that an operating-system level native
 crash is **not reported** in this version; enabling it needs a device-verified scrubbing path first.
 

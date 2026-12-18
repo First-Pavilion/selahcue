@@ -13,7 +13,7 @@
 	<false/>
 	<key>NSPrivacyTrackingDomains</key>
 	<array/>
-	<!-- Crash data, only when the person turns on Config -> Send crash reports (off by
+	<!-- Crash data, only when the person turns on Config -> Send error reports (off by
 	     default, and only in builds compiled with a Sentry DSN). Not linked to identity,
 	     not used for tracking. See lib/models/error_reporting.dart. -->
 	<key>NSPrivacyCollectedDataTypes</key>

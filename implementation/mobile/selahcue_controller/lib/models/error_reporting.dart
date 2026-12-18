@@ -3,7 +3,7 @@
 /// Three independent gates, all of which must be open before anything leaves the phone:
 ///   1. [ErrorReporting.available] — a DSN was compiled in (`--dart-define=SENTRY_DSN=...`).
 ///      Without one the SDK is never started and the Config toggle is hidden.
-///   2. The person turned "Send crash reports" ON in Config → PREFERENCES (default OFF,
+///   2. The person turned "Send error reports" ON in Config → PREFERENCES (default OFF,
 ///      matching the desktop app, ADR-0011). Turning it off closes the client at once.
 ///   3. A release build. Debug and profile builds never send, even with a DSN.
 ///
@@ -35,8 +35,12 @@ const String redacted = '[Filtered]';
 
 final RegExp _inviteUri = RegExp(r'selahcue://\S+', caseSensitive: false);
 final RegExp _bearer = RegExp(r'Bearer\s+[A-Za-z0-9._~+/=-]+', caseSensitive: false);
-final RegExp _basic = RegExp(r'(?:Basic|Digest)\s+[A-Za-z0-9+/=]{6,}', caseSensitive: false);
-final RegExp _email = RegExp(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}');
+// Basic credentials are base64. Redact them after an Authorization header (any token), or when
+// the token itself looks like base64 (a digit, `+`, `/` or `=`), so the prose "Basic settings"
+// survives.
+final RegExp _basicHeader = RegExp(r'(authorization\s*[:=]\s*"?)Basic\s+\S+', caseSensitive: false);
+final RegExp _basic = RegExp(r'Basic\s+(?=[A-Za-z0-9+/]*[\d+/=])[A-Za-z0-9+/]{6,}={0,2}');
+final RegExp _email = RegExp(r'[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]{1,63}(?:\.[A-Za-z0-9-]{1,63}){0,8}\.[A-Za-z]{2,24}');
 final RegExp _ipv4 = RegExp(r'(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])(?::\d{1,5})?');
 // IPv6 has either a `::` (any compressed form: `::1`, `fe80::1`, `2001:db8::ff00:42:8329`, with
 // an optional `%en0` zone) or all eight groups.
@@ -47,7 +51,7 @@ final RegExp _ipv6 = RegExp(
 );
 // `Grace Church Operator._selahcue._tcp.local`: the instance name is the church's name.
 final RegExp _mdnsService = RegExp(
-  r"[\w .'-]+\._[a-z0-9-]+\._(?:tcp|udp)\.local",
+  r"[\w .'-]{1,80}\._[a-z0-9-]+\._(?:tcp|udp)\.local",
   caseSensitive: false,
 );
 final RegExp _mdnsHost = RegExp(r'\b[A-Za-z0-9-]+\.local\b', caseSensitive: false);
@@ -56,10 +60,20 @@ final RegExp _query = RegExp(r'(?<=\S)\?[^\s#"<>)\]]+');
 // class name (a long identifier with no digit, such as a widget type, is kept).
 final RegExp _secretLike = RegExp(r'\b(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{32,}\b');
 
+/// Longest string the regex scrubbers run over. `beforeSend` runs on the UI isolate; a diagnostics
+/// dump of hundreds of KB must not stall the controller during a live service.
+const int _maxScrubLength = 8000;
+
 /// Remove anything that could identify a person, a church network or a credential.
-String scrubText(String text) => text
+String scrubText(String input) {
+  final text = input.length > _maxScrubLength ? '${input.substring(0, _maxScrubLength)}…' : input;
+  return _scrub(text);
+}
+
+String _scrub(String text) => text
     .replaceAll(_inviteUri, redacted)
     .replaceAll(_bearer, 'Bearer $redacted')
+    .replaceAllMapped(_basicHeader, (m) => '${m[1]}Basic $redacted')
     .replaceAll(_basic, 'Basic $redacted')
     .replaceAll(_email, '[email]')
     .replaceAll(_mdnsService, '[service]')
@@ -181,6 +195,9 @@ class ErrorReporting {
 
   bool get running => _running;
 
+  /// Completes when every `apply` so far has finished (for tests and orderly shutdown).
+  Future<void> get idle => _queue;
+
   /// Reconcile the SDK with the person's latest choice. Calls are serialised and each one
   /// re-reads the LATEST consent after any earlier start/stop finishes, so turning reports
   /// off while the SDK is still starting always ends with it stopped. Best-effort: a failure
@@ -201,7 +218,13 @@ class ErrorReporting {
       }
       _running = shouldRun;
     } catch (_) {
-      // Reporting is a convenience; never break the controller over it.
+      // Reporting is a convenience; never break the controller over it. A start that failed
+      // part-way may have left a half-built client: close it best-effort.
+      if (shouldRun) {
+        try {
+          await _backend.stop();
+        } catch (_) {}
+      }
     }
   }
 }

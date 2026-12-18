@@ -521,7 +521,7 @@ class ConfigSheet extends StatelessWidget {
                       if (ErrorReporting.instance.canReport) ...[
                         const Divider(color: DesignTokens.d2Border),
                         SelahToggle(
-                          label: 'Send crash reports',
+                          label: 'Send error reports',
                           value: settings.crashReports,
                           onChanged: settings.setCrashReports,
                         ),
