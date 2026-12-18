@@ -15,7 +15,7 @@ describe('error report scrubbing', () => {
   test('text loses emails, attached queries and fragments but keeps questions', () => {
     assert.equal(scrubText('failed for pastor@church.org'), 'failed for [email]')
     assert.equal(scrubText('GET /reset?token=SECRET failed'), 'GET /reset failed')
-    assert.equal(scrubText('see /docs#install now'), 'see /docs now')
+    assert.equal(stripUrl('https://s.app/docs?a=1#install'), 'https://s.app/docs')
     assert.equal(scrubText('why did it fail ?'), 'why did it fail ?')
   })
 
@@ -63,7 +63,7 @@ describe('error reporting wiring', () => {
     assert.match(src, /httpBodies: \[\]/)
     assert.match(src, /urlQueryParams: false/)
     assert.match(src, /tracesSampleRate: 0/)
-    assert.match(src, /beforeSend: \(event\) => scrubEvent\(event\)/)
+    assert.match(src, /beforeSend: .*scrubEvent\(event\)/)
     assert.doesNotMatch(src, /replay|browserTracing|enableLogs|profil/i)
   })
 
@@ -85,5 +85,54 @@ describe('error reporting wiring', () => {
     for (const file of [dockerfile, compose, read('../../deploy/production.env.example')]) {
       assert.doesNotMatch(file, /https:\/\/[0-9a-f]{32}@/)
     }
+  })
+})
+
+describe('error reporting with the real SDK and a fake transport', () => {
+  test('init sends nothing by itself, has no session integration, and scrubs a thrown error', async () => {
+    const Sentry = await import('@sentry/vue')
+    const { buildOptions } = await import('../src/lib/errorReporting.ts')
+    const sent: unknown[] = []
+    const app = { config: {}, mixin() {}, use() {} } as never
+    Sentry.init({
+      ...buildOptions(app, 'https://k@o1.ingest.sentry.io/1', { mode: 'production', release: 'r1' }),
+      transport: () => ({
+        send: async (envelope: unknown) => {
+          sent.push(envelope)
+          return {}
+        },
+        flush: async () => true,
+      }),
+    } as never)
+    const client = Sentry.getClient()!
+    assert.equal(client.getIntegrationByName('BrowserSession'), undefined, 'no per-page-view session')
+    assert.equal(client.getOptions().tracesSampleRate, 0)
+    await client.flush(2000)
+    assert.equal(sent.length, 0, 'init alone must not send anything')
+
+    Sentry.captureException(new Error('bad token for pastor@church.org at /reset?token=SECRET'))
+    await client.flush(2000)
+    const text = JSON.stringify(sent)
+    assert.ok(sent.length >= 1, 'the error is sent')
+    for (const leaked of ['SECRET', 'pastor@church.org']) assert.ok(!text.includes(leaked), leaked)
+    await client.close(0)
+  })
+
+  test('scrubbing covers contexts, tags, transaction, stack paths and over-deep values', () => {
+    const out = scrubEvent({
+      contexts: { culture: { note: 'mail a@b.co' } },
+      tags: { page: '/reset?token=SECRET' },
+      transaction: '/verify?token=SECRET',
+      exception: { values: [{ value: 'x', stacktrace: { frames: [{ abs_path: 'https://s.app/a.js?v=SECRET' }] }, mechanism: { data: { m: 'a@b.co' } } } as never] },
+      extra: { a: { b: { c: { d: { e: { f: { g: { h: { i: 'a@b.co' } } } } } } } } },
+    })
+    const json = JSON.stringify(out)
+    for (const leaked of ['SECRET', 'a@b.co']) assert.ok(!json.includes(leaked), leaked)
+  })
+
+  test('text scrubbing catches bare pairs and encoded emails but leaves prose alone', () => {
+    assert.equal(scrubText('x token=abc&uid=7'), 'x token=[Filtered]&uid=7')
+    assert.equal(scrubText('pastor%40church.org'), '[email]')
+    assert.equal(scrubText('see item#3'), 'see item#3')
   })
 })

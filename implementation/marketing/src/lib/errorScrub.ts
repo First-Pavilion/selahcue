@@ -18,11 +18,21 @@ export const EMAIL_MARKER = '[email]'
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g
 // `?` glued to the text before it: keep what precedes it, drop the query (`/reset?token=...`).
 const QUERY_RE = /(?<=\S)\?[^\s#"'<>)\]]+/g
-const FRAGMENT_RE = /(?<=\S)#[^\s"'<>)\]]+/g
+// A credential-looking `name=value` pair even with no `?` in front (`token=abc&uid=7`).
+const PAIR_RE = /\b(token|password|passwd|secret|key|code|auth|session)=[^\s&#"']+/gi
+const ENCODED_AT_RE = /%40/gi
 
-/** Redact an email address, a query string and a fragment from free text. */
+/**
+ * Redact an email address (also percent-encoded), an attached query string and credential-looking
+ * `name=value` pairs from free text. A `#word` is NOT touched here (`item#3` is prose); fragments
+ * are removed from URLs by `stripUrl`.
+ */
 export function scrubText(text: string): string {
-  return text.replace(EMAIL_RE, EMAIL_MARKER).replace(QUERY_RE, '').replace(FRAGMENT_RE, '')
+  return text
+    .replace(ENCODED_AT_RE, '@')
+    .replace(EMAIL_RE, EMAIL_MARKER)
+    .replace(QUERY_RE, '')
+    .replace(PAIR_RE, (_m, name: string) => `${name}=${FILTERED}`)
 }
 
 /** A URL reduced to origin and path: no query, no fragment, no credentials. */
@@ -36,9 +46,11 @@ export function stripUrl(url: string): string {
   }
 }
 
+/** Past the depth limit a value is dropped, not passed through unscrubbed. */
 function scrubValue(value: unknown, depth: number): unknown {
   if (typeof value === 'string') return scrubText(value)
-  if (depth <= 0 || value === null || typeof value !== 'object') return value
+  if (value === null || typeof value !== 'object') return value
+  if (depth <= 0) return FILTERED
   if (Array.isArray(value)) return value.map((item) => scrubValue(item, depth - 1))
   const out: Record<string, unknown> = {}
   for (const [key, inner] of Object.entries(value)) out[key] = scrubValue(inner, depth - 1)
@@ -59,7 +71,7 @@ export function scrubBreadcrumb<T extends BreadcrumbLike>(crumb: T): T {
       if (key === 'url' || key === 'from' || key === 'to') {
         data[key] = typeof value === 'string' ? stripUrl(value) : value
       } else {
-        data[key] = scrubValue(value, 3)
+        data[key] = scrubValue(value, 8)
       }
     }
     next.data = data
@@ -75,6 +87,9 @@ interface EventLike {
   exception?: { values?: { value?: string }[] }
   breadcrumbs?: BreadcrumbLike[]
   extra?: Record<string, unknown>
+  contexts?: Record<string, unknown>
+  tags?: Record<string, unknown>
+  transaction?: string
 }
 
 // Headers worth keeping for triage that identify no person; everything else is dropped.
@@ -100,13 +115,12 @@ export function scrubEvent<T extends EventLike>(event: T): T {
     next.request = request
   }
   if (typeof next.message === 'string') next.message = scrubText(next.message)
-  if (next.exception?.values) {
-    next.exception = {
-      ...next.exception,
-      values: next.exception.values.map((v) => (typeof v.value === 'string' ? { ...v, value: scrubText(v.value) } : v)),
-    }
-  }
+  // The whole exception (message, stack frames' paths, mechanism data), not just its message.
+  if (next.exception) next.exception = scrubValue(next.exception, 8) as EventLike['exception']
   if (next.breadcrumbs) next.breadcrumbs = next.breadcrumbs.map((b) => scrubBreadcrumb(b))
-  if (next.extra) next.extra = scrubValue(next.extra, 3) as Record<string, unknown>
+  if (next.extra) next.extra = scrubValue(next.extra, 8) as Record<string, unknown>
+  if (next.contexts) next.contexts = scrubValue(next.contexts, 8) as Record<string, unknown>
+  if (next.tags) next.tags = scrubValue(next.tags, 8) as Record<string, unknown>
+  if (typeof next.transaction === 'string') next.transaction = stripUrl(next.transaction)
   return next as T
 }

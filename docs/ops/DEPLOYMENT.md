@@ -927,7 +927,9 @@ below confirms. Scrubbing is by rule, as said above.
 website image is **built** (compose passes it as the `VITE_SENTRY_DSN` build argument; a browser
 DSN ships inside the bundle, so it is public by design, and still never committed). Off means the
 SDK chunk is never downloaded and nothing is sent. On, the page reports uncaught errors and
-unhandled promise rejections only: no tracing, no Session Replay, no logs. A report contains the
+unhandled promise rejections only: no tracing, no Session Replay, no logs, and no per-page-view
+session pings (the SDK's default session integration is removed; a visitor who hits no error
+contacts Sentry not at all). A report contains the
 error type and message, the stack (minified function and file names, line and column), the page
 path **without** query string or fragment, the browser and operating system family, and the
 environment (`production`) and release (`RELEASE_TAG`) tags. Removed before sending (`src/lib/errorScrub.ts`):
@@ -935,6 +937,15 @@ the user, cookies, request bodies and every request header except `Accept` and `
 URL queries and fragments (the `?token=` on `/verify` and `/reset`), typed-input breadcrumbs, and
 in any remaining text email addresses and anything after an attached `?` or `#`. `nginx.conf`
 allows the Sentry ingest host in `connect-src` for this and nothing else.
+
+**Release gate (owner/legal): do not set `MARKETING_SENTRY_DSN` until the privacy policy says so.**
+Website error reports go to Sentry (a US processor) with no opt-in step. Before a DSN is set,
+`docs/legal/PRIVACY-POLICY-PLATFORM-DRAFT.md` sections 1, 3.5, 3.12, 4.3 and 6.1 and the published
+privacy page must name website error reports, what they contain and the legal basis; today they
+name Sentry only for the API and opt-in desktop reports and show Google Fonts as the only third
+party the browser contacts. The DSN must also belong to the Sentry org whose ingest host
+`nginx.conf` allows (`o439349.ingest.us.sentry.io`), or the browser's CSP silently blocks every
+report. Merging the code sends nothing: with the DSN empty the SDK is never loaded.
 
 ### Verify on staging
 
