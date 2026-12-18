@@ -66,7 +66,8 @@ const charCount = computed(() => {
  *
  * Known and left alone (Shadow 2): Vue also writes the typed value into the `value` ATTRIBUTE
  * (vuejs/core#6007, framework behaviour). Nothing on the site serialises the DOM today (no
- * analytics, session replay or crash reporting). Whoever adds such a tool must mask by field
+ * analytics or session replay; error reports are scrubbed by `lib/errorScrub.ts`, which drops
+ * input values). Whoever adds such a tool must mask by field
  * (`.form-field`, `autocomplete*="password"`), not by `input[type=password]`, which a revealed
  * password no longer matches.
  */

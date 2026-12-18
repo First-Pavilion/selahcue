@@ -18,7 +18,7 @@ obtain each one.
 | Windows NDI runtime | NDI broadcast in the Windows build | — | **Self-provisioning in CI**; nothing to do |
 | Windows code-signing cert | Authenticode signing | Owner | Record the final package's observed signature status |
 | Django API env vars | Running the Platform API | Owner | Deployment-time |
-| Sentry DSNs (API runtime, desktop build) | Crash and error reporting (§6e) | Owner | Off until set |
+| Sentry DSNs (API runtime, desktop build, website build) | Crash and error reporting (§6e) | Owner | Off until set |
 
 The translation publication workflow already references Actions secrets. Installer upload uses
 separate scoped credentials held by the release operator.
@@ -922,6 +922,30 @@ sending, and a failed send is not retried, so a crash during a network outage is
 desktop envelope is posted with `Content-Type: application/json` (the shared HTTPS client has no
 other content type); Sentry's envelope endpoint is expected to accept it, which the staging check
 below confirms. Scrubbing is by rule, as said above.
+
+**Marketing website error reports (browser).** Off unless `MARKETING_SENTRY_DSN` is set when the
+website image is **built** (compose passes it as the `VITE_SENTRY_DSN` build argument; a browser
+DSN ships inside the bundle, so it is public by design, and still never committed). Off means the
+SDK chunk is never downloaded and nothing is sent. On, the page reports uncaught errors and
+unhandled promise rejections only: no tracing, no Session Replay, no logs, and no per-page-view
+session pings (the SDK's default session integration is removed; a visitor who hits no error
+contacts Sentry not at all). A report contains the
+error type and message, the stack (minified function and file names, line and column), the page
+path **without** query string or fragment, the browser and operating system family, and the
+environment (`production`) and release (`RELEASE_TAG`) tags. Removed before sending (`src/lib/errorScrub.ts`):
+the user, cookies, request bodies and every request header except `Accept` and `User-Agent`,
+URL queries and fragments (the `?token=` on `/verify` and `/reset`), typed-input breadcrumbs, and
+in any remaining text email addresses, anything after an attached `?` and `name=value` credential pairs (`token=`, `access_token=`, `password=`); a `#fragment` is removed from URL fields, not from prose. `nginx.conf`
+allows the Sentry ingest host in `connect-src` for this and nothing else.
+
+**Release gate (owner/legal): do not set `MARKETING_SENTRY_DSN` until the privacy policy says so.**
+Website error reports go to Sentry (a US processor) with no opt-in step. Before a DSN is set,
+`docs/legal/PRIVACY-POLICY-PLATFORM-DRAFT.md` sections 1, 3.5, 3.12, 4.3 and 6.1 and the published
+privacy page must name website error reports, what they contain and the legal basis; today they
+name Sentry only for the API and opt-in desktop reports and show Google Fonts as the only third
+party the browser contacts. The DSN must also belong to the Sentry org whose ingest host
+`nginx.conf` allows (`o439349.ingest.us.sentry.io`), or the browser's CSP silently blocks every
+report. Merging the code sends nothing: with the DSN empty the SDK is never loaded.
 
 ### Verify on staging
 
