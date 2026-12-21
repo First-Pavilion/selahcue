@@ -181,10 +181,10 @@ pilot-credentials = ["stt", "selahcue-cloud/openai", "selahcue-cloud/http", "sel
 
 [dependencies]
 # Offline PDF serialization and OpenType shaping; no HTML/browser renderer.
-printpdf = { version = "=0.13.0", default-features = false }
+printpdf = { version = "=0.13.4", default-features = false }
 harfrust = "=0.16.2"
 unicode-normalization = "=0.1.26"
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 tauri = { version = "2", features = [] }
 # Native OS file picker for the Add-Image flow (86ajq6j4p/86ajq6j49) — the official
 # Tauri v2 dialog plugin (permissive-licensed, same org as tauri). Used ONLY host-side
