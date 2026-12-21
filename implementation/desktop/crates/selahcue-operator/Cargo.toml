@@ -267,7 +267,7 @@ rustix = { version = "=1.1.6", features = ["fs"] }
 # Safe, exact-source-reviewed handle observations and Kernel32 volume/move APIs.
 winapi-util = "=0.1.11"
 winsafe = { version = "=0.0.29", default-features = false, features = ["kernel"] }
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
 
 # Test-only. `tauri`'s `test` feature adds `tauri::test::mock_app`/`MockRuntime` — a REAL
 # `App`/`AppHandle` with no window, no webview, and no OS integration — used by
