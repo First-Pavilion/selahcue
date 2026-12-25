@@ -154,9 +154,9 @@ installable build documented.
 | # | Step | Expected | Result | Notes / observed |
 |---|---|---|---|---|
 | M-F1 | Settings › **Security** › **CRASH REPORTS**. | **Send crash reports** off; "Off (the default): nothing is collected or sent. Turn on to help us fix crashes." | | |
-| M-F2 | Turn it on. | "This build does not send crash reports (development build, or no reporting address). Your choice is still saved." The release pipeline sets no `SELAHCUE_SENTRY_DSN` (`docs/ops/DEPLOYMENT.md` §6e). If it says "On: …", record that a DSN was added. | | Status text: |
+| M-F2 | Turn it on. | "On: if SelahCue crashes, a report is sent the next time it starts." The installer build requires a reporting address (`docs/ops/DEPLOYMENT.md` §6e). "This build does not send crash reports…" is a **Fail**. | | Status text: |
 | M-F3 | Relaunch and recheck. | The choice is remembered. | | |
-| M-F4 | **N/A while the build has no DSN.** (Only if M-F2 said "On") Trip the crash-loop breaker (M-H5); the owner checks Sentry. | One scrubbed crash-loop report (OWNER PLACEHOLDER: Sentry access). | | |
+| M-F4 | With reports on, trip the crash-loop breaker (M-H5); the owner checks Sentry. | One scrubbed crash-loop report (OWNER PLACEHOLDER: Sentry access). | | |
 | M-F5 | Turn it off. | Back to "Off (the default)…"; waiting reports are deleted. | | |
 
 ## G. Updates (macOS is notify-only)

@@ -19,8 +19,10 @@ import re
 import sys
 
 ENV_NAME = "SELAHCUE_SENTRY_DSN"
-# Sentry's hosted form only. `Dsn::parse` in selahcue-crash is wider; a release needs exactly this.
-DSN = re.compile(r"https://[0-9a-f]{32}@o[0-9]+\.ingest(?:\.[a-z]{2})?\.sentry\.io/[0-9]+")
+# Only the key may vary. The host and project are fixed here, in reviewed code, because installed
+# copies keep whatever address they were built with: a wrong value would send reports to another
+# project, or to someone else's, for good. This is the `selahcue-desktop` project, US region.
+DSN = re.compile(r"https://[0-9a-f]{32}@o439349\.ingest\.us\.sentry\.io/4512620544917504")
 
 
 class DsnError(RuntimeError):
@@ -32,7 +34,7 @@ def require_dsn(environ) -> str:
     if not value:
         raise DsnError(f"{ENV_NAME} is not set, so this installer could never send crash reports")
     if DSN.fullmatch(value) is None:
-        raise DsnError(f"{ENV_NAME} is not a Sentry DSN (https://<key>@<org>.ingest.sentry.io/<project>)")
+        raise DsnError(f"{ENV_NAME} is not the DSN of the selahcue-desktop Sentry project")
     return value
 
 

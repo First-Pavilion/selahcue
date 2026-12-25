@@ -382,6 +382,7 @@ jobs:
           python3 .github/scripts/check_installer_scanner_ci.py
           # Offline controls only; installer builds remain manual/main-only.
           python3 scripts/test_linux_installer.py
+          (cd scripts && python3 test_macos_installer.py)
           # Real Cargo aliases cannot replace the CI security tools. No network fixtures.
           python3 -m unittest scripts.test_native_supply_check -v
           python3 scripts/check_rust_supply_ci.py --self-test
