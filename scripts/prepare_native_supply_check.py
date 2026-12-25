@@ -54,7 +54,7 @@ OWNER_LOCK_REPINS = {
      'debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc'),
 }
 INPUT_PINS = {
-    'Cargo.toml': (751, '71cd48fb470a9fe9cb3fef092b46878429a7f9e4fc985651bfe5cf0f15344ef3'),
+    'Cargo.toml': (751, '38235bd04a4f5af0a4e93996a56a95766edc45a8e209cabda2d23e32331e08fe'),
     'Cargo.lock': (13676, '6324882d9d1410671e5da1e318cef03eb9af381f410f765605946fb283eb6443'),
     'src/main.rs': (8490, 'fce22c69defa8cd1e98150f8791a1a6f3a9939d6f709043d2fb8eb38834b8da5'),
 }
