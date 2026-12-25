@@ -184,7 +184,7 @@ pilot-credentials = ["stt", "selahcue-cloud/openai", "selahcue-cloud/http", "sel
 printpdf = { version = "=0.13.0", default-features = false }
 harfrust = "=0.16.2"
 unicode-normalization = "=0.1.26"
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
 tauri = { version = "2", features = [] }
 # Native OS file picker for the Add-Image flow (86ajq6j4p/86ajq6j49) — the official
 # Tauri v2 dialog plugin (permissive-licensed, same org as tauri). Used ONLY host-side
@@ -261,7 +261,7 @@ selahcue-stt = { path = "../selahcue-stt", features = ["whisper", "capture", "do
 selahcue-stt = { path = "../selahcue-stt", features = ["metal"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.6", features = ["fs"] }
+rustix = { version = "=1.1.7", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 # Safe, exact-source-reviewed handle observations and Kernel32 volume/move APIs.
