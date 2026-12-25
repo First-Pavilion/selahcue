@@ -27,6 +27,15 @@ Traefik labels on `api` and `website` define every router. **Leave each service'
 empty in Coolify.** A domain set there makes Coolify generate a second router for the same
 service, and that router has none of the rules below.
 
+**Turn off "Escape special characters in labels"** (the resource's Advanced settings) before
+the first deploy. Coolify enables it by default, and it escapes every `$` in the labels, so
+Traefik receives the rules with the placeholders unfilled, for example
+``Host(`${WEBSITE_DOMAIN:?set WEBSITE_DOMAIN}`)``. No request matches such a rule, so every
+request gets Coolify's catch-all "No available server" page over Traefik's self-signed
+certificate. The proxy log (`docker logs coolify-proxy`) shows Let's Encrypt refusing to issue a
+certificate for `${api_domain:?set api_domain}`. Staging hit exactly this on 2026-12-25. After
+changing the setting, redeploy so the labels are written again.
+
 | Request | Goes to | Why |
 |---|---|---|
 | `https://API_DOMAIN/*` | `api:8000` | Native client and API traffic |
