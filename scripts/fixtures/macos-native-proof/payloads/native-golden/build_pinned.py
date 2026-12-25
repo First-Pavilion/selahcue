@@ -30,6 +30,7 @@ ORIGINAL_SPEC = Path("/private/tmp/selahcue-notes-coverage-spec-20261114.md")
 # frozen owner lock at NORMATIVE keeps the vulnerable pair. These two exact
 # substitutions are the ONLY registry tuples the scratch lock may hold that the
 # owner lock does not; each must be present on both sides.
+# Owner decision 2026-12-25 (RUSTSEC-2026-0649/0650/0659): serde_json 1.0.154 -> 1.0.157, same rule.
 OWNER_LOCK_REPINS = {
     ('url', '2.5.8', 'registry+https://github.com/rust-lang/crates.io-index',
      'ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed'):
@@ -39,6 +40,10 @@ OWNER_LOCK_REPINS = {
      'cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf'):
     ('form_urlencoded', '1.2.3', 'registry+https://github.com/rust-lang/crates.io-index',
      'afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e'),
+    ('serde_json', '1.0.154', 'registry+https://github.com/rust-lang/crates.io-index',
+     'e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6'):
+    ('serde_json', '1.0.157', 'registry+https://github.com/rust-lang/crates.io-index',
+     'debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc'),
 }
 SCOPE = (
     "implementation/desktop/crates/selahcue-core",

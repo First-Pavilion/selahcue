@@ -5,8 +5,8 @@
     {
       "path": "payloads/native-golden/build_pinned.py",
       "destination": "/private/tmp/selahcue-provider-spike-20261114/notes-coverage-v1-offline/native-golden/build_pinned.py",
-      "bytes": 10076,
-      "sha256": "8a0bdd450dcc926ba4e9c0f57bb9d1c9eda231d4485e461820153ec8df2571e9"
+      "bytes": 10499,
+      "sha256": "83a6480aae4a1e35b934ad2c5ab51a0eadbd07cacaf9b9d2c10b628d5172d287"
     },
     {
       "path": "payloads/native-golden/src/main.rs",
@@ -18,7 +18,7 @@
       "path": "payloads/native-golden/Cargo.toml",
       "destination": "/private/tmp/selahcue-provider-spike-20261114/notes-coverage-v1-offline/native-golden/Cargo.toml",
       "bytes": 751,
-      "sha256": "71cd48fb470a9fe9cb3fef092b46878429a7f9e4fc985651bfe5cf0f15344ef3"
+      "sha256": "38235bd04a4f5af0a4e93996a56a95766edc45a8e209cabda2d23e32331e08fe"
     },
     {
       "path": "payloads/docs/superpowers/specs/coverage-v1.md",
@@ -42,7 +42,7 @@
       "path": "payloads/native-golden/Cargo.lock",
       "destination": "/private/tmp/selahcue-provider-spike-20261114/notes-coverage-v1-offline/native-golden/Cargo.lock",
       "bytes": 13676,
-      "sha256": "0f2437b6f9e52d7639c1ba10a3ed25ec7f7b7fbe5235d3af1275b609fab9046a"
+      "sha256": "6324882d9d1410671e5da1e318cef03eb9af381f410f765605946fb283eb6443"
     },
     {
       "path": "payloads/coverage_contract.py",
@@ -232,6 +232,13 @@
       "source": "repo/2026-12-01 owner re-pin note (RUSTSEC-2026-0592)",
       "bytes": 1457,
       "sha256": "332395e2418bc41cee46be901af98ceabe0d3b09ca215fb6917bf2dc927303a4",
+      "inert": true
+    },
+    {
+      "path": "provenance/REPIN-2026-12-25.md",
+      "source": "repo/2026-12-25 owner re-pin note (RUSTSEC-2026-0649/0650/0659)",
+      "bytes": 1072,
+      "sha256": "9a2d8ac7e0f9bd4d720524d0e69c16f26b1045d82bba3f847d2cdd4f7087bb9d",
       "inert": true
     }
   ],

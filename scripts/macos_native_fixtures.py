@@ -18,10 +18,10 @@ import sys
 from types import ModuleType
 
 BUNDLE = Path(__file__).absolute().parent / 'fixtures/macos-native-proof'
-INPUTS_SHA256 = '54828346d6b42a4ec67528bb8872bd068d672604cd840c62053ca67d1dddfff4'
+INPUTS_SHA256 = 'edd40ccd789bc8c8994b8de51acfc1ee5ce19487a3c657c7ff0465157a21468f'
 # Canonical contract excluding only comparator's self-identity avoids a circular
 # source/manifest hash. Every other manifest field has this independent pin.
-FRAMES_CONTRACT_SHA256 = '19bf9919a824fb8883588cd76a956e7771e0945c60aeb842347c0b4f9c15c9cc'
+FRAMES_CONTRACT_SHA256 = 'bccf81d1a7349358fce49c986e1f8d62732ddc54564020fd18dd32f06445464b'
 MATRIX_INPUT = 'bb4d75ea9bd6d18b42b5bc24eddfe1f4378f947aea6d572172828a9f226432d9'
 MATRIX_OUTPUT = '5c0aa4104a2e34dfdbad2e7d7a72dc9b1926de887c6a1b82ff1828ceef56b75f'
 WRAPPER_RAW = '9596a90312891c2a348f0089bfff9f739f5e2dfcb82a8d54f532aea10fcbcba8'

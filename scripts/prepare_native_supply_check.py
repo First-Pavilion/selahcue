@@ -38,6 +38,7 @@ OWNER_SHA = '684937aa63ab251c37fd84d1cb863e0c0c8ff8e938df4c2cdce9871b5a0e9e97'
 # frozen owner lock at NORMATIVE keeps the vulnerable pair. These two exact
 # substitutions are the ONLY registry tuples the scratch lock may hold that the
 # owner lock does not; each must be present on both sides.
+# Owner decision 2026-12-25 (RUSTSEC-2026-0649/0650/0659): serde_json 1.0.154 -> 1.0.157, same rule.
 OWNER_LOCK_REPINS = {
     ('url', '2.5.8', 'registry+https://github.com/rust-lang/crates.io-index',
      'ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed'):
@@ -47,10 +48,14 @@ OWNER_LOCK_REPINS = {
      'cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf'):
     ('form_urlencoded', '1.2.3', 'registry+https://github.com/rust-lang/crates.io-index',
      'afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e'),
+    ('serde_json', '1.0.154', 'registry+https://github.com/rust-lang/crates.io-index',
+     'e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6'):
+    ('serde_json', '1.0.157', 'registry+https://github.com/rust-lang/crates.io-index',
+     'debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc'),
 }
 INPUT_PINS = {
-    'Cargo.toml': (751, '71cd48fb470a9fe9cb3fef092b46878429a7f9e4fc985651bfe5cf0f15344ef3'),
-    'Cargo.lock': (13676, '0f2437b6f9e52d7639c1ba10a3ed25ec7f7b7fbe5235d3af1275b609fab9046a'),
+    'Cargo.toml': (751, '38235bd04a4f5af0a4e93996a56a95766edc45a8e209cabda2d23e32331e08fe'),
+    'Cargo.lock': (13676, '6324882d9d1410671e5da1e318cef03eb9af381f410f765605946fb283eb6443'),
     'src/main.rs': (8490, 'fce22c69defa8cd1e98150f8791a1a6f3a9939d6f709043d2fb8eb38834b8da5'),
 }
 FEATURES = {'coverage-native-golden': [], 'selahcue-cloud': ['openai'],
