@@ -125,7 +125,7 @@ class CacheStore:
 
         Django's generic cache API has no TTL query. These two narrow adapters read the
         existing counter's actual expiry from the only backends configured by this repo
-        (pinned Django 6.1.2); they never create metadata keys or touch/increment the counter.
+        (pinned Django 6.1.4); they never create metadata keys or touch/increment the counter.
         Redis reads PTTL on the primary, not a potentially lagging read replica. Local
         memory uses the backend's lock just as its own expiry checks do.
 
