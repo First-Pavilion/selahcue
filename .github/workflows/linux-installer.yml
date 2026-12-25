@@ -46,6 +46,8 @@ jobs:
           python3 scripts/test_linux_installer.py
           python3 scripts/installer_secret_scan.py --self-test
       - name: Build real release sidecar, bundle deb, inspect ELF and scan unpacked payload
+        env:
+          SELAHCUE_SENTRY_DSN: ${{ vars.SELAHCUE_SENTRY_DSN }}
         run: python3 scripts/build_linux_installer.py
       - name: Stage test helper (not installed in the application package)
         run: cp "$(command -v tauri-driver)" dist/linux/tauri-driver

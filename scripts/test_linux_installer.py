@@ -16,6 +16,7 @@ from build_linux_installer import (effective_config, build_environment, build_co
                                    stage_sidecar, select_deb, validate_config, PackagingError,
                                    require_fresh_bundle_directory, scan_package, check_elf_closure)
 from installer_secret_scan import ScanError
+from test_crash_report_dsn import CrashReportDsnTests
 from test_whisper_cpu_policy import PolicyTests
 from smoke_linux_install import request, main as smoke_main
 
@@ -109,7 +110,8 @@ class PackagingTests(unittest.TestCase):
         incoming = {"PATH": "/bin", "OPENAI_API_KEY": "private", "DEEPGRAM_API_KEY": "private",
                     "RUSTFLAGS": "debug-assertions=yes", "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "true",
                     "CARGO_TARGET_DIR": "/stale", "TAURI_CONFIG": "override", "LD_LIBRARY_PATH": "/dev",
-                    "NDI_SDK_DIR": "/sdk", "SELAHCUE_CLOUD_URL": "https://example.test"}
+                    "NDI_SDK_DIR": "/sdk", "SELAHCUE_CLOUD_URL": "https://example.test",
+                    "SELAHCUE_SENTRY_DSN": "added back for the operator only"}
         self.assertEqual(build_environment(incoming), {"PATH": "/bin"})
 
     def test_sidecar_staging_rejects_empty_debug_and_wrong_architecture(self):

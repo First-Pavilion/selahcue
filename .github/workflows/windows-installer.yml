@@ -90,6 +90,16 @@ jobs:
             run_id = $env:SOURCE_RUN_ID
             run_attempt = $env:SOURCE_RUN_ATTEMPT
           } | ConvertTo-Json | Set-Content -Encoding utf8 release-metadata.json
+      # Before the long build: without this repository variable the installer would build, but could
+      # never send a crash report. See scripts/crash_report_dsn.py.
+      - name: Require the crash-report address
+        working-directory: ${{ github.workspace }}
+        shell: pwsh
+        env:
+          SELAHCUE_SENTRY_DSN: ${{ vars.SELAHCUE_SENTRY_DSN }}
+        run: |
+          python scripts/crash_report_dsn.py
+          if ($LASTEXITCODE -ne 0) { throw "The crash-report address is missing or malformed" }
       - uses: dtolnay/rust-toolchain@stable
       # Caches the desktop workspace's dependencies and target (the output window build) plus
       # ~/.cargo/bin (the pinned tauri-cli below). It saves even when the job fails or times out,
@@ -179,7 +189,18 @@ jobs:
 
       - name: Build the installer (--features stt)
         working-directory: implementation/desktop/crates/selahcue-operator
+        env:
+          SELAHCUE_SENTRY_DSN: ${{ vars.SELAHCUE_SENTRY_DSN }}
         run: cargo tauri build --features stt
+
+      - name: Require the crash-report address in the shipped operator
+        working-directory: ${{ github.workspace }}
+        shell: pwsh
+        env:
+          SELAHCUE_SENTRY_DSN: ${{ vars.SELAHCUE_SENTRY_DSN }}
+        run: |
+          python scripts/crash_report_dsn.py --binary implementation/desktop/crates/selahcue-operator/target/release/selahcue-operator.exe
+          if ($LASTEXITCODE -ne 0) { throw "The shipped operator has no crash-report address" }
 
       - name: Require portable Whisper compiler evidence for the installer
         working-directory: ${{ github.workspace }}
