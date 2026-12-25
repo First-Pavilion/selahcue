@@ -214,6 +214,10 @@ The desktop app connects to the internet only to:
 - **send crash reports**, only if you have turned them on, as described in section 3.12;
 - **activate and check in**, as described in section 3.3;
 - **use cloud features** that an administrator has turned on, as described in section 3.8;
+- **check for updates**, only when you choose to. The app asks our website whether a newer version is
+  available. On Windows, if you then choose to download it, the app gets the installer from
+  DigitalOcean Spaces (section 3.3). Our website and DigitalOcean receive your computer's IP address
+  and a standard web request. The app does not send your account or licence details with either request;
 - **download the speech-recognition model.** The first time you use live transcription, the app
   downloads a model file from Hugging Face (`huggingface.co`). Your computer's IP address and a standard
   web request go to Hugging Face, as with any download. The app checks the file has not been altered

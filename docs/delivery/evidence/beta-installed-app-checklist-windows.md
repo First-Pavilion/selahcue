@@ -177,20 +177,18 @@ Source: `dist/settings-about.js`, `implementation/desktop/crates/selahcue-operat
 `docs/ops/UPDATER-KEY-CUSTODY.md`.
 
 **Precondition 1 (owner action, before the beta build):** the `trust.rs` release key and feed URL
-are configured (`UPDATER-KEY-CUSTODY.md` › Generating the release key). On current source they are
-not: `src/updater/trust.rs` has `RELEASE_UPDATE_PUBLIC_KEYS = &[]`, `RELEASE_UPDATE_FEED_URL = None`
-and `DOWNLOAD_PAGE_URL = None`. **If this precondition is not met, run W-G0 only and mark W-G1 to
-W-G9 N/A.**
+are configured (`UPDATER-KEY-CUSTODY.md` › The release key). The public beta source sets both in
+`src/updater/trust.rs`. **UNAVAILABLE in W-G0 is a Fail.**
 
 **Precondition 2 (OWNER PLACEHOLDER):** a signed `update.json` on the beta channel, published next
 to `releases/current.json` with the **release** updater key, offering a version newer than the one
 installed, and issued less than 14 days ago. Without a newer published version, only W-G1 to W-G3
-can run. There is no automatic check: checks happen only when the operator presses **Check for
+can run. Until any feed is published, W-G2 reports that it could not reach the update service. There is no automatic check: checks happen only when the operator presses **Check for
 updates** (`UPDATER-KEY-CUSTODY.md` › Not done yet).
 
 | # | Step | Expected | Result | Notes / observed |
 |---|---|---|---|---|
-| W-G0 | Settings › **About & Licensing** › **Update status**. Record whether precondition 1 was met for this build. | **Precondition 1 not met:** badge **UNAVAILABLE**, message "Updates are not configured in this build." (`updater.rs` `NotConfigured`), with **Check for updates** unusable; the rest of section G is N/A. **Met:** continue with W-G1. | | |
+| W-G0 | Settings › **About & Licensing** › **Update status**. Confirm precondition 1. | Not **UNAVAILABLE**, and no "Updates are not configured in this build." (`updater.rs` `NotConfigured`). | | |
 | W-G1 | Settings › **About & Licensing** › **Update status**. | A status badge (**NOT CHECKED** before the first check). **No DEVELOPMENT KEY badge**: a release build never trusts the development key. | | |
 | W-G2 | Press **Check for updates**. | "Checking for updates…", then **UP TO DATE** or **AVAILABLE**. No check happened earlier at startup. | | Badge: |
 | W-G3 | If the feed is older than 14 days, record what is shown. | **FAILED** / out-of-date feed. The ratchet is not raised. | | |
@@ -274,10 +272,8 @@ Quit SelahCue Operator first.
 5. W-C10: the theme is listed as `lower-third` (`selahcue-present/src/theme.rs` `BUILTIN_NAMES`).
 6. W-D4, W-D5: no auto-restore on replug; SIGNAL LOST only when the window has no monitor
    (`selahcue-desktop/src/main.rs` `signal_label`). Expected Fail of FR-041.
-7. W-F2, W-F4: no DSN in the release pipeline (`docs/ops/DEPLOYMENT.md` §6e), so "This build does not
-   send crash reports" and W-F4 is N/A.
-8. Section G: updater not configured on current source (`src/updater/trust.rs`); W-G0 shows
-   UNAVAILABLE unless the owner configures it before the beta build.
+7. W-F2, W-F4: the build carries a reporting address (`docs/ops/DEPLOYMENT.md` §6e), so both run.
+8. Section G: the updater is configured (`src/updater/trust.rs`); W-G2 onwards needs a published feed.
 9. W-G8: no SmartScreen for the updater-run installer; Smart App Control still evaluates it.
 10. W-H7: notice text expected; the missing resume/start-clean choice is a known gap against FR-075 (DEC-024).
 11. W-J1, W-J4 to W-J6: the uninstaller removes only the `com.selahcue.operator` folders and HKCU keys;

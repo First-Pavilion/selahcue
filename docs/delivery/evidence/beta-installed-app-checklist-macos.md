@@ -165,16 +165,16 @@ Source: `src/updater.rs` (`NotifyOnly`), `dist/settings-about.js`,
 `docs/ops/UPDATER-KEY-CUSTODY.md` › What applying an update does on each platform.
 
 **Precondition 1 (owner action, before the beta build):** the `trust.rs` release key, feed URL and
-`DOWNLOAD_PAGE_URL` are configured (`UPDATER-KEY-CUSTODY.md`). On current source none is:
-`src/updater/trust.rs` has `RELEASE_UPDATE_PUBLIC_KEYS = &[]`, `RELEASE_UPDATE_FEED_URL = None` and
-`DOWNLOAD_PAGE_URL = None`. **If not met, run M-G0 only and mark M-G1 to M-G5 N/A.**
+`DOWNLOAD_PAGE_URL` are configured (`UPDATER-KEY-CUSTODY.md`). The public beta source sets all three in
+`src/updater/trust.rs`. **UNAVAILABLE in M-G0 is a Fail.**
 
 **Precondition 2 (OWNER PLACEHOLDER):** a signed beta-channel `update.json`, less than 14 days old,
-offering a newer version.
+offering a newer version. Until a feed is published, M-G2 reports that it could not reach the update
+service and M-G3 to M-G5 cannot run.
 
 | # | Step | Expected | Result | Notes / observed |
 |---|---|---|---|---|
-| M-G0 | Settings › **About & Licensing** › **Update status**; record whether precondition 1 was met. | **Not met:** **UNAVAILABLE**, "Updates are not configured in this build." (`updater.rs` `NotConfigured`); rest of section G N/A. **Met:** continue. | | |
+| M-G0 | Settings › **About & Licensing** › **Update status**; confirm precondition 1. | Not **UNAVAILABLE**, and no "Updates are not configured in this build." (`updater.rs` `NotConfigured`). | | |
 | M-G1 | Settings › **About & Licensing** › **Update status**. | **NOT CHECKED**; **no DEVELOPMENT KEY** badge. | | |
 | M-G2 | **Check for updates**. | "Checking for updates…", then **UP TO DATE** or **AVAILABLE**. Nothing was checked at startup. | | |
 | M-G3 | (Newer version offered) Read the message. | **AVAILABLE**, the version, and the download page address as text. There is **no Download and no Install button**: the Mac never downloads, stages or opens the DMG. | | Download page shown: |
@@ -268,9 +268,8 @@ H) in each row you can.
 6. M-C10: the theme is listed as `lower-third` (`selahcue-present/src/theme.rs`).
 7. M-D4, M-D5: no auto-restore on replug; expected Fail of FR-041 (`selahcue-desktop/src/main.rs`
    `signal_label`).
-8. M-F2, M-F4: no DSN (`docs/ops/DEPLOYMENT.md` §6e); M-F4 N/A.
-9. Section G: updater not configured and `DOWNLOAD_PAGE_URL` is None (`src/updater/trust.rs`); M-G0
-   shows UNAVAILABLE unless the owner configures it before the beta build.
+8. M-F2, M-F4: the build carries a reporting address (`docs/ops/DEPLOYMENT.md` §6e), so both run.
+9. Section G: the updater is configured (`src/updater/trust.rs`); M-G2 onwards needs a published feed.
 10. M-H7: notice text expected; defect against FR-075.
 11. M-K3: the output likely also runs under Rosetta; needs a real machine.
 

@@ -904,16 +904,15 @@ fn the_development_key_id_is_stable() {
 }
 
 #[test]
-fn the_owner_release_key_is_the_only_release_key() {
+fn the_release_keys_are_the_owner_key_and_its_backup() {
     let ids: Vec<String> = trust::RELEASE_UPDATE_PUBLIC_KEYS
         .iter()
         .map(trust::derive_key_id)
         .collect();
-    assert_eq!(ids, ["d5b81bea"]);
-    assert!(
-        ed25519_dalek::VerifyingKey::from_bytes(&trust::RELEASE_UPDATE_PUBLIC_KEYS[0])
-            .is_ok_and(|key| !key.is_weak())
-    );
+    assert_eq!(ids, ["d5b81bea", "5cdf2677"]);
+    for key in trust::RELEASE_UPDATE_PUBLIC_KEYS {
+        assert!(ed25519_dalek::VerifyingKey::from_bytes(key).is_ok_and(|k| !k.is_weak()));
+    }
 }
 
 #[test]
