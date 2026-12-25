@@ -335,12 +335,10 @@ fn key_ids_are_reported_deterministically() {
 }
 
 #[test]
-fn the_pilot_public_key_is_bundled_under_the_server_key_id() {
+fn the_production_public_key_is_bundled_under_the_server_key_id() {
     let bundled = TrustedKeys::bundled();
-    let pilot = bundled
-        .get("c75d9ded")
-        .expect("authorized pilot signing key");
-    let bytes = pilot.public_key();
+    let production = bundled.get("c75d9ded").expect("production signing key");
+    let bytes = production.public_key();
     assert_eq!(
         bytes
             .iter()

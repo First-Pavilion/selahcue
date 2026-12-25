@@ -160,7 +160,7 @@ impl TrustedKeys {
 
     /// The keys compiled into this build.
     ///
-    /// All builds trust the authorized pilot key. Debug builds additionally trust the
+    /// All builds trust the production key ([`PILOT_PUBLIC_KEY`]). Debug builds additionally trust the
     /// deliberately public development key below.
     pub fn bundled() -> Self {
         let mut store = Self::new();
