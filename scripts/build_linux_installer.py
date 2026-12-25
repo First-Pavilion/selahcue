@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 
+from crash_report_dsn import DsnError, ENV_NAME as DSN_ENV, require_dsn, require_in_binary
 from installer_secret_scan import MIN_ARTEFACT_BYTES, SIGNATURES, ScanError, run_scan
 from ubuntu_packaging_preflight import OPERATOR, TARGET, elf_problem
 from whisper_cpu_policy import PolicyError, file_sha, operator_environment, require_fresh_target, verify
@@ -136,6 +137,7 @@ def main() -> int:
     release = Path("/etc/os-release").read_text()
     if 'ID=ubuntu' not in release or 'VERSION_ID="24.04"' not in release:
         raise PackagingError("This candidate is pinned to Ubuntu24.04")
+    dsn = require_dsn(os.environ)
     run(["sh", "scripts/check_toolchain.sh"], root, env)
     sidecar_cmd, operator_cmd = build_commands(root)
     # Cargo records the executable THIS invocation emitted; no stale-target glob.
@@ -160,7 +162,8 @@ def main() -> int:
         stage_sidecar(source, staged, debug_assertions=emitted[0].get("profile", {}).get("debug_assertions"))
     operator_target = root / ".target" / "portable-linux"
     require_fresh_target(operator_target)
-    operator_env = operator_environment(env, "linux", operator_target)
+    # build_environment drops every SELAHCUE_ value; only the operator gets this checked one back.
+    operator_env = {**operator_environment(env, "linux", operator_target), DSN_ENV: dsn}
     bundle_dir = operator_target / TARGET / "release/bundle/deb"
     require_fresh_bundle_directory(bundle_dir)
     run(operator_cmd, op, operator_env)
@@ -182,6 +185,7 @@ def main() -> int:
             raise PackagingError("Debian payload must install both operator and output into /usr/bin")
         if file_sha(sidecar) != file_sha(staged):
             raise PackagingError("Bundled sidecar differs from the release executable just staged")
+        require_in_binary(operator, dsn)
         binaries = [operator, sidecar]
         closure = [check_elf_closure(path, root, env) for path in binaries]
         if list(unpacked.rglob("*.dll")) or list(unpacked.rglob("libndi*")):
@@ -200,6 +204,7 @@ def main() -> int:
                     "sha256": file_sha(package), "size": package.stat().st_size,
                     "profile": "ordinary-release-no-ndi-with-local-stt", "main_binary": main_name, "signed": False,
                     "public_download_ready": False, "pilot_credentials_embedded": False,
+                    "crash_report_address_embedded": True,
                     "runtime_validation": "not-run-by-build", "control": control, "elf": closure}
         whisper_receipt["installer_sha256"] = metadata["sha256"]
         metadata["whisper_cpu_policy"] = whisper_receipt
@@ -216,7 +221,7 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (PackagingError, PolicyError, ScanError, OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
+    except (PackagingError, DsnError, PolicyError, ScanError, OSError, ValueError, TypeError, KeyError, subprocess.CalledProcessError) as error:
         # No environment values or scanned binary context in diagnostics.
         print(f"Linux packaging failed: {error}", file=sys.stderr)
         sys.exit(1)

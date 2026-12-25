@@ -848,9 +848,17 @@ address server-side error monitoring.
 
 Production Compose (`implementation/docker-compose.prod.yml`) passes the three API variables
 through `x-api-env`, each defaulting to empty. The DSN is a project key, not a password, but
-treat it as a secret anyway (anyone holding it can file events into the project), and never
-commit one. The desktop release pipeline does not set `SELAHCUE_SENTRY_DSN` yet: until it does,
-shipped desktop builds send nothing.
+never commit one (anyone holding it can file events into the project).
+
+**Desktop installers require the DSN.** `scripts/crash_report_dsn.py` stops an installer build
+when `SELAHCUE_SENTRY_DSN` is missing or is not the `selahcue-desktop` project's DSN, and checks
+that the built operator contains it. Moving to another Sentry project means changing that script in
+a reviewed pull request.
+The Windows and Ubuntu workflows read it from the GitHub Actions **repository variable**
+`SELAHCUE_SENTRY_DSN`. For the macOS DMG, export it in the shell that runs
+`scripts/build_macos_installer.py`. The value can be extracted from any installer and appears in
+those workflows' logs, so treat the desktop DSN as public: if someone abuses it, rate-limit or
+rotate it in Sentry. A new DSN reaches only builds made after the change.
 
 **Sentry project settings to turn on** (defence in depth, owner action): *Prevent Storing of IP
 Addresses*, *Data Scrubber* and *Use Default Scrubbers* on both projects, and pick the data region

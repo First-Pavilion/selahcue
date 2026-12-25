@@ -12,10 +12,13 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
+import build_linux_installer as build
 from build_linux_installer import (effective_config, build_environment, build_commands,
                                    stage_sidecar, select_deb, validate_config, PackagingError,
                                    require_fresh_bundle_directory, scan_package, check_elf_closure)
+from crash_report_dsn import DsnError
 from installer_secret_scan import ScanError
+from test_crash_report_dsn import SAMPLE as DSN, CrashReportDsnTests, WindowsWorkflowTests
 from test_whisper_cpu_policy import PolicyTests
 from smoke_linux_install import request, main as smoke_main
 
@@ -109,8 +112,66 @@ class PackagingTests(unittest.TestCase):
         incoming = {"PATH": "/bin", "OPENAI_API_KEY": "private", "DEEPGRAM_API_KEY": "private",
                     "RUSTFLAGS": "debug-assertions=yes", "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "true",
                     "CARGO_TARGET_DIR": "/stale", "TAURI_CONFIG": "override", "LD_LIBRARY_PATH": "/dev",
-                    "NDI_SDK_DIR": "/sdk", "SELAHCUE_CLOUD_URL": "https://example.test"}
+                    "NDI_SDK_DIR": "/sdk", "SELAHCUE_CLOUD_URL": "https://example.test",
+                    "SELAHCUE_SENTRY_DSN": "added back for the operator only"}
         self.assertEqual(build_environment(incoming), {"PATH": "/bin"})
+
+    def build_with_fakes(self, *, operator, environ):
+        """Run main() with every external command faked. Only the operator build may see the address."""
+        root, triple = self.root.resolve(), build.TARGET
+        elf = bytearray(1_000_000)
+        elf[:7] = b"\x7fELF\x02\x01\x01"
+        struct.pack_into("<H", elf, 18, 62)
+        read_text = Path.read_text
+
+        def fake_read_text(path, *args, **kwargs):
+            return 'ID=ubuntu\nVERSION_ID="24.04"\n' if str(path) == "/etc/os-release" else read_text(path, *args, **kwargs)
+
+        def fake_run(command, _root, env, stdout=None, **_kwargs):
+            tauri = command[:2] == ["cargo", "tauri"]
+            self.assertEqual(env.get("SELAHCUE_SENTRY_DSN"), DSN if tauri else None)
+            if tauri:
+                bundle = root / ".target/portable-linux" / triple / "release/bundle/deb"
+                bundle.mkdir(parents=True)
+                (bundle / "app.deb").write_bytes(b"package")
+            elif command[0] == "cargo":
+                output = root / "implementation/desktop/target/selahcue-output"
+                output.parent.mkdir(parents=True)
+                output.write_bytes(elf)
+                stdout.write(json.dumps({"reason": "compiler-artifact", "target": {"name": "selahcue-output"},
+                                         "executable": str(output), "profile": {"debug_assertions": False}}) + "\n")
+            elif command[1] == "--extract":
+                binaries = Path(command[3]) / "usr/bin"
+                binaries.mkdir(parents=True)
+                (binaries / "selahcue-operator").write_bytes(operator)
+                (binaries / "selahcue-output").write_bytes(elf)
+            return SimpleNamespace(stdout="Package: app\nVersion: 0.1.0\nArchitecture: amd64\n")
+
+        with patch("sys.argv", ["build", "--root", str(root)]), patch.dict("os.environ", environ, clear=True), \
+             patch.object(build.platform, "system", return_value="Linux"), \
+             patch.object(build.platform, "machine", return_value="x86_64"), \
+             patch.object(Path, "read_text", fake_read_text), patch.object(build, "run", side_effect=fake_run) as run, \
+             patch.object(build, "verify", return_value={}), patch.object(build, "check_elf_closure", return_value={}), \
+             patch.object(build, "scan_package"), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                self.assertEqual(build.main(), 0)
+            finally:
+                self.commands = run.call_count
+
+    def test_build_embeds_the_crash_report_address_in_the_operator_only(self):
+        self.build_with_fakes(operator=b"code " + DSN.encode(), environ={"SELAHCUE_SENTRY_DSN": DSN})
+        self.assertTrue((self.root / "dist/linux/app.deb").is_file())
+
+    def test_build_refuses_an_operator_without_the_crash_report_address(self):
+        with self.assertRaisesRegex(DsnError, "without the crash-report address"):
+            self.build_with_fakes(operator=b"code", environ={"SELAHCUE_SENTRY_DSN": DSN})
+        self.assertFalse((self.root / "dist/linux/app.deb").exists())
+
+    def test_build_needs_a_valid_crash_report_address_before_it_builds(self):
+        for environ in ({}, {"SELAHCUE_SENTRY_DSN": "https://example.test"}):
+            with self.subTest(environ=environ), self.assertRaises(DsnError):
+                self.build_with_fakes(operator=b"code", environ=environ)
+            self.assertEqual(self.commands, 0)
 
     def test_sidecar_staging_rejects_empty_debug_and_wrong_architecture(self):
         src = self.root / "output"

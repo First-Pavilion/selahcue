@@ -9,8 +9,11 @@ On native Ubuntu 24.04 x86_64 with the pinned Rust toolchain, native dependencie
 ```sh
 python3 scripts/build_linux_installer.py --inspect-config
 python3 scripts/test_linux_installer.py
+export SELAHCUE_SENTRY_DSN='<DSN of the selahcue-desktop Sentry project>'
 python3 scripts/build_linux_installer.py
 ```
+
+The build stops without that address. See section 6e of [the deployment guide](DEPLOYMENT.md).
 
 Use a fresh checkout/target and empty `dist/linux`; the builder refuses old package/output files. `tauri.linux.conf.json` replaces the Windows resource map with an empty **array** and selects only Debian packaging. An empty object would merge the Windows DLL back in. Windows retains its base NSIS configuration and DLL. The P06 raw-base preflight is a historical inventory tool; `--inspect-config` is the effective Linux configuration check.
 

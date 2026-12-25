@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 
+from crash_report_dsn import DsnError, ENV_NAME as DSN_ENV, require_dsn, require_in_binary
+
 ARCHITECTURES = {"aarch64-apple-darwin": "arm64", "x86_64-apple-darwin": "x86_64"}
 PORTABLE_WHISPER = dict.fromkeys(
     ("GGML_NATIVE", "GGML_SSE42", "GGML_AVX", "GGML_AVX2", "GGML_BMI2", "GGML_FMA", "GGML_F16C"),
@@ -165,6 +167,7 @@ def build_installer(root: Path, output: Path, cli: Path) -> Path:
         raise PackagingError("The universal DMG must be built on macOS")
     desktop = root / "implementation/desktop"
     operator = desktop / "crates/selahcue-operator"
+    dsn = require_dsn(os.environ)
     env = build_environment()
     if subprocess.check_output([str(cli), "tauri", "--version"], env=env, text=True).strip() != TAURI_VERSION:
         raise PackagingError(f"Preflight requires {TAURI_VERSION}")
@@ -195,10 +198,13 @@ def build_installer(root: Path, output: Path, cli: Path) -> Path:
         raise PackagingError("The staged sidecar must contain both slices")
     shutil.copy2(lipo_output, universal)
 
-    operator_env = build_environment(operator_target_dir=target_dir)
+    # The one value taken from the caller's shell, checked above. Only the operator gets it.
+    operator_env = {**build_environment(operator_target_dir=target_dir), DSN_ENV: dsn}
     tauri = [str(cli), "tauri"]
     options = ["--target", "universal-apple-darwin", "--features", "stt", "--ci"]
     run([*tauri, "build", *options, "--no-bundle", "--", "--locked"], operator, operator_env, work / "tauri-build")
+    for target in ARCHITECTURES:
+        require_in_binary(target_dir / target / "release/selahcue-operator", dsn)
     for arch, receipt in check_whisper_flags(target_dir).items():
         (work / f"whisper-{arch}.txt").write_text(receipt)
     # "app" keeps the .app on disk for check_app_bundle. With "dmg" alone Tauri deletes it.
@@ -222,7 +228,7 @@ def main() -> int:
     root = Path(__file__).resolve().parents[1]
     try:
         print(build_installer(root, args.output.resolve(), args.tauri.resolve()))
-    except (PackagingError, OSError, ValueError, subprocess.SubprocessError) as exc:
+    except (PackagingError, DsnError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"Mac packaging failed. {exc}", file=sys.stderr)
         return 1
     return 0

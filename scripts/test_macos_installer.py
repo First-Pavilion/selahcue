@@ -9,6 +9,8 @@ import unittest
 from unittest.mock import patch
 
 import build_macos_installer as build
+from crash_report_dsn import DsnError
+from test_crash_report_dsn import SAMPLE as DSN
 
 
 class MacOSPackagingTests(unittest.TestCase):
@@ -24,6 +26,7 @@ class MacOSPackagingTests(unittest.TestCase):
             "HOME": "/example/home", "PATH": "/untrusted/bin", "NDI_SDK_DIR": "/developer/ndi",
             "DEEPGRAM_API_KEY": "sample", "OPENAI_API_KEY": "sample",
             "SELAHCUE_PILOT_CONFIG_PATH": "/private/input",
+            "SELAHCUE_SENTRY_DSN": "added back for the operator only",
             "CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS": "true", "TAURI_CONFIG": "{}",
             "APPLE_SIGNING_IDENTITY": "Developer ID", "APPLE_API_KEY_PATH": "/private/key",
             "RUSTFLAGS": "-C target-cpu=native", "GGML_NATIVE": "ON", "DYLD_LIBRARY_PATH": "/developer",
@@ -224,6 +227,21 @@ class MacOSPackagingTests(unittest.TestCase):
 
     def test_build_installer_checks_the_app_that_tauri_bundled_and_publishes_the_dmg(self):
         """Tauri deletes the .app when only the dmg bundle was requested (tauri-bundler bundle.rs)."""
+        checked, candidate, output = self.build_with_fakes(operator=b"code " + DSN.encode())
+        checked.assert_called_once()
+        self.assertEqual(candidate, output / build.DMG_NAME)
+        self.assertEqual(candidate.read_bytes(), b"disk image")
+
+    def test_build_installer_refuses_an_operator_without_the_crash_report_address(self):
+        with self.assertRaisesRegex(DsnError, "without the crash-report address"):
+            self.build_with_fakes(operator=b"code")
+
+    def test_build_installer_needs_the_crash_report_address_before_it_builds(self):
+        with self.assertRaisesRegex(DsnError, "is not set"):
+            self.build_with_fakes(operator=b"code", environ={})
+        self.assertFalse((self.scratch / "output").exists())
+
+    def build_with_fakes(self, *, operator, environ=None):
         root, output = self.scratch / "root", self.scratch / "output"
         (root / "implementation/desktop/crates/selahcue-operator").mkdir(parents=True)
         self.target_dir = output / "scratch/target"
@@ -234,8 +252,10 @@ class MacOSPackagingTests(unittest.TestCase):
                     return {arch}
             return {"arm64", "x86_64"}
 
-        def fake_run(command, _directory, _env, receipt):
+        def fake_run(command, _directory, env, receipt):
             stdout = receipt.with_suffix(".stdout")
+            # Only the operator build gets the address, never the output window's.
+            self.assertEqual(env.get("SELAHCUE_SENTRY_DSN"), None if command[0] == "cargo" else DSN)
             if command[0] == "cargo":
                 binary = self.target_dir / command[command.index("--target") + 1] / "release/selahcue-output"
                 binary.parent.mkdir(parents=True)
@@ -244,6 +264,7 @@ class MacOSPackagingTests(unittest.TestCase):
             elif command[2] == "build":
                 for target, arch in build.ARCHITECTURES.items():
                     self.whisper_output(target, arch)
+                    (self.target_dir / target / "release/selahcue-operator").write_bytes(operator)
             else:
                 requested = command[command.index("--bundles") + 1].split(",")
                 bundle = self.target_dir / "universal-apple-darwin/release/bundle"
@@ -259,7 +280,9 @@ class MacOSPackagingTests(unittest.TestCase):
         def fake_lipo(command, check):
             Path(command[command.index("-output") + 1]).write_bytes(b"universal sidecar")
 
+        environ = {"SELAHCUE_SENTRY_DSN": DSN} if environ is None else environ
         with patch("build_macos_installer.platform.system", return_value="Darwin"), \
+                patch.dict("os.environ", environ, clear=True), \
                 patch("build_macos_installer.subprocess.check_output", return_value=build.TAURI_VERSION), \
                 patch("build_macos_installer.subprocess.run", side_effect=fake_lipo), \
                 patch("build_macos_installer.architectures", side_effect=slices), \
@@ -267,9 +290,7 @@ class MacOSPackagingTests(unittest.TestCase):
                 patch("build_macos_installer.check_app_bundle", wraps=build.check_app_bundle) as checked:
             candidate = build.build_installer(root, output, Path("/pinned/cargo-tauri"))
 
-        checked.assert_called_once()
-        self.assertEqual(candidate, output / build.DMG_NAME)
-        self.assertEqual(candidate.read_bytes(), b"disk image")
+        return checked, candidate, output
 
     def test_old_dmg_cannot_be_mistaken_for_the_current_build(self):
         package = self.scratch / "old.dmg"

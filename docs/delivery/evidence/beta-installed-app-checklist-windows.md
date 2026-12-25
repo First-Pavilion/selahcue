@@ -166,9 +166,9 @@ Source: `dist/index.html` Settings › Security › CRASH REPORTS, `dist/setting
 | # | Step | Expected | Result | Notes / observed |
 |---|---|---|---|---|
 | W-F1 | Settings › **Security** › **CRASH REPORTS**. | **Send crash reports** is **off**. The status reads "Off (the default): nothing is collected or sent. Turn on to help us fix crashes." | | |
-| W-F2 | Turn **Send crash reports** on. | "This build does not send crash reports (development build, or no reporting address). Your choice is still saved." The release pipeline does not set `SELAHCUE_SENTRY_DSN` (`docs/ops/DEPLOYMENT.md` §6e), so the beta build has no reporting address. If it says "On: if SelahCue crashes, a report is sent the next time it starts." instead, record that: a DSN was added. | | Status text: |
+| W-F2 | Turn **Send crash reports** on. | "On: if SelahCue crashes, a report is sent the next time it starts." The installer build requires a reporting address (`docs/ops/DEPLOYMENT.md` §6e). "This build does not send crash reports…" is a **Fail**. | | Status text: |
 | W-F3 | Quit and relaunch; reopen Settings › Security. | The choice is remembered. | | |
-| W-F4 | **N/A while the build has no DSN** (W-F2). Only if W-F2 said "On": with reports on, trip the crash-loop breaker (W-H5), then ask the owner to check the Sentry project. | One crash-loop report arrives, with no path, user name, computer name or quoted text (§6e "What crash reports contain"). OWNER PLACEHOLDER: Sentry access. | | |
+| W-F4 | With reports on, trip the crash-loop breaker (W-H5), then ask the owner to check the Sentry project. | One crash-loop report arrives, with no path, user name, computer name or quoted text (§6e "What crash reports contain"). OWNER PLACEHOLDER: Sentry access. | | |
 | W-F5 | Turn **Send crash reports** off. | The status returns to "Off (the default)…". Waiting reports are deleted (§6e). Leave it **off** for the rest of the run unless F4 is in progress. | | |
 
 ## G. Updates (Windows installs; never while live)
