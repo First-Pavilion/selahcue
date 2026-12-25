@@ -222,6 +222,55 @@ class MacOSPackagingTests(unittest.TestCase):
         names = list(resources) + list(resources.values()) if isinstance(resources, dict) else list(resources)
         self.assertFalse([n for n in names if build.NDI_RUNTIME_NAMES.match(Path(n).name)], names)
 
+    def test_build_installer_checks_the_app_that_tauri_bundled_and_publishes_the_dmg(self):
+        """Tauri deletes the .app when only the dmg bundle was requested (tauri-bundler bundle.rs)."""
+        root, output = self.scratch / "root", self.scratch / "output"
+        (root / "implementation/desktop/crates/selahcue-operator").mkdir(parents=True)
+        self.target_dir = output / "scratch/target"
+
+        def slices(binary):
+            for target, arch in build.ARCHITECTURES.items():
+                if target in binary.parts:
+                    return {arch}
+            return {"arm64", "x86_64"}
+
+        def fake_run(command, _directory, _env, receipt):
+            stdout = receipt.with_suffix(".stdout")
+            if command[0] == "cargo":
+                binary = self.target_dir / command[command.index("--target") + 1] / "release/selahcue-output"
+                binary.parent.mkdir(parents=True)
+                binary.write_bytes(b"sidecar")
+                stdout.write_text(self.receipt(binary))
+            elif command[2] == "build":
+                for target, arch in build.ARCHITECTURES.items():
+                    self.whisper_output(target, arch)
+            else:
+                requested = command[command.index("--bundles") + 1].split(",")
+                bundle = self.target_dir / "universal-apple-darwin/release/bundle"
+                (bundle / "macos").mkdir(parents=True)
+                (bundle / "dmg").mkdir()
+                if "dmg" in requested:
+                    (bundle / "dmg" / build.DMG_NAME).write_bytes(b"disk image")
+                if "app" in requested:
+                    with patch.object(self, "scratch", bundle / "macos"):
+                        self.app_bundle()
+            return stdout
+
+        def fake_lipo(command, check):
+            Path(command[command.index("-output") + 1]).write_bytes(b"universal sidecar")
+
+        with patch("build_macos_installer.platform.system", return_value="Darwin"), \
+                patch("build_macos_installer.subprocess.check_output", return_value=build.TAURI_VERSION), \
+                patch("build_macos_installer.subprocess.run", side_effect=fake_lipo), \
+                patch("build_macos_installer.architectures", side_effect=slices), \
+                patch("build_macos_installer.run", side_effect=fake_run), \
+                patch("build_macos_installer.check_app_bundle", wraps=build.check_app_bundle) as checked:
+            candidate = build.build_installer(root, output, Path("/pinned/cargo-tauri"))
+
+        checked.assert_called_once()
+        self.assertEqual(candidate, output / build.DMG_NAME)
+        self.assertEqual(candidate.read_bytes(), b"disk image")
+
     def test_old_dmg_cannot_be_mistaken_for_the_current_build(self):
         package = self.scratch / "old.dmg"
         package.write_bytes(b"old package")
