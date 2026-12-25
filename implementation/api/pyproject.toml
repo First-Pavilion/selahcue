@@ -34,7 +34,7 @@ dependencies = [
   #
   # version — advisory ceiling that makes it safe (GitHub Advisory DB + OSV.dev,
   # cross-checked against both):
-  #   Django==6.1.2                     0 advisories affect this version (checked 2026-10-24)
+  #   Django==6.1.4                     0 advisories affect this version (checked 2026-12-26); 17tnw2bwh3t
   #   strawberry-graphql-django==0.92.0 0 advisories exist for this package
   #   strawberry-graphql==0.336.2       highest ceiling <=0.315.6 (fixed 0.315.7)
   #   graphql-core==3.3.0              0 advisories exist for this package
@@ -43,15 +43,17 @@ dependencies = [
   #   celery[redis]==5.6.3              highest ceiling <5.2.2 (fixed 5.2.2)
   #   sentry-sdk==2.75.0                highest ceiling <1.14.0 (fixed 1.14.0, CVE-2023-28117); 17tnw2bme8h
   #
-  # Django needs a third source. Its four 2026-10-06 CVEs (CVE-2026-77050, -84429, -87890, -87975), all fixed in
-  # 6.1.2, are in the GitHub Advisory DB with NO version range and in OSV with git-commit ranges only, so a
-  # version query wrongly reports 6.1.1 as clean. Check https://docs.djangoproject.com/en/dev/releases/security/
-  # as well when bumping Django.
+  # Django needs a third source: https://docs.djangoproject.com/en/dev/releases/security/. The databases can lag
+  # it or lack version ranges (on 2026-10-24 the four CVEs fixed in 6.1.2 had none, so a version query wrongly
+  # reported 6.1.1 as clean). Check that page as well when bumping Django.
+  # 6.1.4 (2026-12-02) is the newest 6.1.x there on 2026-12-26. Fixed since 6.1.2, 13 CVEs:
+  #   6.1.3: CVE-2026-108147, -111211, -111362, -113593, -113733, -114582
+  #   6.1.4: CVE-2026-115868, -119642, -124827, -125673, -127929, -132092, -132809
   #
   # strawberry-graphql, graphql-core, and cross-web are undeclared transitive
   # dependencies imported directly by this app's own code; pinned here for the
   # same Dependabot-visibility reason as the four declared deps above.
-  "Django==6.1.2",
+  "Django==6.1.4",
   # 0.87 declares `django>=5.2` with no upper bound, so it is compatible with 6.1.
   "strawberry-graphql-django==0.96.3",
   "strawberry-graphql==0.341.2",
