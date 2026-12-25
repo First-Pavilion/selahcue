@@ -904,6 +904,31 @@ fn the_development_key_id_is_stable() {
 }
 
 #[test]
+fn the_owner_release_key_is_the_only_release_key() {
+    let ids: Vec<String> = trust::RELEASE_UPDATE_PUBLIC_KEYS
+        .iter()
+        .map(trust::derive_key_id)
+        .collect();
+    assert_eq!(ids, ["d5b81bea"]);
+    assert!(
+        ed25519_dalek::VerifyingKey::from_bytes(&trust::RELEASE_UPDATE_PUBLIC_KEYS[0])
+            .is_ok_and(|key| !key.is_weak())
+    );
+}
+
+#[test]
+fn the_release_feed_and_download_page_are_the_production_website() {
+    assert_eq!(
+        trust::RELEASE_UPDATE_FEED_URL,
+        Some("https://selahcueapp.com/releases/update.json")
+    );
+    assert_eq!(
+        trust::DOWNLOAD_PAGE_URL,
+        Some("https://selahcueapp.com/download")
+    );
+}
+
+#[test]
 fn a_release_build_ignores_the_development_feed_override() {
     let env = |name: &str| {
         (name == trust::DEV_FEED_URL_ENV).then(|| "https://dev.example/update.json".to_string())
