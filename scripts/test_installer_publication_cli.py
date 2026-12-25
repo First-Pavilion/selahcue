@@ -433,7 +433,7 @@ class UpdateFeedTests(PublisherTests):
                     with self.assertRaisesRegex(PublicationError, reason):
                         update_feed.emit_update_feed(fixture.output, independent, key, "0.1.0", out, keys=keys)
                     self.assertFalse(out.exists())
-            # The real trust.rs lists no release key yet, so every key is refused by default.
+            # The real trust.rs lists only the owner's keys, so any other key is refused by default.
             release, dev = update_feed.operator_keys()
             self.assertEqual(len(dev), 32)
             self.assertNotIn(dev, release)

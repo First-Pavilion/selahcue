@@ -866,6 +866,18 @@ export const privacyPolicy: LegalDocument = {
                       "inline": [
                         {
                           "kind": "strong",
+                          "children": [{ "kind": "text", "text": "check for updates" }]
+                        },
+                        { "kind": "text", "text": ", only when you choose to. The app asks our website whether a newer version is available. On Windows, if you then choose to download it, the app gets the installer from DigitalOcean Spaces (section " },
+                        { "kind": "ref", "anchor": "s-3-3", "text": "3.3" },
+                        { "kind": "text", "text": "). Our website and DigitalOcean receive your computer's IP address and a standard web request. The app does not send your account or licence details with either request;" }
+                      ],
+                      "children": []
+                    },
+                    {
+                      "inline": [
+                        {
+                          "kind": "strong",
                           "children": [{ "kind": "text", "text": "download the speech-recognition model." }]
                         },
                         { "kind": "text", "text": " The first time you use live transcription, the app downloads a model file from Hugging Face (" },

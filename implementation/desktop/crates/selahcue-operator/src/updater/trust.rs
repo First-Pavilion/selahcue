@@ -26,12 +26,12 @@
 //!    That is the effect-level gate: it also catches `debug-assertions = true` in a release profile
 //!    or `RUSTFLAGS`, which (1) and (3) cannot see.
 //!
-//! # What the owner sets before the freeze (see docs/ops/UPDATER-KEY-CUSTODY.md)
+//! # What the owner sets for a release (see docs/ops/UPDATER-KEY-CUSTODY.md)
 //!
 //! * [`RELEASE_UPDATE_PUBLIC_KEYS`]: the raw 32-byte public half of the owner-held updater key.
 //! * [`RELEASE_UPDATE_FEED_URL`]: the HTTPS URL of `update.json` next to `releases/current.json`.
 //!
-//! Until both are set, a release build reports updates as "not configured" and never makes a
+//! If either is missing, a release build reports updates as "not configured" and never makes a
 //! network request for them. Nothing else changes.
 
 /// Length of a raw Ed25519 public key.
@@ -41,18 +41,33 @@ pub const PUBLIC_KEY_BYTES: usize = 32;
 /// the bound keeps the set from growing without limit.
 pub const MAX_TRUSTED_UPDATE_KEYS: usize = 4;
 
-/// The RELEASE updater public keys, in owner custody. EMPTY until the owner supplies the real key
-/// (86ak0qmza owner comment, 2026-11-29). Add the new key here; keep the outgoing one during a
-/// rotation overlap (docs/ops/UPDATER-KEY-CUSTODY.md).
-pub const RELEASE_UPDATE_PUBLIC_KEYS: &[[u8; PUBLIC_KEY_BYTES]] = &[];
+/// The RELEASE updater public keys, in owner custody. `d5b81bea` signs the feed. `5cdf2677`
+/// is an offline backup, trusted from the first public build so that losing the first key does not
+/// strand installed copies. To rotate, add the new key and keep the outgoing one for the overlap
+/// (docs/ops/UPDATER-KEY-CUSTODY.md). ClickUp 17tnw2bwh3e.
+pub const RELEASE_UPDATE_PUBLIC_KEYS: &[[u8; PUBLIC_KEY_BYTES]] = &[
+    // d5b81bea, signs the feed.
+    [
+        0x84, 0x32, 0x7e, 0x05, 0x26, 0x39, 0xeb, 0x72, 0x72, 0x21, 0xfa, 0x78, 0x51, 0x7a, 0xe8,
+        0xf4, 0x7e, 0x48, 0x05, 0x5a, 0x95, 0x33, 0x7d, 0x5b, 0x63, 0xd9, 0x00, 0xd4, 0xbf, 0xbd,
+        0xa4, 0x20,
+    ],
+    // 5cdf2677, offline backup.
+    [
+        0x04, 0x7e, 0x94, 0x67, 0x18, 0xf2, 0x58, 0xdc, 0x62, 0x16, 0x05, 0x85, 0x4c, 0xdd, 0x91,
+        0x19, 0x31, 0x37, 0x0c, 0xb5, 0x6d, 0x3a, 0x3f, 0xf0, 0x80, 0x9d, 0xa4, 0x98, 0x89, 0xec,
+        0x57, 0x4d,
+    ],
+];
 
 /// Where a notify-only platform (macOS, Linux) sends the operator for the new version. Shown as
-/// text on the About page. `None` until the owner fixes the production download page.
-pub const DOWNLOAD_PAGE_URL: Option<&str> = None;
+/// text on the About page.
+pub const DOWNLOAD_PAGE_URL: Option<&str> = Some("https://selahcueapp.com/download");
 
-/// The release update feed (`update.json`, published next to `releases/current.json`). `None`
-/// until the owner fixes the production location. HTTPS only (checked at use).
-pub const RELEASE_UPDATE_FEED_URL: Option<&str> = None;
+/// The release update feed (`update.json`, published next to `releases/current.json`). HTTPS only
+/// (checked at use). The client never follows a redirect, so this exact URL must serve the file.
+pub const RELEASE_UPDATE_FEED_URL: Option<&str> =
+    Some("https://selahcueapp.com/releases/update.json");
 
 /// DEVELOPMENT updater public key (key_id `79bca3a3`). **Development only, never trusted by a
 /// release build** (see the module documentation for the four controls). Throwaway: generated on

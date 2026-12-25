@@ -49,10 +49,11 @@ test('excluded admin and affiliate subpaths return 404 while closed affiliate la
   assert.match(nginx, /location\s+=\s+\/affiliates\s*\{/)
 })
 
-test('release manifest revalidates as JSON with its own complete security headers', () => {
-  const manifest = /location\s+=\s+\/releases\/current\.json\s*\{([^}]+)\}/.exec(nginx)?.[1]
+for (const file of ['current.json', 'update.json']) test(`releases/${file} revalidates as JSON with its own complete security headers`, () => {
+  const manifest = nginx.split(`location = /releases/${file} {`)[1]?.split('}')[0]
   assert.ok(manifest)
   assert.match(manifest, /default_type\s+application\/json\s*;/)
+  assert.match(manifest, /try_files\s+\$uri\s+=404\s*;/)
   assert.match(manifest, /add_header\s+Cache-Control\s+"no-cache, must-revalidate"\s+always\s*;/)
   for (const header of ['X-Frame-Options', 'X-XSS-Protection', 'X-Content-Type-Options', 'Referrer-Policy', 'Content-Security-Policy']) {
     assert.ok(manifest.includes(`add_header ${header} `), `${header} must not be lost to add_header inheritance`)
