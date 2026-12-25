@@ -55,10 +55,12 @@ const _: () = assert!(
     "FR-518/DEC-011: the entitlement trust store must be a SET (>= 2 keys), never a single key"
 );
 
-/// Authorized pilot entitlement signing public key (e506b735).
+/// Production entitlement signing public key (c75d9ded). It replaced the pilot key before the
+/// public beta (DEC-025). The constant keeps its name because the installer publisher reads it
+/// (`scripts/installer_publication/contracts.py`, `PUBLIC_KEY_SYMBOL`).
 const PILOT_PUBLIC_KEY: [u8; PUBLIC_KEY_BYTES] = [
-    0x8e, 0x7c, 0x2c, 0xae, 0x2b, 0x6b, 0x16, 0x58, 0x60, 0x4b, 0x52, 0xac, 0x4a, 0x75, 0x35, 0x33,
-    0x80, 0xfb, 0x57, 0x47, 0xfc, 0x76, 0x8d, 0xbc, 0xd8, 0xf6, 0xb6, 0xec, 0x71, 0xb3, 0x28, 0xef,
+    0x2b, 0x7c, 0x0f, 0xc0, 0x88, 0x78, 0x71, 0x36, 0x72, 0x3b, 0xe8, 0x82, 0x3b, 0x24, 0x92, 0x65,
+    0x66, 0xb6, 0x67, 0xda, 0x57, 0xad, 0x7b, 0xa7, 0x46, 0x8c, 0x98, 0xe7, 0xa5, 0x7d, 0x8a, 0x43,
 ];
 
 /// The development entitlement signing key's PUBLIC half — **debug builds only**.
@@ -158,7 +160,7 @@ impl TrustedKeys {
 
     /// The keys compiled into this build.
     ///
-    /// All builds trust the authorized pilot key. Debug builds additionally trust the
+    /// All builds trust the production key ([`PILOT_PUBLIC_KEY`]). Debug builds additionally trust the
     /// deliberately public development key below.
     pub fn bundled() -> Self {
         let mut store = Self::new();
