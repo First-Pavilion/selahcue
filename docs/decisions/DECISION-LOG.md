@@ -4,6 +4,26 @@ Durable record of material product/scope/architecture decisions, with traceabili
 
 ---
 
+## DEC-025 - The public beta replaces the pilot entitlement signing key with a new production key
+
+- **Date:** 2026-12-25
+- **Stage:** Public beta release, ClickUp [17tnw2bwh33](https://app.clickup.com/t/17tnw2bwh33)
+- **Decided by:** User (product owner), "New key"
+- **Type:** Security / release
+- **Status:** DECIDED
+
+**Decision.** The production API signs offline entitlements with a new Ed25519 key, `c75d9ded`. Desktop release builds trust that key and no longer trust the pilot key `e506b735`. The owner generated the private seed and holds it outside the repository.
+
+**Why replace the key instead of trusting both.** The rotation procedure (`docs/ops/DEPLOYMENT.md` section 6a) keeps the old key trusted while installed copies move over. No public installer has been released, so there is no public installation to carry over.
+
+**Consequences.** Installers built before this change reject entitlements from the production API. Any pilot install has to be replaced with a public-beta installer. The constant `PILOT_PUBLIC_KEY` keeps its name because the installer publisher requires it.
+
+**Affected items.** `selahcue-licensing/src/trust.rs` and its tests, `DEPLOYMENT.md`, `docs/ops/DEPLOYMENT.md`, `docs/ops/UPDATER-KEY-CUSTODY.md`, `implementation/deploy/production.env.example`.
+
+**Reversibility.** Reversible only with a new desktop release: the key is compiled into every installed copy.
+
+---
+
 ## DEC-024 - The public beta launches without four PRD MVP features; they are disclosed and built as post-launch beta updates
 
 - **Date:** 2026-11-30

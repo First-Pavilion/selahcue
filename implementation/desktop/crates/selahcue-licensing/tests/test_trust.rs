@@ -338,7 +338,7 @@ fn key_ids_are_reported_deterministically() {
 fn the_pilot_public_key_is_bundled_under_the_server_key_id() {
     let bundled = TrustedKeys::bundled();
     let pilot = bundled
-        .get("e506b735")
+        .get("c75d9ded")
         .expect("authorized pilot signing key");
     let bytes = pilot.public_key();
     assert_eq!(
@@ -347,11 +347,13 @@ fn the_pilot_public_key_is_bundled_under_the_server_key_id() {
             .map(|byte| format!("{byte:02x}"))
             .collect::<Vec<_>>()
             .join(""),
-        "8e7c2cae2b6b1658604b52ac4a75353380fb5747fc768dbcd8f6b6ec71b328ef"
+        "2b7c0fc088787136723be8823b24926566b667da57ad7ba7468c98e7a57d8a43"
     );
-    assert_eq!(derive_key_id(bytes), "e506b735");
+    assert_eq!(derive_key_id(bytes), "c75d9ded");
     assert!(ed25519_dalek::VerifyingKey::from_bytes(bytes).is_ok());
     assert!(bundled.get("630dcd29").is_none());
+    // The pilot key this one replaced (DEC-025) must not come back.
+    assert!(bundled.get("e506b735").is_none());
 }
 
 #[test]
@@ -397,14 +399,14 @@ fn the_development_key_is_trusted_in_this_build_iff_it_is_a_debug_build() {
             ]),
             "the trusted dev entry must be the committed key, not some other key"
         );
-        assert_eq!(bundled.key_ids(), ["e506b735", TrustedKeys::DEV_KEY_ID]);
+        assert_eq!(bundled.key_ids(), ["c75d9ded", TrustedKeys::DEV_KEY_ID]);
     } else {
         assert!(
             !trusted,
             "a RELEASE build must not trust the development key: its seed is committed in \
              dev-signing-key.NOT-A-SECRET, so anyone at all can sign with it"
         );
-        assert_eq!(bundled.key_ids(), ["e506b735"]);
+        assert_eq!(bundled.key_ids(), ["c75d9ded"]);
     }
 }
 

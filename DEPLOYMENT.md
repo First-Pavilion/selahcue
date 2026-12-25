@@ -41,7 +41,7 @@ The website release manifest is copied into the website image at build time. The
 
 ## Entitlement signing key
 
-Use the authorised private Ed25519 seed matching the public trust compiled into the final release. `SELAHCUE_ENTITLEMENT_SIGNING_KEY` is standard base64 for exactly 32 bytes. The reviewed release trust and publisher expect key ID `e506b735`. Confirm authorisation for production use of its private seed. Compare the raw public key and key ID from the signer to the accepted trust in each package before rollout. A newly generated independent seed has a different public key. If the matching seed cannot be recovered with authorised custody, stop and review a client trust rotation before attempting to sign for those packages.
+Use the authorised private Ed25519 seed matching the public trust compiled into the final release. `SELAHCUE_ENTITLEMENT_SIGNING_KEY` is standard base64 for exactly 32 bytes. The reviewed release trust and publisher expect key ID `c75d9ded`. Confirm authorisation for production use of its private seed. Compare the raw public key and key ID from the signer to the accepted trust in each package before rollout. A newly generated independent seed has a different public key. If the matching seed cannot be recovered with authorised custody, stop and review a client trust rotation before attempting to sign for those packages.
 
 In the restricted API environment, derive only the public key and ID. The ID is the first eight hexadecimal characters of SHA-256 over the raw public bytes.
 

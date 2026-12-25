@@ -2,7 +2,7 @@
 
 FR-155, ClickUp 86ak0qmza, threat T14. This covers the Ed25519 key that signs the application
 update feed, and how the operator decides whether to install an update. It is a separate key from
-the entitlement signing key (`e506b735`). Never use one key for both.
+the entitlement signing key (`c75d9ded`). Never use one key for both.
 
 ## How an update is accepted
 

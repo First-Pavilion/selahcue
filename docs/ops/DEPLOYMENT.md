@@ -302,7 +302,7 @@ well-known dev fallback would let anyone forge an entitlement and void the offli
 
 For the current public release, obtain the authorised matching seed from restricted storage.
 It must decode from standard base64 to 32 bytes. Verify its derived raw public key and ID
-`e506b735` against the final packaged trust. A new independent seed will fail verification
+`c75d9ded` against the final packaged trust. A new independent seed will fail verification
 with those packages. If custody of the matching seed cannot be verified, pause rollout and
 qualify a coordinated rotation.
 
