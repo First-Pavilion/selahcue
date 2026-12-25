@@ -201,7 +201,8 @@ def build_installer(root: Path, output: Path, cli: Path) -> Path:
     run([*tauri, "build", *options, "--no-bundle", "--", "--locked"], operator, operator_env, work / "tauri-build")
     for arch, receipt in check_whisper_flags(target_dir).items():
         (work / f"whisper-{arch}.txt").write_text(receipt)
-    run([*tauri, "bundle", *options, "--bundles", "dmg"], operator, operator_env, work / "tauri-bundle")
+    # "app" keeps the .app on disk for check_app_bundle. With "dmg" alone Tauri deletes it.
+    run([*tauri, "bundle", *options, "--bundles", "app,dmg"], operator, operator_env, work / "tauri-bundle")
     apps = list((target_dir / "universal-apple-darwin/release/bundle/macos").glob("*.app"))
     if len(apps) != 1:
         raise PackagingError(f"Expected one .app from Tauri, found {len(apps)}")
