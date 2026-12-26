@@ -846,7 +846,7 @@ address server-side error monitoring.
 | Desktop **build** env | `SELAHCUE_SENTRY_DSN` | unset | Baked into the operator at compile time (`option_env!`). Unset = the build can never send. Debug builds never send even when it is set. |
 | Desktop operator settings | **Send crash reports** (Settings → Security) | **Off** (opt-in, ADR-0011) | The user's opt-in; the choice is saved. Until it is on, nothing is collected or sent. Read again before every send; turning it off also deletes reports waiting to be sent. |
 
-Production Compose (`implementation/docker-compose.prod.yml`) passes the three API variables
+Production Compose (`implementation/docker-compose.prod.yml` and `docker-compose.prod-external-db.yml`) passes the three API variables
 through `x-api-env`, each defaulting to empty. The DSN is a project key, not a password, but
 never commit one (anyone holding it can file events into the project).
 
