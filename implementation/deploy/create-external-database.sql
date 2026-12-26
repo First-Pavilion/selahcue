@@ -1,7 +1,9 @@
 -- Creates the SelahCue production role and database on an external PostgreSQL server.
--- It changes no other role or database. Run it as a file, never pasted into a prompt:
+-- It changes no other role or database. Run it as a file from implementation/,
+-- never pasted into a prompt:
 --
---   PGSSLMODE=require PGCHANNELBINDING=require psql -X -v ON_ERROR_STOP=1 -h HOST -U ADMIN -d postgres -f create-external-database.sql
+--   PGSSLMODE=require PGCHANNELBINDING=require psql -X -v ON_ERROR_STOP=1 \
+--     -h HOST -p PORT -U ADMIN -d postgres -f deploy/create-external-database.sql
 --
 -- It stops at the first error, for example when the role or database already exists.
 -- deploy/README.md, "External PostgreSQL", has the full procedure.

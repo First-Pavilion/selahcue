@@ -119,15 +119,19 @@ certificate mounted in the containers and is not set up here.
 **A login for this database only.** [`create-external-database.sql`](create-external-database.sql)
 creates one role and one database, both named `selahcue_prod`, and changes no other role or database.
 Run it as the server's admin, as a file. Do not paste it into a `psql` prompt: there, an error does
-not stop the next command, which could then run in a different database.
+not stop the next command, which could then run in a different database. From `implementation/`:
 
 ```sh
 PGSSLMODE=require PGCHANNELBINDING=require \
-  psql -X -v ON_ERROR_STOP=1 -h HOST -U ADMIN -d postgres -f deploy/create-external-database.sql
+  psql -X -v ON_ERROR_STOP=1 -h HOST -p PORT -U ADMIN -d postgres -f deploy/create-external-database.sql
 ```
 
-It asks for the new role's password without showing it, and stops at the first error. If it stops
-because the role or database already exists, find out what they are before continuing.
+The admin login must also use a SCRAM password over TLS, or the command is refused before anything
+changes. It asks for the new role's password without showing it, and stops at the first error.
+
+- If it stops because the role or database **already existed**, find out what they are first.
+- If **this run** created the role and then stopped, fix the cause, run
+  `DROP ROLE selahcue_prod;` as the admin, and run the file again.
 
 Then set these in Coolify: `SQL_HOST` and `SQL_PORT` for the server, `SQL_DATABASE=selahcue_prod`,
 `SQL_USER=selahcue_prod` and the password as `SQL_PASSWORD`.
@@ -142,8 +146,12 @@ users, so it is not part of this setup.
 
 **Reaching the server.** `localhost` inside a container is the container itself, so never use it as
 `SQL_HOST`. For a database that is another Coolify resource, turn on **Connect to Predefined Network**
-for this stack and use the database's container name. For any other server, use an address the
-containers can reach, and allow it in `pg_hba.conf` and the firewall.
+for this stack and use the database's container name. Do that only if you trust every resource on
+that network: they can then reach this stack's API and Redis directly, without the Traefik rules.
+Confirm from the API container that `redis` still resolves to this stack's own Redis. For any other
+server, use an address the containers can reach, preferably private. If the firewall or
+`pg_hba.conf` needs a new entry, allow only the production server's address, and only the
+`selahcue_prod` role and database (`hostssl` with `scram-sha-256`). Do not add a broad rule.
 
 **Existing resource.** Changing a running resource from one file to the other does not move its data.
 Stop the API, worker and beat, take a dump, and restore it into the empty database **as
