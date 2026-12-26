@@ -126,8 +126,15 @@ PGSSLMODE=require PGCHANNELBINDING=require \
   psql -X -v ON_ERROR_STOP=1 -h HOST -p PORT -U ADMIN -d postgres -f deploy/create-external-database.sql
 ```
 
-The admin login must also use a SCRAM password over TLS, or the command is refused before anything
-changes. It asks for the new role's password without showing it, and stops at the first error.
+If the database is reachable only from its own server or the API server, copy the file there. On the
+database server, use the local socket. Leave out the two `PG...` settings, which would refuse it:
+
+```sh
+sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d postgres < create-external-database.sql
+```
+
+Over the network, the admin login must use a SCRAM password over TLS, or the command is refused
+before anything changes. The script asks for the new role's password without showing it, and stops at the first error.
 
 - If it stops because the role or database **already existed**, find out what they are first.
 - If **this run** created the role and then stopped, fix the cause, run
