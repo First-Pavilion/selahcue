@@ -13,6 +13,11 @@ with Coolify's **Docker Compose** build pack:
 | `db` | `postgres:16-alpine` | PostgreSQL, volume `selahcue-pgdata` |
 | `redis` | `redis:7-alpine` | Password-protected, cache in DB 1, broker/results in DB 2, AOF on volume `selahcue-redisdata` |
 
+**Production uses an external PostgreSQL server.** Its Compose file is
+`implementation/docker-compose.prod-external-db.yml`: the same stack without `db`. See
+[External PostgreSQL](#external-postgresql). `docker-compose.prod.yml` keeps its own database and is
+what staging runs. A test fails if the two differ in anything except the database.
+
 No service publishes a host port. Coolify's Traefik proxy reaches `api` and `website` over the
 resource network. The API image processes run as `nobody`, with a read-only root filesystem,
 every capability dropped and a writable `/tmp` only.
@@ -70,7 +75,8 @@ after verifying both HTTPS routes. Retain the approved policy on existing resour
 
 1. Point DNS for both domains at the production Coolify server.
 2. Create a resource from the repository with build pack **Docker Compose**, base directory
-   `/implementation` and compose location `/docker-compose.prod.yml`. Keep the selected branch
+   `/implementation` and compose location `/docker-compose.prod-external-db.yml` for production, or
+   `/docker-compose.prod.yml` for a stack with its own database. Keep the selected branch
    free of pushes during setup. Set **Advanced → Deployment → Auto deploy → Manual deployments
    only** and confirm no automated workflow or integration uses the authenticated Deploy Webhook
    for this resource. Coolify builds `api` from `implementation/api` and `website` from the
@@ -94,6 +100,41 @@ after verifying both HTTPS routes. Retain the approved policy on existing resour
    containers and the `curl` checks from outside. Complete the
    [Free journey](../../DEPLOYMENT.md#free-account-and-activation-acceptance), including actual
    delivered email and native activation.
+
+## External PostgreSQL
+
+`docker-compose.prod-external-db.yml` reads `SQL_HOST`, `SQL_PORT`, `SQL_DATABASE`, `SQL_USER` and
+`SQL_PASSWORD` from Coolify. An empty one stops the deploy. The full test suite runs on PostgreSQL 16.
+Use the server's direct port. A transaction-mode pooler refuses the migration's `PGOPTIONS`.
+
+**Encryption.** Every API process sets `PGSSLMODE=require`, so a server without TLS is refused and
+nothing is sent in plain text. This does not verify the server's certificate, so it does not stop
+someone who can intercept the network path. Keep the path private (the same host, a private network
+or a VPN) and allow only the production server's address in the database firewall. Verifying the
+certificate (`verify-full`) needs the provider's CA certificate mounted in the containers, which this
+file does not do.
+
+**A login for this database only.** Connect as the server's admin with `psql`. These commands create
+one role and one database and change no other role or database:
+
+```sql
+CREATE ROLE selahcue_prod LOGIN;
+\password selahcue_prod
+CREATE DATABASE selahcue_prod ENCODING 'UTF8' TEMPLATE template0;
+REVOKE ALL ON DATABASE selahcue_prod FROM PUBLIC;
+GRANT CONNECT, TEMPORARY ON DATABASE selahcue_prod TO selahcue_prod;
+\connect selahcue_prod
+GRANT USAGE, CREATE ON SCHEMA public TO selahcue_prod;
+```
+
+The admin owns the database, so the application can create and change its own tables but cannot drop
+the database. The role gets no rights in any other database. PostgreSQL's default still lets every
+role open a connection to databases that have not had `CONNECT` revoked from `PUBLIC`, without being
+able to read their tables unless those were granted to everyone. Changing that affects the other
+databases' users, so it is not part of this setup.
+
+**Existing resource.** Changing a running resource from one file to the other does not move its data.
+Take a dump, restore it into the external database and verify it first.
 
 ## Error reporting
 
@@ -128,7 +169,11 @@ beat and reconcile pending messages before stopping the consumer. Follow the
 
 ## Backups
 
-The database lives in this resource (`selahcue-pgdata`), not in a Coolify-managed database. Add a
+**External database (production):** Coolify does not back it up. Turn on automatic backups at the
+database server or provider, keep a copy off that server, and rehearse a restore as below.
+
+**Built-in database (`docker-compose.prod.yml`):** it lives in this resource (`selahcue-pgdata`), not in
+a Coolify-managed database. Add a
 Coolify **Scheduled Task** on the `db` container that writes a dump to storage you mount for
 backups, and ship it off the server encrypted:
 

@@ -284,6 +284,9 @@ jobs:
               - 'scripts/_installer_publication_fixtures.py'
               - 'scripts/test_installer_publication_*.py'
               - 'implementation/docker-compose.yml'
+              # tests/productionCompose.test.ts keeps these two in step.
+              - 'implementation/docker-compose.prod.yml'
+              - 'implementation/docker-compose.prod-external-db.yml'
               - 'docs/release/pilot-registration/notice.json'
               - '.github/workflows/ci.yml'
               # NOT a stray path. The marketing job re-derives the client's email rule
