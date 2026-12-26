@@ -29,11 +29,12 @@ test('the two production Compose files differ only in the database', () => {
   expected = swap(expected, '${SQL_DATABASE:-selahcue}', '${SQL_DATABASE:?set SQL_DATABASE}')
   expected = swap(expected, '${SQL_USER:-selahcue}', '${SQL_USER:?set SQL_USER}')
   const password = '  SQL_PASSWORD: ${SQL_PASSWORD:?set SQL_PASSWORD}\n'
-  expected = swap(expected, password, `${password}  PGSSLMODE: require\n`)
+  expected = swap(expected, password, `${password}  PGSSLMODE: require\n  PGCHANNELBINDING: require\n  PGCONNECT_TIMEOUT: "10"\n`)
   assert.equal(external, expected)
 })
 
 test('the external database file requires TLS and cannot be weakened from Coolify', () => {
   assert.deepEqual(external.match(/^.*PGSSL.*$/gm), ['  PGSSLMODE: require'])
-  assert.doesNotMatch(external, /sslmode/)
+  assert.deepEqual(external.match(/^.*PGCHANNEL.*$/gm), ['  PGCHANNELBINDING: require'])
+  assert.doesNotMatch(external, /sslmode|channel_binding/)
 })

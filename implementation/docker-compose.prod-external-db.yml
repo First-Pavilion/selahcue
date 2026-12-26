@@ -67,9 +67,13 @@ x-api-env: &api-env
   SQL_USER: ${SQL_USER:?set SQL_USER}
   SQL_PASSWORD: ${SQL_PASSWORD:?set SQL_PASSWORD}
   # Read by libpq. The connection fails if the server does not offer TLS; it never falls back to
-  # plain text. Deliberately not a variable, so the UI cannot weaken it. It does not verify the
-  # server's certificate: deploy/README.md, "External PostgreSQL".
+  # plain text. PGCHANNELBINDING ties the login to the server's certificate, so a server in the middle
+  # cannot collect the password. Deliberately not variables, so the UI cannot weaken them. Any API
+  # process added to this file needs them too. deploy/README.md, "External PostgreSQL".
   PGSSLMODE: require
+  PGCHANNELBINDING: require
+  # Fail a connection attempt after 10 seconds instead of hanging on a dropped network path.
+  PGCONNECT_TIMEOUT: "10"
   CACHE_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/1
   CELERY_BROKER_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/2
   CELERY_RESULT_BACKEND: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD}@redis:6379/2
